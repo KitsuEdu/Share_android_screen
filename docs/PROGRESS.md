@@ -1,8 +1,8 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
 **Cập nhật lần cuối**: `2026-12-18`  
-**Phiên bản hiện tại**: `v0.6.1` (Xây dựng trên mốc `v0.5.1-stable-baseline` @ commit `ff143fa` và checkpoint `v0.6.0-pre-task06a-checkpoint` @ commit `f9462a1`)  
-**Task vừa hoàn thành**: **TASK 06A — Touch Input Stability & Clean Fullscreen Experience (`v0.6.1`)** (**HOÀN TẤT 100% — `34/34` xUNIT + `6/6` JUNIT + LIVE HARDWARE `20/20` HOME/RECENTS RESUME & `10/10` START/STOP PASS, GIỮ NGUYÊN CHUẨN `~60 FPS` VIDEO & `165 Hz` CURSOR, FULLSCREEN SẠCH 100% + MENU 3 NGÓN**)
+**Phiên bản hiện tại**: `v0.6.2` (Xây dựng trên mốc `v0.5.1-stable-baseline` @ commit `ff143fa` và checkpoint `v0.6.1-pre-task06b-checkpoint` @ commit `0c9a7cb`)  
+**Task vừa hoàn thành**: **TASK 06B — Critical Bugfix: NVIDIA RTX 4060 + Dummy Plug + Triple Monitor (`v0.6.2`)** (**HOÀN TẤT — `46/46` xUNIT PASS + ANDROID JUNIT/APK PASS + LIVE RTX 4060 & DUMMY PLUG `10/10` STATIC FIRST-FRAME PASS (`Drop = 0`), `5/5` DIRECT TOUCH TAPS & `10/10` SWIPE MOVES `0` WIN32=87**)
 
 ---
 
@@ -52,12 +52,16 @@
   - **`BUG-03` (`BUG-017`, P0) — Tự động Khôi phục Cảm ứng Sau App Resume**: Tách `IsHostStreamingActive` khỏi ngắt socket TCP tạm thời (`Reconnecting`), tự động đồng bộ lại `DISPLAY_GEOMETRY + INPUT_ENABLE/DISABLE + INPUT_MODE_CHANGED` ngay sau khi Android xác thực phiên mới và khóa tuần tự kết nối bằng `lifecycleMutex` (vượt qua **`20/20` chu kỳ Home -> Resume** và **`20/20` chu kỳ Recent Apps -> Resume** trực tiếp trên tablet `SM-X510` thật).
   - **`UX-01` & `Diagnostics`**: Chuyển sang Segmented Control tiếng Việt duy nhất `[ Chỉ xem ] [ Cảm ứng trực tiếp ] [ Bàn di chuột ]` trên Windows Host và tích hợp bộ đếm chẩn đoán cảm ứng cục bộ tùy chọn (mặc định `OFF`).
 
+- [x] **Task 06B (`v0.6.2`) — Sửa Lỗi Nghiêm trọng trên NVIDIA RTX 4060 + DisplayPort Dummy Plug + 3 Màn hình**:
+  - **`BUG-01` (`BUG-018`, P0) — Sửa triệt để lỗi Direct Touch `Win32=87`**: Chứng minh thực nghiệm root cause chính là regression `POINTER_FLAG_CONFIDENCE` từ Task 06A (`0c9a7cb`), cộng với lỗi thay đổi tọa độ tại pha `UP` và không hoàn tác contact khi tiêm thất bại. Sau khi sửa: kiểm chứng trên cửa sổ test an toàn tại Dummy Plug `DISPLAY2` (`(312,1080) 1280x800`) đạt **5/5 chạm + 10/10 bước vuốt, `0` lỗi `Win32=87`**; bổ sung cập nhật hình học `WM_DISPLAYCHANGE` theo `DeviceName`.
+  - **`BUG-02` (`BUG-019`, P0) — Sửa triệt để màn hình đen khi Start Streaming trên desktop tĩnh**: Chứng minh 3 nguyên nhân cộng hưởng (khung đen khởi tạo `LastPresentTime == 0`, Android vứt IDR đến trước khi `Surface` tạo xong, và `NVIDIA H.264 Encoder MFT` trả `E_NOTIMPL`/`E_INVALIDARG` cho `CODECAPI_AVEncVideoForceKeyFrame`). Đã triển khai lọc khung đen + fallback GDI một lần, tái kích hoạt MFT tại chỗ đảm bảo 100% IDR trên NVIDIA, cửa sổ giao khung đầu tiên hữu hạn và bộ đệm `pendingInitialKeyframe` trên Android -> **10/10 chu kỳ Start/Stop desktop tĩnh PASS** (trung bình `838.2 ms`, không chạm chuột) + **Home -> Resume PASS**, **`Android Drop = 0`**.
+  - **`BUG-03` (`BUG-020`) & `Android Drop 433` (`BUG-021`)**: Bổ sung `StreamProfile.TabS9FeRecommended` (`1920x1200 @ 60Hz`) với tự động đề xuất đúng theo model thiết bị và reset bộ đếm drop theo phiên.
+
 ---
 
 ## 2. Trạng thái Nghiệm thu & Hạng mục Chờ Kiểm chứng Tiếp theo
 
-- **Nghiệm thu Trải nghiệm Ngón tay Thực tế của Người dùng cho Task 06A (`v0.6.1`)**: **`PENDING USER VERIFICATION`** — Cả hai ứng dụng Windows Host `v0.6.1` và Android Client `v0.6.1` (trên Samsung Galaxy Tab S9 FE) đã được cài đặt, mở sẵn và kết nối USB ở trạng thái chờ an toàn (**Chỉ xem** mặc định, **chưa tự động chụp màn hình làm việc**) để người dùng trực tiếp nghiệm thu cảm giác vuốt TikTok, chạm 3 ngón mở menu ẩn và nhấn Home quay lại.
-- **Environment B (Primary Target / Home — Intel Core i5-12400F + NVIDIA GeForce RTX 4060 + DisplayPort Dummy Plug + Samsung Galaxy Tab A9 USB 2.0)**: **`NOT YET VERIFIED / PENDING HOME TEST`**.
+- **Nghiệm thu Trải nghiệm Ngón tay Thực tế của Người dùng cho Task 06B (`v0.6.2`) trên PC RTX 4060 + 3 Màn hình + Dummy Plug + Galaxy Tab S9 FE**: **`PENDING USER VERIFICATION`** (chạm/vuốt/kéo thả bằng ngón tay thật, chuyển đổi Direct Touch <-> Trackpad, kiểm tra bằng mắt không ảnh hưởng 2 màn hình vật lý).
+- **Samsung Galaxy Tab A9 (`1340 x 800 @ 60 Hz`, USB 2.0)**: **`NOT YET VERIFIED / PENDING HARDWARE`** (hiện đang cắm Galaxy Tab S9 FE `SM-X510`).
 - **Tối ưu `GPU Zero-Readback` (`ID3D11VideoProcessor` chia sẻ trực tiếp với Async Hardware MFT)**: **`PENDING FIX`** (đang tắt an toàn qua feature flag `EnableExperimentalGpuZeroReadback = false`).
 - **Đo Độ trễ Kính-tới-Kính Tuyệt đối (End-to-End Glass-to-Glass Camera Test)**: **`NOT MEASURED`**.
-- **Level 5 (Extend Display bằng DisplayPort Dummy Plug trên PC RTX 4060 + Galaxy Tab A9 ở nhà)**: **`PENDING HOME TEST`** theo [docs/HOME_PC_SETUP.md](HOME_PC_SETUP.md).

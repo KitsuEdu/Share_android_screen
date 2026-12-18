@@ -82,6 +82,9 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
     private int _rotation = 1; // 1=Identity, 2=Rotate90, 3=Rotate180, 4=Rotate270
     private ulong _frameIndex;
     private bool _hasCapturedAtLeastOneFrame;
+    private int _initialBlackFrameRetries;
+    private int _initialTimeoutWaitMs;
+    private bool _attemptedOneShotGdiFallback;
     private int _consecutiveAccessLostRecoveries;
     private bool _disposed;
 
@@ -632,6 +635,27 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
 
         if (hr == DXGI_ERROR_WAIT_TIMEOUT)
         {
+            if (!_hasCapturedAtLeastOneFrame)
+            {
+                _initialTimeoutWaitMs += (int)waitMs;
+                if (!_attemptedOneShotGdiFallback && _initialTimeoutWaitMs >= 220 && _width > 0 && _height > 0)
+                {
+                    _attemptedOneShotGdiFallback = true;
+                    if (TryCaptureOneShotGdiFallback())
+                    {
+                        _hasCapturedAtLeastOneFrame = true;
+                        byte[] gdiOut = IsIndependentCursorActive ? _desktopBuffer : ComposeOutputBufferWithCursor();
+                        sw.Stop();
+                        CrashDiagnosticsService.RecordStage(
+                            11,
+                            "FirstFrameAcquiredOneShotGdiFallback",
+                            $"Size={_width}x{_height}, Origin=({_desktopLeft},{_desktopTop}), CaptureMs={sw.Elapsed.TotalMilliseconds:0.00}");
+                        frame = BuildCapturedFrame(gdiOut, sw.Elapsed.TotalMilliseconds, isDuplicate: false, gpuTexPtr: 0, hasDesktopUpdate: true);
+                        return true;
+                    }
+                }
+            }
+
             // Ở chế độ Embedded Cursor cũ: vẫn cập nhật lại nếu con trỏ nhích trước sự kiện DXGI đầu tiên
             if (!IsIndependentCursorActive && _hasCapturedAtLeastOneFrame && !_hasDxgiMouseState && TryPollFallbackWin32CursorChanged())
             {
@@ -745,6 +769,14 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
                     _d3dContext.Unmap(_stagingTexture!, 0);
                 }
 
+                // Trên một số GPU/Dummy Plug, khung đầu tiên từ DuplicateOutput có LastPresentTime == 0 và toàn bộ pixel bằng 0 (màn hình đen chưa present).
+                // Bỏ qua tối đa 2 khung đen khởi tạo này để lấy đúng khung hình desktop thật ở lần AcquireNextFrame kế tiếp (~7 ms sau).
+                if (!_hasCapturedAtLeastOneFrame && frameInfo.LastPresentTime == 0 && _initialBlackFrameRetries < 2 && IsBufferCompletelyBlack(_desktopBuffer))
+                {
+                    _initialBlackFrameRetries++;
+                    return false;
+                }
+
                 _hasCapturedAtLeastOneFrame = true;
             }
 
@@ -757,6 +789,94 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
         {
             Marshal.ReleaseComObject(desktopResource);
             _duplication?.ReleaseFrame();
+        }
+    }
+
+    private static bool IsBufferCompletelyBlack(byte[] bgraBuffer)
+    {
+        if (bgraBuffer.Length < 4)
+        {
+            return true;
+        }
+
+        // Lấy mẫu đều ~512 điểm ảnh trên toàn khung hình (< 0.02 ms) để phát hiện khung đen chưa khởi tạo
+        int totalPixels = bgraBuffer.Length / 4;
+        int stepPixels = Math.Max(1, totalPixels / 512);
+        for (int p = 0; p < totalPixels; p += stepPixels)
+        {
+            int idx = p * 4;
+            if (bgraBuffer[idx] != 0 || bgraBuffer[idx + 1] != 0 || bgraBuffer[idx + 2] != 0)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private bool TryCaptureOneShotGdiFallback()
+    {
+        if (_width <= 0 || _height <= 0 || _desktopBuffer.Length < _width * _height * 4)
+        {
+            return false;
+        }
+
+        IntPtr screenDc = GetDC(IntPtr.Zero);
+        if (screenDc == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        IntPtr memDc = CreateCompatibleDC(screenDc);
+        if (memDc == IntPtr.Zero)
+        {
+            ReleaseDC(IntPtr.Zero, screenDc);
+            return false;
+        }
+
+        try
+        {
+            var bmi = new BITMAPINFO
+            {
+                bmiHeader = new BITMAPINFOHEADER
+                {
+                    biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
+                    biWidth = _width,
+                    biHeight = -_height,
+                    biPlanes = 1,
+                    biBitCount = 32,
+                    biCompression = 0
+                }
+            };
+
+            IntPtr dib = CreateDIBSection(memDc, ref bmi, 0, out IntPtr pBits, IntPtr.Zero, 0);
+            if (dib == IntPtr.Zero || pBits == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            IntPtr old = SelectObject(memDc, dib);
+            try
+            {
+                const uint SRCCOPY = 0x00CC0020;
+                if (!BitBlt(memDc, 0, 0, _width, _height, screenDc, _desktopLeft, _desktopTop, SRCCOPY))
+                {
+                    return false;
+                }
+
+                Marshal.Copy(pBits, _desktopBuffer, 0, _width * _height * 4);
+                return true;
+            }
+            finally
+            {
+                SelectObject(memDc, old);
+                DeleteObject(dib);
+            }
+        }
+        finally
+        {
+            DeleteDC(memDc);
+            ReleaseDC(IntPtr.Zero, screenDc);
         }
     }
 
@@ -1318,6 +1438,15 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
         public IntPtr hCursor;
         public POINT ptScreenPos;
     }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool BitBlt(IntPtr hdcDest, int xDest, int yDest, int width, int height, IntPtr hdcSrc, int xSrc, int ySrc, uint rop);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct ICONINFO

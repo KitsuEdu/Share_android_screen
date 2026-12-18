@@ -26,7 +26,7 @@ namespace WiredScreen.Input;
 public sealed class InputController : IInputController
 {
     private readonly ITransport _transport;
-    private readonly TouchInjectionService _touchService;
+    private readonly ITouchInjectionService _touchService;
     private readonly MouseInjectionService _mouseService;
     private readonly InputSessionManager _session;
     private readonly InputStateTracker _tracker;
@@ -70,7 +70,7 @@ public sealed class InputController : IInputController
 
     public InputController(
         ITransport transport,
-        TouchInjectionService? touchService = null,
+        ITouchInjectionService? touchService = null,
         MouseInjectionService? mouseService = null)
     {
         _transport = transport;
@@ -131,6 +131,10 @@ public sealed class InputController : IInputController
                 _session.IsHostInputAllowed = true;
                 _session.ActiveMode = mode;
                 _session.LastGrantedInteractiveMode = mode;
+                if (mode == RemoteInputMode.DirectTouch)
+                {
+                    _diagnostics.NativeTouchInjectionReady = _touchService.EnsureInitialized(out _);
+                }
             }
 
             allowed = _session.IsHostInputAllowed;
@@ -203,6 +207,26 @@ public sealed class InputController : IInputController
         await SyncFullInputStateToClientAsync("Stream started").ConfigureAwait(false);
     }
 
+    public async Task NotifyDisplayGeometryChangedAsync(DisplayInputGeometry updatedGeometry, string reason)
+    {
+        InputRuntimeSnapshot snap;
+        lock (_gate)
+        {
+            ReleaseAllActiveInputsLocked($"Cập nhật hình học màn hình ({reason})");
+            _diagnostics.NativeTouchInjectionReady = _touchService.TryReinitialize(out _);
+            if (_session.IsHostStreamingActive)
+            {
+                _session.ActiveGeometry = updatedGeometry;
+            }
+
+            snap = BuildSnapshotLocked();
+        }
+
+        EmitLog($"[Input] Đã đồng bộ lại tọa độ màn hình đích ({updatedGeometry.SourceName}: origin=({updatedGeometry.VirtualDesktopLeft},{updatedGeometry.VirtualDesktopTop}), size={updatedGeometry.SourceWidth}x{updatedGeometry.SourceHeight}, DPI={updatedGeometry.DpiScalePercent}%, gen={updatedGeometry.DisplayGeneration}).");
+        StateChanged?.Invoke(this, snap);
+        await SyncFullInputStateToClientAsync($"Display geometry changed ({reason})").ConfigureAwait(false);
+    }
+
     public async Task NotifyStreamStoppedAsync(string reason)
     {
         InputRuntimeSnapshot snap;
@@ -252,8 +276,9 @@ public sealed class InputController : IInputController
             bool shouldResyncActiveStream;
             lock (_gate)
             {
-                // Kết nối mới hoặc kết nối lại sau App Resume: giải phóng sạch mọi contact cũ, cập nhật SessionId mới đã xác thực HMAC!
+                // Kết nối mới hoặc kết nối lại sau App Resume: giải phóng sạch mọi contact cũ, đảm bảo TouchInjection sẵn sàng và cập nhật SessionId mới!
                 ReleaseAllActiveInputsLocked("Thiết lập phiên kết nối USB đã xác thực");
+                _diagnostics.NativeTouchInjectionReady = _touchService.EnsureInitialized(out _);
                 string newSessionId = _transport.CurrentSessionId;
                 string prevAuthSessionId = _session.LastAuthenticatedSessionId;
                 _session.ActiveSessionId = newSessionId;
@@ -426,7 +451,9 @@ public sealed class InputController : IInputController
             }
         }
 
-        ResolvedTouchInjectionItem[] batch;
+        TouchBatchPlan plan;
+        DisplayInputGeometry? diagGeom = null;
+        string diagSessionState = string.Empty;
         InputRuntimeSnapshot? changedSnap = null;
 
         lock (_gate)
@@ -448,33 +475,56 @@ public sealed class InputController : IInputController
 
             int prevCount = _tracker.ActiveContactCount;
             bool prevStylus = _diagnostics.StylusDetectedInSession;
-            batch = _tracker.BuildTouchInjectionBatch(geom, packet, out bool sawStylus);
-            if (sawStylus)
+            plan = _tracker.PrepareTouchInjectionBatch(geom, packet);
+            if (plan.SawStylus)
             {
                 _diagnostics.StylusDetectedInSession = true;
             }
 
+            bool injectedOk = true;
+            int win32Err = 0;
+            if (plan.Batch.Length > 0)
+            {
+                injectedOk = _touchService.TryInjectContacts(plan.Batch, out win32Err);
+                _tracker.CommitTouchInjectionResult(plan, injectedOk);
+            }
+
             _diagnostics.IncrementTouchFrames();
+            if (plan.Batch.Length > 0)
+            {
+                if (injectedOk)
+                {
+                    _diagnostics.RecordTouchInjected(plan.Batch.Length);
+                }
+                else
+                {
+                    _diagnostics.IncrementFailedInjection();
+                    if (hasCriticalLifecycle) _diagnostics.IncrementDroppedCritical();
+                    if (win32Err != 0)
+                    {
+                        uint flagsHex = TouchInjectionService.BuildPointerFlags(plan.Batch[0].Phase);
+                        EmitLog($"[Input Warning] InjectTouchInput trả về mã lỗi Win32={win32Err} (batch={plan.Batch.Length}, ptr0={plan.Batch[0].Win32PointerId}, phase0={plan.Batch[0].Phase}, flags=0x{flagsHex:X8}).");
+                    }
+                }
+            }
+
+            if (_diagnostics.Enabled && plan.Batch.Length > 0)
+            {
+                diagGeom = geom;
+                diagSessionState = _session.DescribeSessionState(_transport.IsClientAuthenticated);
+                uint flagsHex = TouchInjectionService.BuildPointerFlags(plan.Batch[0].Phase);
+                ActiveVideoContentRect contentRect = CoordinateMapper.ComputeActiveStreamContentRect(
+                    geom.SourceWidth, geom.SourceHeight, geom.StreamWidth, geom.StreamHeight);
+                EmitLog(
+                    $"[Input Diag] State={diagSessionState} | Target=({geom.VirtualDesktopLeft},{geom.VirtualDesktopTop},{geom.SourceWidth}x{geom.SourceHeight},DPI={geom.DpiScalePercent}%) | " +
+                    $"VideoRect=({contentRect.OffsetX},{contentRect.OffsetY},{contentRect.Width}x{contentRect.Height}) | " +
+                    $"Ptr0={plan.Batch[0].Win32PointerId}, Phase={plan.Batch[0].Phase}, Flags=0x{flagsHex:X8}, Ok={injectedOk}, Win32Err={win32Err}, ActiveContacts={_tracker.ActiveContactCount} | " +
+                    $"{_touchService.GetNativeStructDiagnostics()}");
+            }
+
             if (_tracker.ActiveContactCount != prevCount || _diagnostics.StylusDetectedInSession != prevStylus || _diagnostics.Enabled)
             {
                 changedSnap = BuildSnapshotLocked();
-            }
-        }
-
-        if (batch.Length > 0)
-        {
-            if (_touchService.TryInjectContacts(batch, out int win32Err))
-            {
-                _diagnostics.RecordTouchInjected(batch.Length);
-            }
-            else
-            {
-                _diagnostics.IncrementFailedInjection();
-                if (hasCriticalLifecycle) _diagnostics.IncrementDroppedCritical();
-                if (win32Err != 0)
-                {
-                    EmitLog($"[Input Warning] InjectTouchInput trả về mã lỗi Win32={win32Err} (batch={batch.Length}, ptr0={batch[0].Win32PointerId}, phase0={batch[0].Phase}).");
-                }
             }
         }
 

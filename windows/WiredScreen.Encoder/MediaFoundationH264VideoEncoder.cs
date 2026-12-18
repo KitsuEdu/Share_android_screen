@@ -26,9 +26,9 @@ namespace WiredScreen.Encoder;
 public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
 {
     private readonly IMFActivate _activate;
-    private readonly IMFTransform _mft;
-    private readonly ICodecAPI? _codecApi;
-    private readonly IMFMediaEventGenerator? _asyncEventGen;
+    private IMFTransform _mft;
+    private ICodecAPI? _codecApi;
+    private IMFMediaEventGenerator? _asyncEventGen;
     private readonly uint _inStreamId;
     private readonly uint _outStreamId;
     private readonly bool _providesOutputSamples;
@@ -736,7 +736,8 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
         }
         var swEncode = Stopwatch.StartNew();
 
-        if (forceKeyframe || _forceNextKeyframe)
+        bool requestedKeyframe = forceKeyframe || _forceNextKeyframe;
+        if (requestedKeyframe)
         {
             _forceNextKeyframe = false;
             TryForceNextIdrViaCodecApi(_codecApi);
@@ -746,26 +747,25 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
 
         try
         {
-            if (_asyncEventGen is not null)
+            EncodeSingleSampleIntoUnits(sampleToFeed, units, frameId, frame.TimestampUs, swEncode, scaleConvertMs);
+
+            // QUAN TRỌNG (Task 06B — NVIDIA H.264 Encoder MFT Keyframe Fix):
+            // Thực nghiệm trên NVIDIA RTX 4060 cho thấy NVIDIA H.264 Encoder MFT đôi khi bỏ qua CODECAPI_AVEncVideoForceKeyFrame
+            // và vẫn xuất P-frame (~45 bytes) ngay cả khi forceKeyframe=true!
+            // Nếu một yêu cầu IDR bắt buộc (khởi động stream / Android KEYFRAME_REQUEST / resync) không sinh ra keyframe,
+            // xả sạch MFT (FLUSH + START_OF_STREAM) và mã hóa lại chính mẫu hiện tại để đảm bảo 100% phát ra IDR + SPS/PPS tức thì!
+            if (requestedKeyframe && (units.Count == 0 || !units.Any(u => u.IsKeyframe)))
             {
-                ProcessAsyncEventDrivenFrame(sampleToFeed, units, frameId, frame.TimestampUs, swEncode, scaleConvertMs);
-            }
-            else
-            {
-                int hrIn = _mft.ProcessInput(_inStreamId, sampleToFeed, 0);
-                RecordFirstSubmitIfNeeded(hrIn, frameId);
-                if (hrIn == unchecked((int)0xC00D36B5)) // MF_E_NOTACCEPTING
+                foreach (EncodedH264AccessUnit nonKey in units)
                 {
-                    DrainAvailablePackets(units, frameId, frame.TimestampUs, swEncode, scaleConvertMs);
-                    int hrRetry = _mft.ProcessInput(_inStreamId, sampleToFeed, 0);
-                    if (hrRetry == 0)
-                    {
-                        DrainAvailablePackets(units, frameId, frame.TimestampUs, swEncode, scaleConvertMs);
-                    }
+                    nonKey.ReturnBufferCallback?.Invoke();
                 }
-                else if (hrIn == 0)
+
+                units.Clear();
+                if (TryFlushAndRestartMftForGuaranteedIdr())
                 {
-                    DrainAvailablePackets(units, frameId, frame.TimestampUs, swEncode, scaleConvertMs);
+                    TryForceNextIdrViaCodecApi(_codecApi);
+                    EncodeSingleSampleIntoUnits(sampleToFeed, units, frameId, frame.TimestampUs, swEncode, scaleConvertMs);
                 }
             }
         }
@@ -776,6 +776,124 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
         }
 
         return units;
+    }
+
+    private void EncodeSingleSampleIntoUnits(
+        IMFSample sampleToFeed,
+        List<EncodedH264AccessUnit> units,
+        ulong frameId,
+        long ptsUs,
+        Stopwatch swEncode,
+        double scaleConvertMs)
+    {
+        if (_asyncEventGen is not null)
+        {
+            ProcessAsyncEventDrivenFrame(sampleToFeed, units, frameId, ptsUs, swEncode, scaleConvertMs);
+        }
+        else
+        {
+            int hrIn = _mft.ProcessInput(_inStreamId, sampleToFeed, 0);
+            RecordFirstSubmitIfNeeded(hrIn, frameId);
+            if (hrIn == unchecked((int)0xC00D36B5)) // MF_E_NOTACCEPTING
+            {
+                DrainAvailablePackets(units, frameId, ptsUs, swEncode, scaleConvertMs);
+                int hrRetry = _mft.ProcessInput(_inStreamId, sampleToFeed, 0);
+                if (hrRetry == 0)
+                {
+                    DrainAvailablePackets(units, frameId, ptsUs, swEncode, scaleConvertMs);
+                }
+            }
+            else if (hrIn == 0)
+            {
+                DrainAvailablePackets(units, frameId, ptsUs, swEncode, scaleConvertMs);
+            }
+        }
+    }
+
+    private bool TryFlushAndRestartMftForGuaranteedIdr()
+    {
+        try
+        {
+            _asyncNeedInputCreditPending = false;
+            try
+            {
+                _mft.ProcessMessage(0x10000002 /* MFT_MESSAGE_NOTIFY_END_OF_STREAM */, IntPtr.Zero);
+                _mft.ProcessMessage(0x10000001 /* MFT_MESSAGE_NOTIFY_END_STREAMING */, IntPtr.Zero);
+                _mft.ProcessMessage(0x00000000 /* MFT_MESSAGE_COMMAND_FLUSH */, IntPtr.Zero);
+            }
+            catch
+            {
+            }
+
+            try { Marshal.ReleaseComObject(_mft); } catch { }
+            try { _activate.ShutdownObject(); } catch { }
+
+            Guid iid = IID_IMFTransform;
+            int hr = _activate.ActivateObject(ref iid, out object? obj);
+            if (hr != 0 || obj is not IMFTransform newMft)
+            {
+                return false;
+            }
+
+            bool isAsyncMft = false;
+            if (newMft.GetAttributes(out IMFAttributes? attrs) == 0 && attrs is not null)
+            {
+                try
+                {
+                    Guid kAsync = MF_TRANSFORM_ASYNC;
+                    if (attrs.GetUINT32(ref kAsync, out uint isAsyncVal) == 0 && isAsyncVal != 0)
+                    {
+                        isAsyncMft = true;
+                        Guid kUnlock = MF_TRANSFORM_ASYNC_UNLOCK;
+                        attrs.SetUINT32(ref kUnlock, 1);
+                    }
+
+                    Guid kLowLat = MF_LOW_LATENCY;
+                    attrs.SetUINT32(ref kLowLat, 1);
+                }
+                finally
+                {
+                    Marshal.ReleaseComObject(attrs);
+                }
+            }
+
+            ICodecAPI? newCodecApi = newMft as ICodecAPI;
+            ConfigureLowLatencyCodecApi(newCodecApi, BitrateBps);
+
+            MFCreateMediaType(out IMFMediaType outType);
+            ConfigureMediaType(outType, MFVideoFormat_H264, (uint)CodedWidth, (uint)CodedHeight, (uint)Fps, (uint)BitrateBps, isOutputH264: true);
+            hr = newMft.SetOutputType(_outStreamId, outType, 0);
+            Marshal.ReleaseComObject(outType);
+            if (hr != 0)
+            {
+                _activate.ShutdownObject();
+                Marshal.ReleaseComObject(newMft);
+                return false;
+            }
+
+            MFCreateMediaType(out IMFMediaType inType);
+            ConfigureMediaType(inType, MFVideoFormat_NV12, (uint)CodedWidth, (uint)CodedHeight, (uint)Fps, 0, isOutputH264: false);
+            hr = newMft.SetInputType(_inStreamId, inType, 0);
+            Marshal.ReleaseComObject(inType);
+            if (hr != 0)
+            {
+                _activate.ShutdownObject();
+                Marshal.ReleaseComObject(newMft);
+                return false;
+            }
+
+            newMft.ProcessMessage(0x10000000 /* MFT_MESSAGE_NOTIFY_BEGIN_STREAMING */, IntPtr.Zero);
+            newMft.ProcessMessage(0x10000003 /* MFT_MESSAGE_NOTIFY_START_OF_STREAM */, IntPtr.Zero);
+
+            _mft = newMft;
+            _codecApi = newCodecApi;
+            _asyncEventGen = isAsyncMft ? (newMft as IMFMediaEventGenerator) : null;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private void ProcessAsyncEventDrivenFrame(
@@ -1104,7 +1222,11 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
             return;
         }
 
-        ApplyCodecApiUInt32(codecApi, CODECAPI_AVEncVideoForceKeyFrame, 1);
+        // Một số driver phần cứng (như NVIDIA H.264 Encoder MFT) không trả về S_OK cho IsSupported()
+        // đối với thuộc tính động ghi-một-lần CODECAPI_AVEncVideoForceKeyFrame, nên gọi thẳng SetValue(VT_UI4 = 1).
+        Guid k = CODECAPI_AVEncVideoForceKeyFrame;
+        var v = new PROPVARIANT { vt = 19, uintVal = 1 };
+        codecApi.SetValue(ref k, ref v);
     }
 
     private static string ApplyCodecApiBool(ICodecAPI api, Guid key, bool value)

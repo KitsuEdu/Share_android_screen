@@ -172,6 +172,7 @@ public interface IInputController : IDisposable
     Task SetActiveModeFromHostAsync(RemoteInputMode mode, string reason = "Host cập nhật chế độ");
     Task SelectControlModeUnifiedAsync(RemoteInputMode mode, string reason = "Người dùng chọn chế độ điều khiển");
     Task NotifyStreamStartedAsync(DisplayInputGeometry geometry, string controllingDeviceName);
+    Task NotifyDisplayGeometryChangedAsync(DisplayInputGeometry updatedGeometry, string reason);
     Task NotifyStreamStoppedAsync(string reason);
     Task EmergencyStopInputAsync(string reason);
 }

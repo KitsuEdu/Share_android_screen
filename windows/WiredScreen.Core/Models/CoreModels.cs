@@ -489,6 +489,20 @@ public sealed record StreamProfile(
     bool LowLatency,
     bool AutoDetectDeviceMetrics)
 {
+    public static StreamProfile TabS9FeRecommended => new(
+        Id: "TAB_S9_FE_RECOMMENDED",
+        DisplayName: "TAB_S9_FE_RECOMMENDED (1920x1200 @ 60Hz, 15 Mbps)",
+        Width: 1920,
+        Height: 1200,
+        Fps: 60,
+        Codec: "H.264",
+        InitialBitrateBps: 15_000_000,
+        HardwareEncodingPreferred: true,
+        HardwareDecodingPreferred: true,
+        AdaptiveFps: true,
+        LowLatency: true,
+        AutoDetectDeviceMetrics: false);
+
     public static StreamProfile TabA9Target => new(
         Id: "TAB_A9_TARGET",
         DisplayName: "TAB_A9_TARGET (1340x800 @ 60Hz, 15 Mbps)",
@@ -516,6 +530,49 @@ public sealed record StreamProfile(
         AdaptiveFps: true,
         LowLatency: true,
         AutoDetectDeviceMetrics: true);
+
+    /// <summary>
+    /// Đề xuất profile phù hợp nhất theo model thiết bị Android đang kết nối mà không ghi đè lựa chọn thủ công của người dùng
+    /// và không thay đổi độ phân giải màn hình Windows.
+    /// </summary>
+    public static StreamProfile RecommendForDevice(string? modelOrName, int? screenWidth = null, int? screenHeight = null)
+    {
+        string normalized = (modelOrName ?? string.Empty).Trim();
+        if (normalized.Contains("SM-X510", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("SM_X510", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("SM-X516", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("SM_X516", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("Tab S9 FE", StringComparison.OrdinalIgnoreCase))
+        {
+            return TabS9FeRecommended;
+        }
+
+        if (normalized.Contains("SM-X110", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("SM_X110", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("SM-X115", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("SM_X115", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("Tab A9", StringComparison.OrdinalIgnoreCase))
+        {
+            return TabA9Target;
+        }
+
+        if (screenWidth.HasValue && screenHeight.HasValue)
+        {
+            int maxDim = Math.Max(screenWidth.Value, screenHeight.Value);
+            int minDim = Math.Min(screenWidth.Value, screenHeight.Value);
+            if (maxDim == 1340 && minDim == 800)
+            {
+                return TabA9Target;
+            }
+
+            if (maxDim >= 2000 && minDim >= 1200)
+            {
+                return TabS9FeRecommended;
+            }
+        }
+
+        return AutoNative;
+    }
 }
 
 public sealed record UsbBenchmarkResult(

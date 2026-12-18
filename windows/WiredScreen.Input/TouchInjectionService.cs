@@ -16,8 +16,17 @@ namespace WiredScreen.Input;
 /// - Duy trì nghiêm ngặt chu kỳ trạng thái <c>POINTER_FLAG_DOWN -> POINTER_FLAG_UPDATE -> POINTER_FLAG_UP / CANCELED</c>
 ///   cho tất cả các điểm chạm đang active trong cùng một mảng <c>InjectTouchInput</c>.
 /// </summary>
+public interface ITouchInjectionService : IDisposable
+{
+    bool IsInitialized { get; }
+    bool EnsureInitialized(out int win32Error);
+    bool TryReinitialize(out int win32Error);
+    bool TryInjectContacts(ReadOnlySpan<ResolvedTouchInjectionItem> contacts, out int win32Error);
+    string GetNativeStructDiagnostics();
+}
+
 [SupportedOSPlatform("windows")]
-public sealed class TouchInjectionService : IDisposable
+public sealed class TouchInjectionService : ITouchInjectionService
 {
     private const uint MaxTouchContacts = WireProtocolConstants.MaxTouchContactsPerFrame;
     private const uint TOUCH_FEEDBACK_DEFAULT = 0x1;
@@ -79,6 +88,39 @@ public sealed class TouchInjectionService : IDisposable
             win32Error = Marshal.GetLastWin32Error();
             return false;
         }
+    }
+
+    public bool TryReinitialize(out int win32Error)
+    {
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                win32Error = 0;
+                return false;
+            }
+
+            if (InitializeTouchInjection(MaxTouchContacts, TOUCH_FEEDBACK_INDIRECT) ||
+                InitializeTouchInjection(MaxTouchContacts, TOUCH_FEEDBACK_DEFAULT))
+            {
+                _initialized = true;
+                win32Error = 0;
+                return true;
+            }
+
+            win32Error = Marshal.GetLastWin32Error();
+            return false;
+        }
+    }
+
+    public string GetNativeStructDiagnostics()
+    {
+        int piSize = Marshal.SizeOf<POINTER_INFO>();
+        int ptiSize = Marshal.SizeOf<POINTER_TOUCH_INFO>();
+        int offPixel = (int)Marshal.OffsetOf<POINTER_INFO>(nameof(POINTER_INFO.ptPixelLocation));
+        int offPerf = (int)Marshal.OffsetOf<POINTER_INFO>(nameof(POINTER_INFO.PerformanceCount));
+        int offContact = (int)Marshal.OffsetOf<POINTER_TOUCH_INFO>(nameof(POINTER_TOUCH_INFO.rcContact));
+        return $"x64={Environment.Is64BitProcess}, sizeof(POINTER_INFO)={piSize}, sizeof(POINTER_TOUCH_INFO)={ptiSize}, off(ptPixel)={offPixel}, off(PerfCnt)={offPerf}, off(rcContact)={offContact}";
     }
 
     public bool TryInjectContacts(ReadOnlySpan<ResolvedTouchInjectionItem> contacts, out int win32Error)
@@ -156,18 +198,21 @@ public sealed class TouchInjectionService : IDisposable
         }
     }
 
-    private static uint BuildPointerFlags(TouchInjectionPhase phase)
+    public static uint BuildPointerFlags(TouchInjectionPhase phase)
     {
+        // QUAN TRỌNG (Task 06B — Win32 InjectTouchInput Specification):
+        // Các cờ đầu ra do hệ thống sinh như POINTER_FLAG_CONFIDENCE (0x4000), POINTER_FLAG_PRIMARY (0x2000),
+        // POINTER_FLAG_NEW (0x1) KHÔNG ĐƯỢC PHÉP truyền vào InjectTouchInput — kernel Windows trả về lỗi 87 (ERROR_INVALID_PARAMETER)!
         return phase switch
         {
             TouchInjectionPhase.Down =>
-                POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_CONFIDENCE,
+                POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
 
             TouchInjectionPhase.UpdateInContact =>
-                POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_CONFIDENCE,
+                POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
 
             TouchInjectionPhase.Up =>
-                POINTER_FLAG_UP | POINTER_FLAG_CONFIDENCE,
+                POINTER_FLAG_UP,
 
             TouchInjectionPhase.Cancel =>
                 POINTER_FLAG_UP | POINTER_FLAG_CANCELED,

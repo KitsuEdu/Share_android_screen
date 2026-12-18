@@ -18,6 +18,13 @@ public sealed class ActiveTouchContactState
     public long LastUpdatedStopwatchTicks { get; set; }
 }
 
+public readonly record struct TouchBatchPlan(
+    ResolvedTouchInjectionItem[] Batch,
+    bool SawStylus,
+    IReadOnlyList<ushort> NewlyCreatedAndroidIds,
+    IReadOnlyList<ushort> EndingAndroidIds,
+    IReadOnlyList<(ushort AndroidPointerId, int PrevX, int PrevY, int PrevRadius, ushort PrevPressure, bool PrevInContact, bool PrevPrimary)> ModifiedPreviousStates);
+
 /// <summary>
 /// Quản lý toàn bộ trạng thái contact cảm ứng và nút chuột đang được giữ bởi WiredScreen:
 /// - Đảm bảo <c>InjectTouchInput</c> của Windows luôn nhận đầy đủ danh sách tất cả các contact đang active trong mỗi chu kỳ đa điểm
@@ -79,21 +86,22 @@ public sealed class InputStateTracker
     }
 
     /// <summary>
-    /// Xây dựng mảng <see cref="ResolvedTouchInjectionItem"/> hoàn chỉnh hợp lệ cho <c>InjectTouchInput</c>:
-    /// gộp cả các điểm chạm vừa thay đổi trong <paramref name="packet"/> lẫn các điểm chạm khác vẫn đang giữ nguyên trên màn hình
-    /// (với cờ <c>UpdateInContact</c> tại vị trí cuối cùng của chúng).
+    /// Xây dựng lô lệnh <see cref="ResolvedTouchInjectionItem"/> có hỗ trợ xác nhận/hoàn tác giao dịch (<see cref="CommitTouchInjectionResult"/>)
+    /// để tuyệt đối không lưu contact chưa được Windows chấp nhận khi <c>InjectTouchInput</c> thất bại,
+    /// và tuân thủ yêu cầu Win32: tọa độ <c>POINTER_FLAG_UP / CANCELED</c> phải khớp tọa độ <c>DOWN / UPDATE</c> hợp lệ liền trước.
     /// </summary>
-    public ResolvedTouchInjectionItem[] BuildTouchInjectionBatch(
+    public TouchBatchPlan PrepareTouchInjectionBatch(
         DisplayInputGeometry geometry,
-        TouchFramePacket packet,
-        out bool sawStylus)
+        TouchFramePacket packet)
     {
-        sawStylus = false;
+        bool sawStylus = false;
         long nowTicks = Stopwatch.GetTimestamp();
 
         var touchedIdsInPacket = new HashSet<ushort>();
         var items = new List<ResolvedTouchInjectionItem>(WireProtocolConstants.MaxTouchContactsPerFrame);
-        var toRemoveAfterInject = new List<ushort>();
+        var newlyCreatedIds = new List<ushort>();
+        var endingIds = new List<ushort>();
+        var modifiedPrevStates = new List<(ushort, int, int, int, ushort, bool, bool)>();
 
         foreach (TouchContactSample c in packet.Contacts)
         {
@@ -141,6 +149,7 @@ public sealed class InputStateTracker
                             LastUpdatedStopwatchTicks = nowTicks
                         };
                         _activeContacts[c.PointerId] = created;
+                        newlyCreatedIds.Add(c.PointerId);
 
                         items.Add(new ResolvedTouchInjectionItem(
                             created.Win32PointerId,
@@ -153,6 +162,15 @@ public sealed class InputStateTracker
                     }
                     else
                     {
+                        modifiedPrevStates.Add((
+                            c.PointerId,
+                            existing.DesktopX,
+                            existing.DesktopY,
+                            existing.ContactRadiusPx,
+                            existing.Pressure1024,
+                            existing.IsInContact,
+                            existing.IsPrimary));
+
                         existing.DesktopX = mapped.DesktopX;
                         existing.DesktopY = mapped.DesktopY;
                         existing.ContactRadiusPx = mapped.ContactRadiusPx;
@@ -184,6 +202,15 @@ public sealed class InputStateTracker
                 {
                     if (_activeContacts.TryGetValue(c.PointerId, out ActiveTouchContactState? st) && st.IsInContact)
                     {
+                        modifiedPrevStates.Add((
+                            c.PointerId,
+                            st.DesktopX,
+                            st.DesktopY,
+                            st.ContactRadiusPx,
+                            st.Pressure1024,
+                            st.IsInContact,
+                            st.IsPrimary));
+
                         st.DesktopX = mapped.DesktopX;
                         st.DesktopY = mapped.DesktopY;
                         st.ContactRadiusPx = mapped.ContactRadiusPx;
@@ -207,8 +234,9 @@ public sealed class InputStateTracker
                 {
                     if (_activeContacts.TryGetValue(c.PointerId, out ActiveTouchContactState? st))
                     {
-                        st.DesktopX = mapped.DesktopX;
-                        st.DesktopY = mapped.DesktopY;
+                        // QUAN TRỌNG (Win32 InjectTouchInput Specification):
+                        // Khi gửi POINTER_FLAG_UP / POINTER_FLAG_CANCELED, ptPixelLocation PHẢI giữ nguyên tọa độ
+                        // của khung DOWN / UPDATE hợp lệ liền trước — nếu đổi tọa độ ngay tại khung UP, Windows trả về Win32=87!
                         st.LastUpdatedStopwatchTicks = nowTicks;
 
                         TouchInjectionPhase phase = !st.IsInContact
@@ -223,7 +251,7 @@ public sealed class InputStateTracker
                             st.DesktopY,
                             st.ContactRadiusPx,
                             st.Pressure1024));
-                        toRemoveAfterInject.Add(c.PointerId);
+                        endingIds.Add(c.PointerId);
                     }
                     break;
                 }
@@ -257,9 +285,18 @@ public sealed class InputStateTracker
                             LastUpdatedStopwatchTicks = nowTicks
                         };
                         _activeContacts[c.PointerId] = hoverSt;
+                        newlyCreatedIds.Add(c.PointerId);
                     }
                     else
                     {
+                        modifiedPrevStates.Add((
+                            c.PointerId,
+                            hoverSt.DesktopX,
+                            hoverSt.DesktopY,
+                            hoverSt.ContactRadiusPx,
+                            hoverSt.Pressure1024,
+                            hoverSt.IsInContact,
+                            hoverSt.IsPrimary));
                         hoverSt.DesktopX = mapped.DesktopX;
                         hoverSt.DesktopY = mapped.DesktopY;
                         hoverSt.LastUpdatedStopwatchTicks = nowTicks;
@@ -284,11 +321,11 @@ public sealed class InputStateTracker
                             hoverSt.Win32PointerId,
                             TouchInjectionPhase.HoverExit,
                             IsPrimary: false,
-                            mapped.DesktopX,
-                            mapped.DesktopY,
+                            hoverSt.DesktopX,
+                            hoverSt.DesktopY,
                             hoverSt.ContactRadiusPx,
                             Pressure1024: 0));
-                        toRemoveAfterInject.Add(c.PointerId);
+                        endingIds.Add(c.PointerId);
                     }
                     break;
                 }
@@ -320,13 +357,67 @@ public sealed class InputStateTracker
             }
         }
 
-        foreach (ushort id in toRemoveAfterInject)
+        return new TouchBatchPlan(
+            Batch: items.ToArray(),
+            SawStylus: sawStylus,
+            NewlyCreatedAndroidIds: newlyCreatedIds,
+            EndingAndroidIds: endingIds,
+            ModifiedPreviousStates: modifiedPrevStates);
+    }
+
+    /// <summary>
+    /// Xác nhận hoặc hoàn tác trạng thái contact sau khi gọi <c>InjectTouchInput</c>:
+    /// - Nếu thành công: xóa các contact vừa kết thúc (<c>Up / Cancel / HoverExit</c>).
+    /// - Nếu thất bại: hoàn tác các contact mới tạo ở pha <c>Down</c> (không tăng <see cref="ActiveContactCount"/> và không gửi <c>UPDATE/UP</c> về sau),
+    ///   khôi phục tọa độ hợp lệ liền trước cho contact đang tồn tại, và vẫn gỡ các contact đã yêu cầu kết thúc để không kẹt trạng thái.
+    /// </summary>
+    public void CommitTouchInjectionResult(TouchBatchPlan plan, bool injectionSucceeded)
+    {
+        if (injectionSucceeded)
         {
-            RemoveContactSlot(id);
+            foreach (ushort id in plan.EndingAndroidIds)
+            {
+                RemoveContactSlot(id);
+            }
+            return;
         }
 
-        // Nếu primary vừa nhấc lên mà vẫn còn ngón khác đang giữ, giữ nguyên cờ không tự ý nhảy primary giữa chừng (chuẩn Win32 Pointer)
-        return items.ToArray();
+        foreach (ushort newId in plan.NewlyCreatedAndroidIds)
+        {
+            RemoveContactSlot(newId);
+        }
+
+        foreach (var prev in plan.ModifiedPreviousStates)
+        {
+            if (_activeContacts.TryGetValue(prev.AndroidPointerId, out ActiveTouchContactState? st))
+            {
+                st.DesktopX = prev.PrevX;
+                st.DesktopY = prev.PrevY;
+                st.ContactRadiusPx = prev.PrevRadius;
+                st.Pressure1024 = prev.PrevPressure;
+                st.IsInContact = prev.PrevInContact;
+                st.IsPrimary = prev.PrevPrimary;
+            }
+        }
+
+        foreach (ushort endId in plan.EndingAndroidIds)
+        {
+            RemoveContactSlot(endId);
+        }
+    }
+
+    /// <summary>
+    /// Xây dựng và xác nhận ngay mảng <see cref="ResolvedTouchInjectionItem"/> (tiện ích dùng cho kiểm thử ánh xạ thuần túy).
+    /// </summary>
+    public ResolvedTouchInjectionItem[] BuildTouchInjectionBatch(
+        DisplayInputGeometry geometry,
+        TouchFramePacket packet,
+        out bool sawStylus)
+    {
+        TouchBatchPlan plan = PrepareTouchInjectionBatch(geometry, packet);
+        sawStylus = plan.SawStylus;
+        CommitTouchInjectionResult(plan, injectionSucceeded: true);
+        return plan.Batch;
     }
 
     /// <summary>

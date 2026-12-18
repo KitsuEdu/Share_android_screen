@@ -99,6 +99,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private bool _isTabletInputAllowed;
     private bool _isInputDiagnosticsEnabled;
     private bool _suppressInputControlFeedback;
+    private bool _userManuallySelectedProfile;
+    private bool _suppressProfileManualFlag;
+    private string? _activeStreamingDeviceName;
 
     private string _adbStatusText = "Đang kiểm tra ADB...";
     private string _gpuInfoText = "Đang kiểm tra GPU...";
@@ -123,6 +126,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     public ObservableCollection<AndroidDeviceInfo> Devices { get; } = [];
     public ObservableCollection<StreamProfile> Profiles { get; } =
     [
+        StreamProfile.TabS9FeRecommended,
         StreamProfile.TabA9Target,
         StreamProfile.AutoNative
     ];
@@ -213,7 +217,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         _streamingCoordinator = new VideoStreamingCoordinator(_transport, _perfMonitor);
         _inputController = new InputController(_transport);
 
-        _selectedProfile = Profiles[0];
+        _selectedProfile = Profiles[2]; // AUTO_NATIVE mặc định cho tới khi nhận diện model thiết bị Android
         _selectedResolution = ResolutionOptions[0]; // Auto Fit
         _selectedFps = FpsOptions[2];               // 60 FPS mục tiêu
         _selectedBitrate = BitrateOptions[2];       // 15 Mbps
@@ -236,6 +240,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
             {
                 TabletNameText = $"{remoteInfo.Manufacturer} {remoteInfo.DeviceName}".Trim();
                 TabletResolutionText = $"{remoteInfo.ScreenWidth} x {remoteInfo.ScreenHeight} @ {remoteInfo.RefreshRateHz:0.#} Hz ({remoteInfo.DensityDpi} dpi)";
+                AutoSelectRecommendedProfileIfNotManual(remoteInfo.DeviceName, remoteInfo.ScreenWidth, remoteInfo.ScreenHeight);
             });
         };
         _transport.RemoteCapabilitiesReceived += (_, remoteCaps) =>
@@ -358,11 +363,47 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
     private void OnSystemDisplaySettingsChanged(object? sender, EventArgs e)
     {
-        _ = _inputController.NotifyStreamStoppedAsync("Windows display topology changed");
-        RunOnUi(() =>
+        RunOnUi(async () =>
         {
-            AppendLog("Phát hiện thay đổi cấu hình màn hình Windows. Đã hủy các điểm chạm cũ và cập nhật danh sách nguồn hiển thị...");
+            AppendLog("Phát hiện thay đổi cấu hình màn hình Windows (WM_DISPLAYCHANGE). Đang làm mới biên màn hình và đồng bộ tọa độ...");
             RefreshDisplaySources();
+
+            if (_streamingCoordinator.IsStreaming &&
+                _streamingCoordinator.ActiveConfiguration is { } activeCfg &&
+                !string.IsNullOrWhiteSpace(_activeStreamingDeviceName))
+            {
+                DisplaySourceDescriptor? matched = DisplaySources.FirstOrDefault(
+                    d => string.Equals(d.DeviceName, _activeStreamingDeviceName, StringComparison.OrdinalIgnoreCase));
+
+                if (matched is not null && matched.IsAvailable)
+                {
+                    var updatedGeom = new DisplayInputGeometry(
+                        DisplayGeneration: _streamingCoordinator.CurrentStreamGeneration,
+                        SourceId: matched.Id,
+                        SourceName: matched.DisplayName,
+                        SourceKind: matched.Kind,
+                        VirtualDesktopLeft: matched.DesktopLeft,
+                        VirtualDesktopTop: matched.DesktopTop,
+                        SourceWidth: matched.Width,
+                        SourceHeight: matched.Height,
+                        StreamWidth: activeCfg.StreamWidth,
+                        StreamHeight: activeCfg.StreamHeight,
+                        CodedWidth: activeCfg.CodedWidth,
+                        CodedHeight: activeCfg.CodedHeight,
+                        DpiScalePercent: matched.DpiScalePercent,
+                        Orientation: matched.Orientation);
+
+                    await _inputController.NotifyDisplayGeometryChangedAsync(updatedGeom, "WM_DISPLAYCHANGE");
+                }
+                else
+                {
+                    await _inputController.NotifyStreamStoppedAsync("Selected display source unavailable after WM_DISPLAYCHANGE");
+                }
+            }
+            else
+            {
+                await _inputController.NotifyStreamStoppedAsync("Windows display topology changed while idle");
+            }
         });
     }
 
@@ -421,8 +462,36 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
             if (!Equals(_selectedProfile, value))
             {
                 _selectedProfile = value;
+                if (!_suppressProfileManualFlag)
+                {
+                    _userManuallySelectedProfile = true;
+                }
                 OnPropertyChanged();
                 AppendLog($"Đã chọn profile: {value.DisplayName}");
+            }
+        }
+    }
+
+    private void AutoSelectRecommendedProfileIfNotManual(string? modelOrName, int? width, int? height)
+    {
+        if (_userManuallySelectedProfile)
+        {
+            return;
+        }
+
+        StreamProfile recommended = StreamProfile.RecommendForDevice(modelOrName, width, height);
+        StreamProfile? match = Profiles.FirstOrDefault(p => string.Equals(p.Id, recommended.Id, StringComparison.OrdinalIgnoreCase));
+        if (match is not null && !Equals(_selectedProfile, match))
+        {
+            _suppressProfileManualFlag = true;
+            try
+            {
+                SelectedProfile = match;
+                AppendLog($"Tự động đề xuất profile phù hợp với thiết bị '{modelOrName}': {match.DisplayName} (không thay đổi độ phân giải màn hình Windows).");
+            }
+            finally
+            {
+                _suppressProfileManualFlag = false;
             }
         }
     }
@@ -592,7 +661,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     {
         IsBusy = true;
         CurrentState = ConnectionState.Initializing;
-        AppendLog("Khởi động WiredScreen Host v0.6.1 (Touch Input Stability & Clean Fullscreen Experience)...");
+        AppendLog("Khởi động WiredScreen Host v0.6.2 (Task 06B — Direct Touch Win32=87 Fix, Reliable First-Frame & Multi-Monitor)...");
         if (CrashDiagnosticsService.WasPreviousSessionAbortedDuringStreamInit)
         {
             AppendLog($"[KHÔI PHỤC AN TOÀN] Phát hiện phiên trước dừng đột ngột tại [{CrashDiagnosticsService.PreviousAbortedStageSummary}]. Đã kích hoạt Safe Pipeline (CPU Bilinear + Hardware H.264).");
@@ -877,6 +946,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
             if (_streamingCoordinator.ActiveConfiguration is { } activeCfg)
             {
+                _activeStreamingDeviceName = chosenSource.DeviceName;
                 (int targetLeft, int targetTop, int targetSrcW, int targetSrcH) = ResolveTargetDesktopBounds(chosenSource, activeCfg.SourceWidth, activeCfg.SourceHeight);
                 var inputGeom = new DisplayInputGeometry(
                     DisplayGeneration: _streamingCoordinator.CurrentStreamGeneration,
@@ -1053,6 +1123,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
         TabletNameText = SelectedDevice.DisplayName;
         TabletResolutionText = SelectedDevice.ResolutionText;
+        AutoSelectRecommendedProfileIfNotManual(SelectedDevice.Model, SelectedDevice.Width, SelectedDevice.Height);
     }
 
     private void AppendLog(string message)

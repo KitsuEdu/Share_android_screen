@@ -38,6 +38,8 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
     private volatile bool _keyframeRequested;
     private volatile bool _resendStreamHeadersRequested;
     private int _awaitingAndroidFirstFrameAck;
+    private long _streamStartTimestampTicks;
+    private AutoResetEvent? _activeEncodeWakeEvent;
 
     public bool IsStreaming => _pipelineMasterTask is { IsCompleted: false };
     public ulong CurrentStreamGeneration => _streamGeneration;
@@ -64,11 +66,15 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
         {
             if (Interlocked.CompareExchange(ref _awaitingAndroidFirstFrameAck, 0, 1) == 1)
             {
+                double elapsedMs = _streamStartTimestampTicks > 0
+                    ? ((Stopwatch.GetTimestamp() - _streamStartTimestampTicks) * 1000.0) / Stopwatch.Frequency
+                    : 0.0;
                 CrashDiagnosticsService.RecordStage(
                     16,
                     "AndroidFirstFrameAcknowledged",
-                    $"Gen={_streamGeneration}, Decoder={stats.DecoderName}, RecvFps={stats.ReceivedFps:0.0}, DecFps={stats.DecodedFps:0.0}, RenderFps={stats.RenderedFps:0.0}");
+                    $"Gen={_streamGeneration}, FirstFrameAckMs={elapsedMs:0.0}, Decoder={stats.DecoderName}, RecvFps={stats.ReceivedFps:0.0}, DecFps={stats.DecodedFps:0.0}, RenderFps={stats.RenderedFps:0.0}");
                 CrashDiagnosticsService.ClearStreamInitSentinel("Android client confirmed live decoded/rendered frames (Stage 16)");
+                EmitLog($"[FirstFrame] Android đã giải mã & hiển thị khung hình đầu tiên sau {elapsedMs:0.0} ms (Render {stats.RenderedFps:0.0} FPS, {stats.DecoderName}).");
             }
         }
     }
@@ -76,6 +82,8 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
     private void OnClientRequestedKeyframe(object? sender, EventArgs e)
     {
         _keyframeRequested = true;
+        Interlocked.Exchange(ref _awaitingAndroidFirstFrameAck, 1);
+        _activeEncodeWakeEvent?.Set();
     }
 
     private void OnTransportStateChanged(object? sender, ConnectionState state)
@@ -84,6 +92,9 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
         {
             _resendStreamHeadersRequested = true;
             _keyframeRequested = true;
+            Interlocked.Exchange(ref _awaitingAndroidFirstFrameAck, 1);
+            Interlocked.Exchange(ref _streamStartTimestampTicks, Stopwatch.GetTimestamp());
+            _activeEncodeWakeEvent?.Set();
         }
     }
 
@@ -132,6 +143,7 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
                  $"CaptureType={capture.GetType().Name}, SourceSize={capture.SourceWidth}x{capture.SourceHeight}, IndependentCursor={capture.SupportsIndependentCursor}, SharedD3DPtr=0x{capture.SharedD3D11DevicePtr:X}");
 
              ulong generation = ++_streamGeneration;
+             Interlocked.Exchange(ref _streamStartTimestampTicks, Stopwatch.GetTimestamp());
              Interlocked.Exchange(ref _awaitingAndroidFirstFrameAck, 1);
              _keyframeRequested = true;
              _resendStreamHeadersRequested = false;
@@ -396,6 +408,7 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
         CapturedBgraFrame? latestPendingFrame = null;
         CapturedBgraFrame? lastKnownFrame = null;
         using var frameReadyEvent = new AutoResetEvent(false);
+        _activeEncodeWakeEvent = frameReadyEvent;
 
         long windowCapturedCount = 0;
         long windowCaptureUsSum = 0;
@@ -549,6 +562,8 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
             long keyframesSent = 0;
             long droppedTransportBackpressure = 0;
             int lastFrameBytes = 0;
+            int startupIdrRetryCount = 0;
+            long startupPhaseStartTick = Stopwatch.GetTimestamp();
 
             var statsWatch = Stopwatch.StartNew();
             int windowEncodedCount = 0;
@@ -564,13 +579,21 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
             while (!workerCt.IsCancellationRequested)
             {
                 // Chờ khung hình mới từ Capture:
-                // - Chế độ Adaptive: chờ tối đa 250 ms khi màn hình tĩnh (0% CPU, nhưng hễ có frame mới là frameReadyEvent đánh thức ngay trong < 0.1 ms!).
+                // - Trong giai đoạn đảm bảo khung hình đầu tiên (_awaitingAndroidFirstFrameAck == 1, tối đa 5 giây / 10 lần thử):
+                //   KHÔNG đi vào ngủ Adaptive Idle 250-450 ms để đảm bảo Android nhận ngay IDR đầu tiên trong < 1 giây dù desktop đứng yên!
+                // - Chế độ Adaptive sau khi đã có khung hình đầu tiên: chờ tối đa 250 ms khi màn hình tĩnh (0% CPU, thức dậy < 0.1 ms khi có frame mới).
                 // - Chế độ Fixed FPS: chờ đúng khoảng thời gian còn lại tới mốc 16.67 ms kế tiếp rồi lặp lại lastKnownFrame nếu desktop đứng yên.
+                double startupElapsedSec = ((Stopwatch.GetTimestamp() - startupPhaseStartTick) * 1.0) / Stopwatch.Frequency;
+                bool inReliableFirstFrameWindow =
+                    Volatile.Read(ref _awaitingAndroidFirstFrameAck) == 1 &&
+                    startupElapsedSec < 5.0 &&
+                    startupIdrRetryCount < 10;
+
                 int eventWaitMs = pacingMode == FramePacingMode.Fixed
                     ? Math.Max(1, (int)Math.Ceiling(((nextEncodeAllowedTick - Stopwatch.GetTimestamp()) * 1000.0) / Stopwatch.Frequency))
-                    : 250;
+                    : (inReliableFirstFrameWindow ? 120 : 250);
 
-                if (Volatile.Read(ref latestPendingFrame) is null)
+                if (Volatile.Read(ref latestPendingFrame) is null && !_keyframeRequested && !_resendStreamHeadersRequested)
                 {
                     if (pacingMode == FramePacingMode.Fixed)
                     {
@@ -605,6 +628,8 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
                 {
                     _resendStreamHeadersRequested = false;
                     codecConfigSent = false;
+                    startupIdrRetryCount = 0;
+                    startupPhaseStartTick = Stopwatch.GetTimestamp();
                     SendStreamHeadersToClientAsync(generation, encoder, source, capture.SourceWidth, capture.SourceHeight, workerCt).GetAwaiter().GetResult();
                     if (encoder.GetCachedSpsPpsAnnexB() is { Length: > 0 } csdAfterReconnect)
                     {
@@ -633,6 +658,17 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
                     double sinceLastEncodeMs = lastEncodedTick == 0
                         ? 9999.0
                         : ((Stopwatch.GetTimestamp() - lastEncodedTick) * 1000.0) / Stopwatch.Frequency;
+
+                    bool startupNeedsIdrRetry =
+                        fallbackLast is not null &&
+                        inReliableFirstFrameWindow &&
+                        sinceLastEncodeMs >= 160.0;
+
+                    if (startupNeedsIdrRetry)
+                    {
+                        forceIdr = true;
+                        startupIdrRetryCount++;
+                    }
 
                     bool shouldEmitIdleFrame = fallbackLast is not null && (
                         forceIdr ||
@@ -688,7 +724,7 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
                     windowScaleConvertMsSum += unit.ScaleConvertDurationMs;
 
                     byte[]? currentCsd = encoder.GetCachedSpsPpsAnnexB();
-                    if (currentCsd is { Length: > 0 } && (!codecConfigSent || !ByteSpanEquals(lastSentCsd, currentCsd)))
+                    if (currentCsd is { Length: > 0 } && (!codecConfigSent || !ByteSpanEquals(lastSentCsd, currentCsd) || (unit.IsKeyframe && inReliableFirstFrameWindow)))
                     {
                         _transport.SendCodecConfigAsync(generation, currentCsd, unit.PresentationTimestampUs, workerCt).GetAwaiter().GetResult();
                         codecConfigSent = true;
@@ -824,6 +860,7 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
         }
         finally
         {
+            _activeEncodeWakeEvent = null;
             if (hEncTimer != IntPtr.Zero) CloseHandle(hEncTimer);
             linkedCts.Cancel();
             frameReadyEvent.Set();

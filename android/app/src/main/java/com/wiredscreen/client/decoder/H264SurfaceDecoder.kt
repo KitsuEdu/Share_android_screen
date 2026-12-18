@@ -71,12 +71,15 @@ class H264SurfaceDecoder(
     )
 
     private val lifecycleLock = Any()
-    private val packetQueue = ArrayBlockingQueue<QueuedAccessUnit>(3)
+    private val packetQueue = ArrayBlockingQueue<QueuedAccessUnit>(4)
     private val inflightTimestampsNs = ConcurrentHashMap<Long, Long>()
 
     private var activeSurface: Surface? = null
     private var currentConfig: RemoteStreamConfig? = null
     private var cachedSpsPps: ByteArray? = null
+    private var pendingInitialKeyframe: QueuedAccessUnit? = null
+    private var firstFrameRenderedLogged: Boolean = false
+    private var lastStreamStartWallMs: Long = 0L
 
     private var mediaCodec: MediaCodec? = null
     private var workerThread: Thread? = null
@@ -116,6 +119,7 @@ class H264SurfaceDecoder(
 
     fun updateStreamConfig(config: RemoteStreamConfig) {
         synchronized(lifecycleLock) {
+            val generationChanged = currentConfig?.streamGeneration != config.streamGeneration
             val resolutionChanged = currentConfig?.let {
                 it.codedWidth != config.codedWidth ||
                     it.codedHeight != config.codedHeight ||
@@ -124,9 +128,17 @@ class H264SurfaceDecoder(
             } ?: true
 
             currentConfig = config
+            if (generationChanged) {
+                droppedFrameCounter.set(0L)
+                totalRenderedCounter.set(0L)
+                firstFrameRenderedLogged = false
+                lastStreamStartWallMs = System.currentTimeMillis()
+                pendingInitialKeyframe = null
+            }
+
             activeSurface?.let { applySurfaceFrameRateHint(it, config.fps) }
 
-            if (resolutionChanged) {
+            if (resolutionChanged || generationChanged) {
                 stopWorkerAndReleaseCodecLocked()
                 tryStartCodecLocked()
             }
@@ -176,6 +188,10 @@ class H264SurfaceDecoder(
             stopWorkerAndReleaseCodecLocked()
             currentConfig = null
             cachedSpsPps = null
+            pendingInitialKeyframe = null
+            firstFrameRenderedLogged = false
+            droppedFrameCounter.set(0L)
+            totalRenderedCounter.set(0L)
             packetQueue.clear()
             inflightTimestampsNs.clear()
             synchronized(intervalLock) {
@@ -204,12 +220,23 @@ class H264SurfaceDecoder(
         }
 
         if (!workerRunning.get()) {
-            if (activeSurface?.isValid == true && currentConfig != null && cachedSpsPps != null) {
-                synchronized(lifecycleLock) {
+            synchronized(lifecycleLock) {
+                if (isKeyframe) {
+                    // QUAN TRỌNG (Task 06B — BUG-02):
+                    // Không bao giờ vứt bỏ IDR đầu tiên khi SurfaceView chưa kịp gắn Surface!
+                    // Lưu bản sao độc lập của IDR mới nhất để nạp ngay lập tức vào MediaCodec ngay khi Surface sẵn sàng.
+                    val copyBytes = payloadBuffer.copyOfRange(offset, offset + length)
+                    pendingInitialKeyframe = QueuedAccessUnit(frameId, true, copyBytes, 0, copyBytes.size)
+                }
+                if (activeSurface?.isValid == true && currentConfig != null && cachedSpsPps != null) {
                     tryStartCodecLocked()
                 }
             }
             if (!workerRunning.get()) {
+                return
+            }
+            // Nếu tryStartCodecLocked() vừa nạp pendingInitialKeyframe cho chính frameId này rồi thì không nạp trùng
+            if (isKeyframe && lastDecodedFrameId.get() == frameId) {
                 return
             }
         }
@@ -372,12 +399,21 @@ class H264SurfaceDecoder(
             awaitingKeyframe = true
             workerRunning.set(true)
 
+            val cachedIdr = pendingInitialKeyframe
+            pendingInitialKeyframe = null
+            if (cachedIdr != null) {
+                packetQueue.offer(cachedIdr)
+                onLog("Đã nạp ngay khung IDR khởi động đã giữ sẵn (frameId=${cachedIdr.frameId}, ${cachedIdr.length} bytes) vào MediaCodec.")
+            }
+
             val thread = Thread({ runDecodeLoop(codec, cfg.fps) }, "WiredScreen-H264Decoder")
             workerThread = thread
             thread.start()
 
             onLog("MediaCodec Low-Latency sẵn sàng: ${codec.name} (HW=$isHw) cho ${cfg.width}x${cfg.height} (Coded ${cfg.codedWidth}x${cfg.codedHeight}) @ ${cfg.fps}fps.")
-            onRequestKeyframe("Decoder initialized ready for IDR", lastDecodedFrameId.get())
+            if (cachedIdr == null) {
+                onRequestKeyframe("Decoder initialized ready for IDR", lastDecodedFrameId.get())
+            }
             return true
         } catch (ex: Exception) {
             val errDetail = "${ex.javaClass.simpleName}: ${ex.message ?: "no detail"}"
@@ -481,6 +517,11 @@ class H264SurfaceDecoder(
                         // tuyệt đối không giữ frame trong hàng đợi phát phim theo PTS!
                         codec.releaseOutputBuffer(outIndex, 0L)
                         windowReleasedToSurface.incrementAndGet()
+                        if (!firstFrameRenderedLogged) {
+                            firstFrameRenderedLogged = true
+                            val elapsedMs = if (lastStreamStartWallMs > 0L) (System.currentTimeMillis() - lastStreamStartWallMs) else 0L
+                            onLog("[FirstFrame] Khung hình đầu tiên đã giải mã & xuất ra Surface sau ${elapsedMs} ms (${activeDecoderName}).")
+                        }
                         if (!frameRenderedCallbackActive) {
                             recordFramePresentedTimestamp(nowNs)
                         }

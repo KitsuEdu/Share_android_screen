@@ -4,6 +4,27 @@ Mọi thay đổi đáng chú ý của dự án **WiredScreen** được ghi nh�
 
 ---
 
+## [0.6.2] — 2026-12-18 (Task 06B — Critical Bugfix: NVIDIA RTX 4060 + Dummy Plug + Triple Monitor)
+
+### Đã sửa lỗi Nghiêm trọng (Fixed)
+- **`BUG-01` (`BUG-018`, P0 Regression) — Direct Touch lỗi `Win32=87 (ERROR_INVALID_PARAMETER)` trên mọi thao tác chạm**:
+  - **Root cause #1 (Regression trực tiếp từ Task 06A `v0.6.1`, commit `0c9a7cb`)**: Task 06A đã thêm cờ hệ thống `POINTER_FLAG_CONFIDENCE` (`0x00004000`) vào `TouchInjectionService.BuildPointerFlags()` cho các pha `Down`, `UpdateInContact`, `Up`. Theo đặc tả Win32 `InjectTouchInput`, cờ này là output-only do kernel sinh ra — truyền vào `InjectTouchInput` khiến Windows 11 trả về lỗi `87` trên mọi lần gọi. Đã loại bỏ `POINTER_FLAG_CONFIDENCE`.
+  - **Root cause #2 (Tiềm ẩn tại khung `UP`)**: `InputStateTracker` trước đây ghi đè `DesktopX/DesktopY` bằng tọa độ mới ở pha `Up/Cancel`, vi phạm ràng buộc Win32 yêu cầu `POINTER_FLAG_UP` phải giữ nguyên tọa độ khung `DOWN/UPDATE` hợp lệ liền trước (trả về `Win32=87` khi nhấc ngón lúc đang di chuyển). Đã khóa tọa độ `UP/CANCEL` về tọa độ hợp lệ liền trước.
+  - **Root cause #3 (Hoàn tác trạng thái khi tiêm thất bại)**: Chuyển sang cơ chế giao dịch `PrepareTouchInjectionBatch` + `CommitTouchInjectionResult` trong `InputStateTracker` và `InputController` — khi `InjectTouchInput` thất bại, không lưu contact mới, không tăng `ActiveContactCount` và không gửi `UPDATE/UP` cho contact có `DOWN` thất bại.
+  - **Đa màn hình & `WM_DISPLAYCHANGE`**: Khi cấu hình màn hình Windows thay đổi trong lúc đang phát, `MainViewModel` và `InputController.NotifyDisplayGeometryChangedAsync` làm mới biên vật lý của đúng màn hình theo `DeviceName`, hủy contact cũ, tái khởi tạo `TouchInjectionService` và đồng bộ lại tọa độ thay vì ngắt vĩnh viễn input.
+- **`BUG-02` (`BUG-019`, P0) — Màn hình đen sau Start Streaming cho tới khi di chuyển chuột & click vào Dummy Plug**:
+  - **Root cause (3 nguyên nhân cộng hưởng đã chứng minh thực nghiệm trên RTX 4060 + Dummy Plug)**:
+    1. `DxgiDesktopDuplicationCapture` chấp nhận khung `LastPresentTime == 0` đầu tiên toàn màu đen (`NonZeroPixels = 0/10000`) làm Frame #1 do điều kiện `|| !_hasCapturedAtLeastOneFrame`.
+    2. Host gửi Frame #1 (IDR duy nhất) ở `t ~ 30 ms` trước khi `SurfaceView` trên Android kịp tạo `Surface`, dẫn tới `H264SurfaceDecoder.enqueueVideoFrame` vứt bỏ luôn IDR khởi động khi `!workerRunning`.
+    3. Khi Android khởi tạo xong `MediaCodec` (`awaitingKeyframe = true`) và gửi `KEYFRAME_REQUEST`, **`NVIDIA H.264 Encoder MFT`** trả về `E_NOTIMPL (0x80004001)` cho `IsSupported(CODECAPI_AVEncVideoForceKeyFrame)` và `E_INVALIDARG (0x80070057)` cho `SetValue(...)` nên tiếp tục xuất P-frame (`~45 bytes`) thay vì IDR — khiến màn hình đen kéo dài ở chế độ Adaptive FPS cho tới khi thao tác chuột tạo 60 FPS chạm ngưỡng GOP tự nhiên.
+  - **Giải pháp**: (1) Bỏ qua khung đen `LastPresentTime == 0` khởi tạo + fallback GDI một lần duy nhất (`TryCaptureOneShotGdiFallback`) nếu DXGI timeout trên màn hình hoàn toàn tĩnh; (2) Tự động tái kích hoạt phiên MFT tại chỗ (`TryFlushAndRestartMftForGuaranteedIdr`) khi `forceKeyframe=true` nhưng driver phần cứng không sinh IDR; (3) Đánh thức tức thì luồng Encode khi nhận `KEYFRAME_REQUEST` và duy trì cửa sổ giao khung đầu tiên hữu hạn trước khi vào Adaptive Idle; (4) Bộ đệm `pendingInitialKeyframe` trên Android `H264SurfaceDecoder` không bao giờ đánh rơi IDR đến trước khi `Surface` sẵn sàng.
+- **`BUG-03` (`BUG-020`) — Sai lệch hiển thị Device Profile cho Samsung Galaxy Tab S9 FE (`SM-X510`)**:
+  - Bổ sung `StreamProfile.TabS9FeRecommended` (`1920x1200 @ 60Hz, 15 Mbps`) và `StreamProfile.RecommendForDevice(...)`, tự động đề xuất đúng profile cho `SM-X510` (Tab S9 FE) và `SM-X110/SM-X115` (Tab A9) mà không ghi đè lựa chọn thủ công của người dùng và không thay đổi độ phân giải Windows.
+- **Bộ đếm `Android Drop` (`BUG-021`)**:
+  - Xác định `Android Drop 433` là bộ đếm tích lũy không reset giữa các phiên và tăng vọt khi Android bị kẹt ở `awaitingKeyframe = true` do NVIDIA MFT không phát IDR theo `KEYFRAME_REQUEST`. Đã reset `droppedFrameCounter` theo từng phiên/stream generation và nâng dung lượng `packetQueue` từ 3 lên 4 -> đo thực tế **`Android Drop = 0`** qua 10/10 chu kỳ Start/Stop và Home -> Resume.
+
+---
+
 ## [0.6.1] — 2026-12-18 (Task 06A — Touch Input Stability & Clean Fullscreen Experience)
 
 ### Đã sửa lỗi (Fixed)
