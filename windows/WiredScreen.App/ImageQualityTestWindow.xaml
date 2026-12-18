@@ -1,0 +1,282 @@
+<Window x:Class="WiredScreen.App.ImageQualityTestWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="WiredScreen v0.7.0 — Bảng Kiểm Thử Chất Lượng Hình Ảnh &amp; Độ Nét Văn Bản (Task 07)"
+        Width="1360"
+        Height="840"
+        MinWidth="900"
+        MinHeight="600"
+        WindowStartupLocation="CenterScreen"
+        Background="#0F141C"
+        FontFamily="Segoe UI"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display"
+        TextOptions.TextRenderingMode="ClearType">
+    <Grid Margin="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="52"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header Bar -->
+        <Border Grid.Row="0" Background="#161D29" BorderBrush="#2D3A4F" BorderThickness="1" Padding="14,8" Margin="0,0,0,8">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                    <TextBlock Text="BẢNG KIỂM THỬ ĐỘ NÉT VĂN BẢN, ĐƯỜNG MẢNH 1PX, CHROMA 4:2:0 &amp; GIAO DIỆN FIGMA (TASK 07)"
+                               FontSize="15" FontWeight="Bold" Foreground="#F8FAFC"/>
+                    <TextBlock x:Name="WindowMetricsText"
+                               Text="Kéo cửa sổ này sang màn hình Dummy Plug để đối chiếu trực tiếp độ nét 1:1 / Bicubic / Bitrate trên Tablet (Không ghi ảnh ra ổ cứng)"
+                               FontSize="11.5" Foreground="#93C5FD" Margin="0,2,0,0"/>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="Đưa sang Màn phụ / Dummy Plug" Click="OnMoveToSecondaryMonitorClick" Padding="10,5" Background="#2563EB" Foreground="White" FontWeight="SemiBold" BorderThickness="0" Margin="0,0,8,0"/>
+                    <Button Content="Phóng toàn màn hình (Maximize)" Click="OnToggleMaximizeClick" Padding="10,5" Background="#334155" Foreground="White" FontWeight="SemiBold" BorderThickness="0"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Main 3-Column Inspection Grid -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="1.12*"/>
+                <ColumnDefinition Width="0.92*"/>
+                <ColumnDefinition Width="1.15*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- COLUMN 1: Typography Ladder (8px..20px), Light/Dark & RGB 4:2:0 Subsampling Test -->
+            <Grid Grid.Column="0" Margin="0,0,8,0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <!-- Black Text on Pure White -->
+                <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" Padding="12,8" Margin="0,0,0,6">
+                    <StackPanel>
+                        <TextBlock Text="1A. CHỮ ĐEN TRÊN NỀN TRẮNG (#000000 / #FFFFFF — Segoe UI Tiếng Việt)" FontSize="11" FontWeight="Bold" Foreground="#1E293B" Margin="0,0,0,4"/>
+                        <TextBlock Text="[8px] Tiếng Việt sắc nét: Á Ă Â Đ Ê Ô Ơ Ư | sắc huyền hỏi ngã nặng | 0123456789 il1I| ({[]})" FontSize="8" Foreground="#000000" Margin="0,1"/>
+                        <TextBlock Text="[10px] Tiếng Việt sắc nét: Á Ă Â Đ Ê Ô Ơ Ư | ẩ ẫ ậ ắ ằ ẳ ẵ ặ ể ễ ệ ỉ ĩ ị ổ ỗ ộ ở ỡ ợ ử ữ ự" FontSize="10" Foreground="#000000" Margin="0,1"/>
+                        <TextBlock Text="[12px] Giao diện thiết kế Figma &amp; Chrome: Độ phân giải gốc 1:1 không nhòe chữ nhỏ" FontSize="12" Foreground="#0F172A" Margin="0,1"/>
+                        <TextBlock Text="[14px] Kiểm tra viền ClearType &amp; dấu câu mảnh: .,;:!? &quot;WiredScreen USB 60 FPS&quot;" FontSize="14" Foreground="#0F172A" Margin="0,1"/>
+                        <TextBlock Text="[16px] Hiển thị văn bản kỹ thuật sắc nét trên Samsung Galaxy Tab" FontSize="16" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,1"/>
+                        <TextBlock Text="[20px] Chuẩn 1:1 Native Tablet Pixel Mapping" FontSize="20" FontWeight="Bold" Foreground="#000000" Margin="0,1"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- White Text on Pure Black -->
+                <Border Grid.Row="1" Background="#090D14" BorderBrush="#334155" BorderThickness="1" Padding="12,8" Margin="0,0,0,6">
+                    <StackPanel>
+                        <TextBlock Text="1B. CHỮ TRẮNG TRÊN NỀN ĐEN (#FFFFFF / #090D14 — Kiểm tra Halo / Ringing)" FontSize="11" FontWeight="Bold" Foreground="#93C5FD" Margin="0,0,0,4"/>
+                        <TextBlock Text="[8px] Tiếng Việt sắc nét: Á Ă Â Đ Ê Ô Ơ Ư | sắc huyền hỏi ngã nặng | 0123456789 il1I| ({[]})" FontSize="8" Foreground="#FFFFFF" Margin="0,1"/>
+                        <TextBlock Text="[10px] Tiếng Việt sắc nét: Á Ă Â Đ Ê Ô Ơ Ư | ẩ ẫ ậ ắ ằ ẳ ẵ ặ ể ễ ệ ỉ ĩ ị ổ ỗ ộ ở ỡ ợ ử ữ ự" FontSize="10" Foreground="#FFFFFF" Margin="0,1"/>
+                        <TextBlock Text="[12px] Không có viền sáng giả (halo) quanh chữ trắng nhờ Clamped Catmull-Rom" FontSize="12" Foreground="#F8FAFC" Margin="0,1"/>
+                        <TextBlock Text="[14px] Kiểm tra độ sâu nền đen BT.709 (Y=16) &amp; chữ trắng (Y=235, Cb=128, Cr=128)" FontSize="14" Foreground="#F1F5F9" Margin="0,1"/>
+                        <TextBlock Text="[16px] Mã hóa phần cứng H.264 High Profile (CABAC + 8x8 DCT)" FontSize="16" FontWeight="SemiBold" Foreground="#FFFFFF" Margin="0,1"/>
+                        <TextBlock Text="[20px] Không Clipping Đen / Trắng" FontSize="20" FontWeight="Bold" Foreground="#FFFFFF" Margin="0,1"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- Pure Red / Green / Blue Text (Chroma 4:2:0 Diagnostic) -->
+                <Border Grid.Row="2" Background="#111827" BorderBrush="#374151" BorderThickness="1" Padding="12,8">
+                    <StackPanel>
+                        <TextBlock Text="1C. CHỮ MÀU ĐỎ / XANH LÁ / XANH DƯƠNG (Kiểm tra Chroma 4:2:0 BT.709)" FontSize="11" FontWeight="Bold" Foreground="#E5E7EB" Margin="0,0,0,3"/>
+                        <TextBlock Text="[12px ĐỎ #EF4444] Đường nét chữ đỏ mảnh tiếng Việt: Đỏ tươi — Á Ă Â Đ Ê Ô Ơ Ư 0123456789" FontSize="12" FontWeight="SemiBold" Foreground="#EF4444"/>
+                        <TextBlock Text="[12px LỤC #22C55E] Đường nét chữ xanh lá tiếng Việt: Xanh lục — Á Ă Â Đ Ê Ô Ơ Ư 0123456789" FontSize="12" FontWeight="SemiBold" Foreground="#22C55E"/>
+                        <TextBlock Text="[12px LAM #3B82F6] Đường nét chữ xanh dương tiếng Việt: Xanh lam — Á Ă Â Đ Ê Ô Ơ Ư 0123456789" FontSize="12" FontWeight="SemiBold" Foreground="#3B82F6"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- COLUMN 2: 1px Horizontal/Vertical Lines, Pixel Checkerboard, Small Icons, Cards & Input Borders -->
+            <Grid Grid.Column="1" Margin="0,0,8,0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="210"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <!-- Custom Exact Physical-Pixel Drawn Pattern Host (1px H-Lines, 1px V-Lines, 1x1 & 2x2 Checkerboard) -->
+                <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#94A3B8" BorderThickness="1" Padding="8" Margin="0,0,0,6">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <TextBlock Grid.Row="0" Text="2A. LƯỚI ĐƯỜNG MẢNH 1PX NGANG / DỌC &amp; CHECKERBOARD" FontSize="11" FontWeight="Bold" Foreground="#0F172A" Margin="0,0,0,4"/>
+                        <Image Grid.Row="1" x:Name="PixelPatternImage" Stretch="None" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
+                    </Grid>
+                </Border>
+
+                <!-- Small UI Icons, 1px Input Borders, Sample Cards & Buttons -->
+                <Border Grid.Row="1" Background="#F8FAFC" BorderBrush="#CBD5E1" BorderThickness="1" Padding="10" Margin="0,0,0,6">
+                    <StackPanel>
+                        <TextBlock Text="2B. ICON NHỎ, VIỀN INPUT 1PX, CARD &amp; BUTTON MẪU" FontSize="11" FontWeight="Bold" Foreground="#0F172A" Margin="0,0,0,6"/>
+                        <WrapPanel Margin="0,0,0,6">
+                            <Border Width="24" Height="24" BorderBrush="#64748B" BorderThickness="1" Background="#FFFFFF" Margin="0,0,6,0">
+                                <Path Data="M4,12 L20,12 M12,4 L12,20" Stroke="#0F172A" StrokeThickness="1"/>
+                            </Border>
+                            <Border Width="24" Height="24" BorderBrush="#64748B" BorderThickness="1" Background="#FFFFFF" Margin="0,0,6,0">
+                                <Path Data="M5,13 L10,18 L19,6" Stroke="#16A34A" StrokeThickness="1.5"/>
+                            </Border>
+                            <Border Width="24" Height="24" BorderBrush="#64748B" BorderThickness="1" Background="#FFFFFF" Margin="0,0,6,0">
+                                <Ellipse Width="12" Height="12" Stroke="#2563EB" StrokeThickness="1" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <Border Width="24" Height="24" BorderBrush="#64748B" BorderThickness="1" Background="#FFFFFF" Margin="0,0,10,0">
+                                <Rectangle Width="12" Height="12" Stroke="#DC2626" StrokeThickness="1" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <Button Content="Primary Action" Padding="10,3" Background="#2563EB" Foreground="#FFFFFF" FontSize="11.5" FontWeight="SemiBold" BorderThickness="0" Margin="0,0,6,0"/>
+                            <Button Content="1px Outline" Padding="10,3" Background="#FFFFFF" Foreground="#1E293B" FontSize="11.5" BorderBrush="#94A3B8" BorderThickness="1"/>
+                        </WrapPanel>
+                        <TextBox Text="Ô nhập liệu viền 1px chuẩn (#94A3B8) — Kiểm tra độ mảnh 4 cạnh viền input"
+                                 FontSize="11.5" Padding="6,4" BorderBrush="#94A3B8" BorderThickness="1" Background="#FFFFFF" Foreground="#0F172A"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- Scrollable Vietnamese Content Area (Tests Post-Motion Quality Settling!) -->
+                <Border Grid.Row="2" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" Padding="10">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,4">
+                            <TextBlock Text="2C. NỘI DUNG CUỘN (Kiểm tra độ nét ngay sau khi dừng cuộn)" FontSize="11" FontWeight="Bold" Foreground="#0F172A" VerticalAlignment="Center"/>
+                            <Button Content="Cuộn thử" Click="OnAutoScrollStepClick" Margin="8,0,0,0" Padding="8,2" FontSize="10.5"/>
+                        </StackPanel>
+                        <ScrollViewer Grid.Row="1" x:Name="SampleScrollViewer" VerticalScrollBarVisibility="Visible">
+                            <StackPanel x:Name="ScrollItemsHost" Margin="0,0,6,0"/>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- COLUMN 3: Simulated Figma UI Workspace (Layers + Artboard + Inspector 1px Grid) -->
+            <Border Grid.Column="2" Background="#1E1E1E" BorderBrush="#383838" BorderThickness="1">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="30"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- Figma Top Toolbar -->
+                    <Border Grid.Row="0" Background="#2C2C2C" BorderBrush="#3E3E3E" BorderThickness="0,0,0,1" Padding="10,0">
+                        <Grid>
+                            <TextBlock Text="Figma UI Simulation — Design System / Typography &amp; 1px Auto-Layout" FontSize="11" FontWeight="SemiBold" Foreground="#E5E5E5" VerticalAlignment="Center"/>
+                            <TextBlock Text="Zoom: 100% (1:1)" FontSize="11" Foreground="#38BDF8" HorizontalAlignment="Right" VerticalAlignment="Center" FontFamily="Consolas"/>
+                        </Grid>
+                    </Border>
+
+                    <Grid Grid.Row="1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="125"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="140"/>
+                        </Grid.ColumnDefinitions>
+
+                        <!-- Left Layers Panel -->
+                        <Border Grid.Column="0" Background="#252526" BorderBrush="#383838" BorderThickness="0,0,1,0" Padding="8">
+                            <StackPanel>
+                                <TextBlock Text="LAYERS" FontSize="9.5" FontWeight="Bold" Foreground="#9CA3AF" Margin="0,0,0,6"/>
+                                <TextBlock Text="▼ Frame 2304×1440" FontSize="11" Foreground="#F3F4F6" Margin="0,2"/>
+                                <TextBlock Text="   # Card / Header" FontSize="10.5" Foreground="#93C5FD" Margin="0,2"/>
+                                <TextBlock Text="   T Tiêu đề tiếng Việt" FontSize="10.5" Foreground="#D1D5DB" Margin="0,2"/>
+                                <TextBlock Text="   □ Input / Default 1px" FontSize="10.5" Foreground="#D1D5DB" Margin="0,2"/>
+                                <TextBlock Text="   □ Button / Primary" FontSize="10.5" Foreground="#D1D5DB" Margin="0,2"/>
+                                <TextBlock Text="   ⊞ Grid / 8px Guide" FontSize="10.5" Foreground="#9CA3AF" Margin="0,2"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Center Canvas Artboard -->
+                        <Border Grid.Column="1" Background="#18181A" Padding="14">
+                            <Border Background="#FFFFFF" BorderBrush="#0D99FF" BorderThickness="1" Padding="14" VerticalAlignment="Center">
+                                <StackPanel>
+                                    <TextBlock Text="Frame / Dashboard Card" FontSize="10" Foreground="#0D99FF" Margin="0,0,0,4"/>
+                                    <TextBlock Text="Thiết kế giao diện sắc nét 1:1" FontSize="15" FontWeight="Bold" Foreground="#111827"/>
+                                    <TextBlock Text="Kiểm tra căn lề pixel, đường gióng xanh 1px (#0D99FF), icon mảnh và độ tương phản chữ xám phụ (#6B7280) trên nền sáng."
+                                               FontSize="11" Foreground="#6B7280" TextWrapping="Wrap" Margin="0,4,0,10"/>
+                                    <Border BorderBrush="#E5E7EB" BorderThickness="1" Background="#F9FAFB" Padding="8" Margin="0,0,0,8">
+                                        <Grid>
+                                            <TextBlock Text="Spacing: 16px · Stroke: 1px Inside" FontSize="10.5" FontFamily="Consolas" Foreground="#374151"/>
+                                            <TextBlock Text="#111827" FontSize="10.5" FontFamily="Consolas" Foreground="#0D99FF" HorizontalAlignment="Right"/>
+                                        </Grid>
+                                    </Border>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Grid.Column="0" BorderBrush="#D1D5DB" BorderThickness="1" Padding="7,4" Margin="0,0,6,0">
+                                            <TextBlock Text="timkiem@wiredscreen.local" FontSize="11" Foreground="#374151"/>
+                                        </Border>
+                                        <Border Grid.Column="1" Background="#0D99FF" Padding="10,4">
+                                            <TextBlock Text="Xuất bản" FontSize="11" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+                                        </Border>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+                        </Border>
+
+                        <!-- Right Properties Inspector -->
+                        <Border Grid.Column="2" Background="#252526" BorderBrush="#383838" BorderThickness="1,0,0,0" Padding="8">
+                            <StackPanel>
+                                <TextBlock Text="DESIGN" FontSize="9.5" FontWeight="Bold" Foreground="#9CA3AF" Margin="0,0,0,6"/>
+                                <TextBlock Text="X  312    Y  1080" FontSize="10.5" FontFamily="Consolas" Foreground="#E5E7EB" Margin="0,2"/>
+                                <TextBlock Text="W  2304   H  1440" FontSize="10.5" FontFamily="Consolas" Foreground="#E5E7EB" Margin="0,2"/>
+                                <Border Height="1" Background="#383838" Margin="0,6"/>
+                                <TextBlock Text="TYPOGRAPHY" FontSize="9.5" FontWeight="Bold" Foreground="#9CA3AF" Margin="0,0,0,4"/>
+                                <TextBlock Text="Segoe UI · Regular" FontSize="10.5" Foreground="#E5E7EB"/>
+                                <TextBlock Text="Size: 12px · Line: 16px" FontSize="10" Foreground="#9CA3AF" Margin="0,2"/>
+                                <Border Height="1" Background="#383838" Margin="0,6"/>
+                                <TextBlock Text="STROKE (1PX)" FontSize="9.5" FontWeight="Bold" Foreground="#9CA3AF" Margin="0,0,0,4"/>
+                                <TextBlock Text="#0D99FF · 100% · 1px" FontSize="10" FontFamily="Consolas" Foreground="#38BDF8"/>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <!-- Bottom Gradient & Black/White Level Ramp (BT.709 16..235 Clipping Inspection) -->
+        <Grid Grid.Row="2" Margin="0,8,0,0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <Border Grid.Row="0" BorderBrush="#334155" BorderThickness="1,1,1,0">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
+                        <GradientStop Color="#000000" Offset="0.0"/>
+                        <GradientStop Color="#080808" Offset="0.06"/>
+                        <GradientStop Color="#101010" Offset="0.12"/>
+                        <GradientStop Color="#808080" Offset="0.5"/>
+                        <GradientStop Color="#F0F0F0" Offset="0.88"/>
+                        <GradientStop Color="#F8F8F8" Offset="0.94"/>
+                        <GradientStop Color="#FFFFFF" Offset="1.0"/>
+                    </LinearGradientBrush>
+                </Border.Background>
+                <TextBlock Text="DẢI XÁM ĐEN -> TRẮNG (0..255 -> BT.709 Y 16..235: Kiểm tra không bết đen #080808 và không cháy trắng #F8F8F8)"
+                           FontSize="10.5" FontWeight="SemiBold" Foreground="#38BDF8" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <Border Grid.Row="1" BorderBrush="#334155" BorderThickness="1">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
+                        <GradientStop Color="#EF4444" Offset="0.0"/>
+                        <GradientStop Color="#F59E0B" Offset="0.25"/>
+                        <GradientStop Color="#22C55E" Offset="0.5"/>
+                        <GradientStop Color="#06B6D4" Offset="0.75"/>
+                        <GradientStop Color="#3B82F6" Offset="1.0"/>
+                    </LinearGradientBrush>
+                </Border.Background>
+                <TextBlock Text="DẢI CHUYỂN SẮC MÀU LIÊN TỤC RGB -> BT.709 NV12 (GRADIENT SMOOTHNESS)"
+                           FontSize="10.5" FontWeight="Bold" Foreground="#0F172A" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

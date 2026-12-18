@@ -196,7 +196,13 @@ public sealed record StreamStatsPayload(
     int BatteryPercent,
     double BatteryTempCelsius,
     double FrameIntervalP95Ms = 0.0,
-    double DisplayRefreshHz = 60.0);
+    double DisplayRefreshHz = 60.0,
+    int DecodedCropWidth = 0,
+    int DecodedCropHeight = 0,
+    int DecodedBufferWidth = 0,
+    int DecodedBufferHeight = 0,
+    int SurfaceLayoutWidthPx = 0,
+    int SurfaceLayoutHeightPx = 0);
 
 public sealed record StreamErrorPayload(
     string SessionId,

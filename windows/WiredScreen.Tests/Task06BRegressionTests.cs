@@ -284,8 +284,9 @@ public sealed class Task06BRegressionTests
     {
         StreamProfile s9fe = StreamProfile.RecommendForDevice("SM-X510", 2304, 1440);
         Assert.Equal("TAB_S9_FE_RECOMMENDED", s9fe.Id);
-        Assert.Equal(1920, s9fe.Width);
-        Assert.Equal(1200, s9fe.Height);
+        Assert.Equal(2304, s9fe.Width);
+        Assert.Equal(1440, s9fe.Height);
+        Assert.Equal(25_000_000, s9fe.InitialBitrateBps);
 
         StreamProfile a9 = StreamProfile.RecommendForDevice("SM-X110", 1340, 800);
         Assert.Equal("TAB_A9_TARGET", a9.Id);

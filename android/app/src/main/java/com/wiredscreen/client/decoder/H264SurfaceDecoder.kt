@@ -45,7 +45,11 @@ data class DecoderMetricsSnapshot(
     val frameIntervalP95Ms: Double = 0.0,
     val queueDepth: Int = 0,
     val droppedFrames: Long = 0L,
-    val totalRenderedFrames: Long = 0L
+    val totalRenderedFrames: Long = 0L,
+    val decodedCropWidth: Int = 0,
+    val decodedCropHeight: Int = 0,
+    val decodedBufferWidth: Int = 0,
+    val decodedBufferHeight: Int = 0
 )
 
 /**
@@ -98,6 +102,18 @@ class H264SurfaceDecoder(
 
     @Volatile
     private var frameRenderedCallbackActive: Boolean = false
+
+    @Volatile
+    private var actualDecodedCropW: Int = 0
+
+    @Volatile
+    private var actualDecodedCropH: Int = 0
+
+    @Volatile
+    private var actualDecodedBufW: Int = 0
+
+    @Volatile
+    private var actualDecodedBufH: Int = 0
 
     private val syntheticPtsSeq = AtomicLong(1L)
     private val droppedFrameCounter = AtomicLong(0L)
@@ -191,6 +207,10 @@ class H264SurfaceDecoder(
             cachedSpsPps = null
             pendingInitialKeyframe = null
             firstFrameRenderedLogged = false
+            actualDecodedCropW = 0
+            actualDecodedCropH = 0
+            actualDecodedBufW = 0
+            actualDecodedBufH = 0
             droppedFrameCounter.set(0L)
             totalRenderedCounter.set(0L)
             packetQueue.clear()
@@ -296,7 +316,11 @@ class H264SurfaceDecoder(
             frameIntervalP95Ms = p95Ms,
             queueDepth = packetQueue.size,
             droppedFrames = droppedFrameCounter.get(),
-            totalRenderedFrames = totalRenderedCounter.get()
+            totalRenderedFrames = totalRenderedCounter.get(),
+            decodedCropWidth = actualDecodedCropW,
+            decodedCropHeight = actualDecodedCropH,
+            decodedBufferWidth = actualDecodedBufW,
+            decodedBufferHeight = actualDecodedBufH
         )
         return latestSnapshot
     }
@@ -345,6 +369,10 @@ class H264SurfaceDecoder(
             activeDecoderName = codec.name
             activeDecoderIsHw = isHw
             frameRenderedCallbackActive = false
+            actualDecodedCropW = cfg.width
+            actualDecodedCropH = cfg.height
+            actualDecodedBufW = cfg.codedWidth
+            actualDecodedBufH = cfg.codedHeight
             syntheticPtsSeq.set(1L)
 
             val format = MediaFormat.createVideoFormat(
@@ -371,6 +399,10 @@ class H264SurfaceDecoder(
             format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, cfg.codedWidth * cfg.codedHeight)
             format.setInteger(MediaFormat.KEY_PRIORITY, 0) // Real-time priority
             format.setInteger(MediaFormat.KEY_OPERATING_RATE, cfg.fps.coerceAtLeast(60))
+            // Khớp ma trận màu BT.709 Studio/Limited Range (16..235) từ Windows Host để triệt tiêu xám chữ đen / cháy sáng nền trắng
+            format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+            format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+            format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             }
@@ -535,7 +567,24 @@ class H264SurfaceDecoder(
                     }
                 }
                 outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                    onLog("MediaCodec output format: ${codec.outputFormat}")
+                    val outFmt = codec.outputFormat
+                    val bufW = if (outFmt.containsKey(MediaFormat.KEY_WIDTH)) outFmt.getInteger(MediaFormat.KEY_WIDTH) else actualDecodedBufW
+                    val bufH = if (outFmt.containsKey(MediaFormat.KEY_HEIGHT)) outFmt.getInteger(MediaFormat.KEY_HEIGHT) else actualDecodedBufH
+                    val cropW = if (outFmt.containsKey("crop-left") && outFmt.containsKey("crop-right")) {
+                        (outFmt.getInteger("crop-right") - outFmt.getInteger("crop-left") + 1).coerceAtLeast(1)
+                    } else {
+                        bufW
+                    }
+                    val cropH = if (outFmt.containsKey("crop-top") && outFmt.containsKey("crop-bottom")) {
+                        (outFmt.getInteger("crop-bottom") - outFmt.getInteger("crop-top") + 1).coerceAtLeast(1)
+                    } else {
+                        bufH
+                    }
+                    actualDecodedBufW = bufW
+                    actualDecodedBufH = bufH
+                    actualDecodedCropW = cropW
+                    actualDecodedCropH = cropH
+                    onLog("MediaCodec output format: Visible=${cropW}x${cropH} (Buffer=${bufW}x${bufH}) | $outFmt")
                 }
                 else -> break
             }

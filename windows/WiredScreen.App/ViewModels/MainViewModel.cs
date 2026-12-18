@@ -22,7 +22,6 @@ using WiredScreen.Transport.Usb;
 
 namespace WiredScreen.App.ViewModels;
 
-public sealed record ResolutionOption(string DisplayName, int Width, int Height, bool UseSourceNative = false);
 public sealed record FpsOption(string DisplayName, int Fps);
 public sealed record BitrateOption(string DisplayName, int BitrateBps);
 public sealed record InputModeOption(string DisplayName, RemoteInputMode Mode);
@@ -85,6 +84,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private readonly Queue<string> _logRing = new(MaxLogLines);
 
     private SyntheticTestWindow? _testWindow;
+    private ImageQualityTestWindow? _imageQualityTestWindow;
     private ConnectionState _currentState = ConnectionState.Initializing;
     private AndroidDeviceInfo? _selectedDevice;
     private StreamProfile _selectedProfile;
@@ -95,13 +95,19 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private EncoderSelectionOption _selectedEncoderOption;
     private CursorModeOption _selectedCursorModeOption;
     private FramePacingOption _selectedFramePacingOption;
+    private ScalingAlgorithmOption _selectedScalingOption;
+    private SharpnessLevelOption _selectedSharpnessOption;
     private InputModeOption _selectedInputModeOption;
     private bool _isTabletInputAllowed;
     private bool _isInputDiagnosticsEnabled;
     private bool _suppressInputControlFeedback;
     private bool _userManuallySelectedProfile;
     private bool _suppressProfileManualFlag;
+    private bool _userManuallySelectedBitrate;
+    private bool _suppressBitrateManualFlag;
     private string? _activeStreamingDeviceName;
+    private StreamStatsPayload? _lastClientStats;
+    private HostStreamStatistics? _lastHostStats;
 
     private string _adbStatusText = "Đang kiểm tra ADB...";
     private string _gpuInfoText = "Đang kiểm tra GPU...";
@@ -114,6 +120,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private string _streamStatusText = "Chưa phát hình (Chọn nguồn & nhấn Bắt đầu phát hình)";
     private string _hostPerfStatsText = "Host: — FPS | Capture/Encode: — ms | Bitrate: — Mbps | Queue: 0 | CPU/RAM: —";
     private string _clientPerfStatsText = "Android: Chưa nhận luồng video";
+    private string _imageQualityDiagnosticsText = "Chưa phát hình — Chọn 'Native Tablet' hoặc 'Original Source 1:1' để giữ tối đa độ nét chữ & icon.";
     private string _virtualDriverStatusText = "Đang kiểm tra trạng thái Virtual Display Driver...";
     private string _level5ReadinessBadgeText = "Chưa có driver";
     private string _level5DetailsText = "Đang kiểm tra gói khóa phiên bản 26.12.3...";
@@ -134,12 +141,18 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     public ObservableCollection<DisplaySourceDescriptor> DisplaySources { get; } = [];
     public ObservableCollection<ResolutionOption> ResolutionOptions { get; } =
     [
-        new("Tự động khớp tỷ lệ (Auto Fit)", 0, 0, UseSourceNative: true),
-        new("1920 x 1080 (Full HD 16:9)", 1920, 1080),
-        new("1600 x 900 (HD+ 16:9)", 1600, 900),
-        new("1340 x 800 (Mục tiêu Galaxy Tab A9)", 1340, 800),
-        new("1280 x 800 (WXGA 16:10)", 1280, 800),
-        new("1280 x 720 (HD 16:9)", 1280, 720)
+        new("Native Tablet (Khớp màn Tablet — Khuyên dùng)", 0, 0, ResolutionSelectionMode.NativeTablet),
+        new("Original Source (Giữ nguyên 1:1 nguồn Windows)", 0, 0, ResolutionSelectionMode.OriginalSource),
+        new("Auto Fit (Tự động khớp tỷ lệ tối ưu)", 0, 0, ResolutionSelectionMode.AutoFit),
+        new("2560 x 1600 (WQXGA 16:10)", 2560, 1600, ResolutionSelectionMode.Custom),
+        new("2304 x 1440 (Gốc Galaxy Tab S9 FE 16:10)", 2304, 1440, ResolutionSelectionMode.Custom),
+        new("1920 x 1200 (WUXGA 16:10)", 1920, 1200, ResolutionSelectionMode.Custom),
+        new("1920 x 1080 (Full HD 16:9)", 1920, 1080, ResolutionSelectionMode.Custom),
+        new("1680 x 1050 (WSXGA+ 16:10)", 1680, 1050, ResolutionSelectionMode.Custom),
+        new("1600 x 900 (HD+ 16:9)", 1600, 900, ResolutionSelectionMode.Custom),
+        new("1340 x 800 (Gốc Galaxy Tab A9)", 1340, 800, ResolutionSelectionMode.Custom),
+        new("1280 x 800 (WXGA 16:10)", 1280, 800, ResolutionSelectionMode.Custom),
+        new("1280 x 720 (HD 16:9)", 1280, 720, ResolutionSelectionMode.Custom)
     ];
 
     public ObservableCollection<FpsOption> FpsOptions { get; } =
@@ -153,10 +166,30 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     [
         new("5 Mbps", 5_000_000),
         new("10 Mbps", 10_000_000),
-        new("15 Mbps (Khuyên dùng USB 2.0)", 15_000_000),
+        new("15 Mbps (Khuyên dùng Tab A9 / USB 2.0)", 15_000_000),
         new("20 Mbps", 20_000_000),
-        new("25 Mbps", 25_000_000),
-        new("30 Mbps", 30_000_000)
+        new("25 Mbps (Khuyên dùng Tab S9 FE 2K)", 25_000_000),
+        new("30 Mbps", 30_000_000),
+        new("35 Mbps (Thử nghiệm độ phân giải cao)", 35_000_000),
+        new("40 Mbps (Thử nghiệm)", 40_000_000),
+        new("50 Mbps (Thử nghiệm tối đa)", 50_000_000)
+    ];
+
+    public ObservableCollection<ScalingAlgorithmOption> ScalingAlgorithmOptions { get; } =
+    [
+        new("Tự động (Bicubic / Area — Khuyên dùng)", VideoScalingAlgorithm.AutoAdaptive),
+        new("Bicubic Catmull-Rom (Sắc nét chữ & UI)", VideoScalingAlgorithm.BicubicCatmullRom),
+        new("Area Resampling (Thu nhỏ sâu > 2x)", VideoScalingAlgorithm.AreaBox),
+        new("Lanczos-2 (Chi tiết tần số cao)", VideoScalingAlgorithm.Lanczos2),
+        new("Bilinear (Nhẹ CPU nhất)", VideoScalingAlgorithm.BilinearFast)
+    ];
+
+    public ObservableCollection<SharpnessLevelOption> SharpnessOptions { get; } =
+    [
+        new("Tắt (Off — Mặc định trung thực)", VideoSharpnessLevel.Off),
+        new("Nhẹ (Low — Tăng nhẹ viền chữ)", VideoSharpnessLevel.Low),
+        new("Vừa (Medium)", VideoSharpnessLevel.Medium),
+        new("Cao (High)", VideoSharpnessLevel.High)
     ];
 
     public ObservableCollection<EncoderSelectionOption> EncoderOptions { get; } =
@@ -191,6 +224,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     public RelayCommand RefreshDevicesCommand { get; }
     public RelayCommand RefreshDisplaysCommand { get; }
     public RelayCommand OpenTestWindowCommand { get; }
+    public RelayCommand OpenImageQualityTestWindowCommand { get; }
     public RelayCommand ConnectCommand { get; }
     public RelayCommand DisconnectCommand { get; }
     public RelayCommand StartStreamingCommand { get; }
@@ -218,12 +252,14 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         _inputController = new InputController(_transport);
 
         _selectedProfile = Profiles[2]; // AUTO_NATIVE mặc định cho tới khi nhận diện model thiết bị Android
-        _selectedResolution = ResolutionOptions[0]; // Auto Fit
+        _selectedResolution = ResolutionOptions[0]; // Native Tablet (Khớp màn Tablet — Khuyên dùng)
         _selectedFps = FpsOptions[2];               // 60 FPS mục tiêu
-        _selectedBitrate = BitrateOptions[2];       // 15 Mbps
+        _selectedBitrate = BitrateOptions[2];       // 15 Mbps mặc định an toàn cho tới khi nhận diện Tab S9 FE (tự đề xuất 25 Mbps)
         _selectedEncoderOption = EncoderOptions[0]; // Auto Hardware
         _selectedCursorModeOption = CursorModeOptions[0];   // Auto Independent Cursor
         _selectedFramePacingOption = FramePacingOptions[0]; // Adaptive FPS
+        _selectedScalingOption = ScalingAlgorithmOptions[0]; // AutoAdaptive (Bicubic / Area)
+        _selectedSharpnessOption = SharpnessOptions[0];      // Off (mặc định trung thực)
         _selectedInputModeOption = InputModeOptions[0];     // View Only mặc định an toàn
         _isTabletInputAllowed = false;                      // Luôn mặc định tắt quyền điều khiển!
 
@@ -241,24 +277,28 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                 TabletNameText = $"{remoteInfo.Manufacturer} {remoteInfo.DeviceName}".Trim();
                 TabletResolutionText = $"{remoteInfo.ScreenWidth} x {remoteInfo.ScreenHeight} @ {remoteInfo.RefreshRateHz:0.#} Hz ({remoteInfo.DensityDpi} dpi)";
                 AutoSelectRecommendedProfileIfNotManual(remoteInfo.DeviceName, remoteInfo.ScreenWidth, remoteInfo.ScreenHeight);
+                RefreshImageQualityDiagnosticsText();
             });
         };
         _transport.RemoteCapabilitiesReceived += (_, remoteCaps) =>
         {
             RunOnUi(() =>
             {
-                UsbTransportStatusText = $"127.0.0.1:{_transport.BoundLoopbackPort} (Đã xác thực | Android HW H.264: {(remoteCaps.SupportsHardwareH264 ? "Có" : "Không")})";
+                UsbTransportStatusText = $"127.0.0.1:{_transport.BoundLoopbackPort} (Đã xác thực | Android HW H.264: {(remoteCaps.SupportsHardwareH264 ? "Có" : "Không")} | Max {remoteCaps.MaxSupportedWidth}x{remoteCaps.MaxSupportedHeight})";
+                RefreshImageQualityDiagnosticsText();
             });
         };
         _transport.ClientStatsReceived += (_, cStats) =>
         {
             RunOnUi(() =>
             {
+                _lastClientStats = cStats;
                 string decKind = cStats.IsHardwareDecoder ? "HW" : "SW";
                 ClientPerfStatsText =
                     $"Android: Nhận {cStats.ReceivedFps:0.0} | Giải mã {cStats.DecodedFps:0.0} | Hiển thị {cStats.RenderedFps:0.0} FPS (P95 {cStats.FrameIntervalP95Ms:0.1} ms @ {cStats.DisplayRefreshHz:0.#}Hz) | " +
                     $"{cStats.DecoderName} [{decKind}] ({cStats.AverageDecodeMs:0.00} ms) | Q {cStats.QueueDepth} / Drop {cStats.DroppedFrames} | " +
                     $"RAM {cStats.AppMemoryMb:0.0} MB | Pin {cStats.BatteryPercent}% ({cStats.BatteryTempCelsius:0.0}°C)";
+                RefreshImageQualityDiagnosticsText();
             });
         };
 
@@ -276,10 +316,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                 {
                     CurrentState = ConnectionState.Streaming;
                     string kind = cfg.IsHardwareEncoder ? "Phần cứng" : "Phần mềm";
-                    StreamStatusText = $"Đang phát: {cfg.SourceName} -> {cfg.StreamWidth}x{cfg.StreamHeight} @ {cfg.Fps} FPS ({cfg.EncoderName} [{kind}])";
+                    StreamStatusText = $"Đang phát: {cfg.SourceName} -> {cfg.StreamWidth}x{cfg.StreamHeight} [{cfg.H264ProfileLevelSummary}] @ {cfg.Fps} FPS ({cfg.EncoderName} [{kind}])";
                 }
                 else
                 {
+                    _lastHostStats = null;
                     _ = _inputController.NotifyStreamStoppedAsync("Streaming state became inactive");
                     if (_transport.IsClientAuthenticated)
                     {
@@ -289,6 +330,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                     StreamStatusText = "Đã dừng phát hình (Kết nối USB vẫn sẵn sàng)";
                 }
 
+                RefreshImageQualityDiagnosticsText();
                 RefreshCommandStates();
             });
         };
@@ -296,6 +338,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         {
             RunOnUi(() =>
             {
+                _lastHostStats = hStats;
                 string encTag = hStats.IsHardwareEncoder
                     ? (hStats.IsGpuPipelineActive ? "HW+GPU-ZeroReadback" : "HW")
                     : "SW";
@@ -304,6 +347,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                     $"Cap {hStats.AverageCaptureMs:0.00} / CSC {hStats.AverageScaleConvertMs:0.00} / Enc {hStats.AverageEncodeMs:0.00} ms | " +
                     $"Cursor {hStats.CursorUpdatesPerSec:0.0} Hz [{hStats.ActiveCursorMode}] | {hStats.ActualBitrateMbps:0.00} Mbps | " +
                     $"Q {hStats.QueueDepth} / Drop {hStats.DroppedPreEncodeFrames} | CPU {hStats.CpuUsagePercent:0.0}% | RAM {hStats.ProcessMemoryMb:0.0} MB | {hStats.ActiveEncoderName} [{encTag}]";
+                RefreshImageQualityDiagnosticsText();
             });
         };
         _streamingCoordinator.StreamingFaulted += (_, errMsg) =>
@@ -331,6 +375,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         OpenTestWindowCommand = new RelayCommand(
             () => { EnsureTestWindowVisible(); return Task.CompletedTask; },
             () => !IsBusy && SelectedDisplaySource?.Kind == DisplaySourceKind.SyntheticTestWindow);
+        OpenImageQualityTestWindowCommand = new RelayCommand(
+            () => { OpenImageQualityTestWindow(); return Task.CompletedTask; },
+            () => !IsBusy);
         ConnectCommand = new RelayCommand(ConnectAsync, CanConnect);
         DisconnectCommand = new RelayCommand(DisconnectSessionAsync, () => _transport.IsRunning && !IsBusy);
         StartStreamingCommand = new RelayCommand(StartStreamingAsync, CanStartStreaming);
@@ -477,24 +524,41 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
     private void AutoSelectRecommendedProfileIfNotManual(string? modelOrName, int? width, int? height)
     {
-        if (_userManuallySelectedProfile)
+        StreamProfile recommended = StreamProfile.RecommendForDevice(modelOrName, width, height);
+
+        if (!_userManuallySelectedProfile)
         {
-            return;
+            StreamProfile? match = Profiles.FirstOrDefault(p => string.Equals(p.Id, recommended.Id, StringComparison.OrdinalIgnoreCase));
+            if (match is not null && !Equals(_selectedProfile, match))
+            {
+                _suppressProfileManualFlag = true;
+                try
+                {
+                    SelectedProfile = match;
+                    AppendLog($"Tự động đề xuất profile phù hợp với thiết bị '{modelOrName}': {match.DisplayName} (không thay đổi độ phân giải màn hình Windows).");
+                }
+                finally
+                {
+                    _suppressProfileManualFlag = false;
+                }
+            }
         }
 
-        StreamProfile recommended = StreamProfile.RecommendForDevice(modelOrName, width, height);
-        StreamProfile? match = Profiles.FirstOrDefault(p => string.Equals(p.Id, recommended.Id, StringComparison.OrdinalIgnoreCase));
-        if (match is not null && !Equals(_selectedProfile, match))
+        if (!_userManuallySelectedBitrate && recommended.InitialBitrateBps > 0)
         {
-            _suppressProfileManualFlag = true;
-            try
+            BitrateOption? brMatch = BitrateOptions.FirstOrDefault(b => b.BitrateBps == recommended.InitialBitrateBps);
+            if (brMatch is not null && !Equals(_selectedBitrate, brMatch))
             {
-                SelectedProfile = match;
-                AppendLog($"Tự động đề xuất profile phù hợp với thiết bị '{modelOrName}': {match.DisplayName} (không thay đổi độ phân giải màn hình Windows).");
-            }
-            finally
-            {
-                _suppressProfileManualFlag = false;
+                _suppressBitrateManualFlag = true;
+                try
+                {
+                    SelectedBitrate = brMatch;
+                    AppendLog($"Tự động đề xuất Bitrate tối ưu cho '{modelOrName}': {brMatch.DisplayName}.");
+                }
+                finally
+                {
+                    _suppressBitrateManualFlag = false;
+                }
             }
         }
     }
@@ -524,6 +588,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                         StreamStatusText = $"Đã chọn nguồn: {value.DisplayName} — Nhấn '2. Bắt đầu phát hình' để truyền sang Tablet";
                     }
                 }
+                RefreshImageQualityDiagnosticsText();
                 RefreshCommandStates();
             }
         }
@@ -532,7 +597,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     public ResolutionOption SelectedResolution
     {
         get => _selectedResolution;
-        set { _selectedResolution = value; OnPropertyChanged(); }
+        set
+        {
+            if (!Equals(_selectedResolution, value) && value is not null)
+            {
+                _selectedResolution = value;
+                OnPropertyChanged();
+                RefreshImageQualityDiagnosticsText();
+            }
+        }
     }
 
     public FpsOption SelectedFps
@@ -544,7 +617,48 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     public BitrateOption SelectedBitrate
     {
         get => _selectedBitrate;
-        set { _selectedBitrate = value; OnPropertyChanged(); }
+        set
+        {
+            if (!Equals(_selectedBitrate, value) && value is not null)
+            {
+                _selectedBitrate = value;
+                if (!_suppressBitrateManualFlag)
+                {
+                    _userManuallySelectedBitrate = true;
+                }
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    public ScalingAlgorithmOption SelectedScalingOption
+    {
+        get => _selectedScalingOption;
+        set
+        {
+            if (!Equals(_selectedScalingOption, value) && value is not null)
+            {
+                _selectedScalingOption = value;
+                OnPropertyChanged();
+                _streamingCoordinator.UpdateLiveImageQualityOptions(value.Algorithm, _selectedSharpnessOption.Level);
+                RefreshImageQualityDiagnosticsText();
+            }
+        }
+    }
+
+    public SharpnessLevelOption SelectedSharpnessOption
+    {
+        get => _selectedSharpnessOption;
+        set
+        {
+            if (!Equals(_selectedSharpnessOption, value) && value is not null)
+            {
+                _selectedSharpnessOption = value;
+                OnPropertyChanged();
+                _streamingCoordinator.UpdateLiveImageQualityOptions(_selectedScalingOption.Algorithm, value.Level);
+                RefreshImageQualityDiagnosticsText();
+            }
+        }
     }
 
     public EncoderSelectionOption SelectedEncoderOption
@@ -655,6 +769,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     public string StreamStatusText { get => _streamStatusText; private set { _streamStatusText = value; OnPropertyChanged(); } }
     public string HostPerfStatsText { get => _hostPerfStatsText; private set { _hostPerfStatsText = value; OnPropertyChanged(); } }
     public string ClientPerfStatsText { get => _clientPerfStatsText; private set { _clientPerfStatsText = value; OnPropertyChanged(); } }
+    public string ImageQualityDiagnosticsText { get => _imageQualityDiagnosticsText; private set { _imageQualityDiagnosticsText = value; OnPropertyChanged(); } }
     public string VirtualDriverStatusText { get => _virtualDriverStatusText; private set { _virtualDriverStatusText = value; OnPropertyChanged(); } }
     public string Level5ReadinessBadgeText { get => _level5ReadinessBadgeText; private set { _level5ReadinessBadgeText = value; OnPropertyChanged(); } }
     public string Level5DetailsText { get => _level5DetailsText; private set { _level5DetailsText = value; OnPropertyChanged(); } }
@@ -668,8 +783,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         string buildStamp = File.Exists(exePath)
             ? File.GetLastWriteTime(exePath).ToString("yyyy-MM-dd HH:mm:ss")
             : "N/A";
-        string asmVer = typeof(MainViewModel).Assembly.GetName().Version?.ToString() ?? "0.6.3.0";
-        AppendLog($"Khởi động WiredScreen Host v0.6.3 (Asm={asmVer}, Built={buildStamp}, PID={Environment.ProcessId}, Exe='{Path.GetFileName(exePath)}' tại '{Path.GetDirectoryName(exePath)}')...");
+        string asmVer = typeof(MainViewModel).Assembly.GetName().Version?.ToString() ?? "0.7.0.0";
+        AppendLog($"Khởi động WiredScreen Host v0.7.0 (Asm={asmVer}, Built={buildStamp}, PID={Environment.ProcessId}, Exe='{Path.GetFileName(exePath)}' tại '{Path.GetDirectoryName(exePath)}')...");
 
         try
         {
@@ -817,6 +932,29 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         return _testWindow.Hwnd;
     }
 
+    private void OpenImageQualityTestWindow()
+    {
+        if (_imageQualityTestWindow is null || !_imageQualityTestWindow.IsLoaded)
+        {
+            _imageQualityTestWindow = new ImageQualityTestWindow
+            {
+                TargetMonitorHint = SelectedDisplaySource
+            };
+            _imageQualityTestWindow.Closed += (_, _) => _imageQualityTestWindow = null;
+            _imageQualityTestWindow.Show();
+            AppendLog("Đã mở Bảng kiểm thử Chất lượng Hình ảnh & Độ nét văn bản (Phase 08). Nhấn 'Đưa sang Dummy Plug' trong cửa sổ test để so sánh trực tiếp trên Tablet.");
+        }
+        else
+        {
+            _imageQualityTestWindow.TargetMonitorHint = SelectedDisplaySource;
+            if (_imageQualityTestWindow.WindowState == WindowState.Minimized)
+            {
+                _imageQualityTestWindow.WindowState = WindowState.Normal;
+            }
+            _imageQualityTestWindow.Activate();
+        }
+    }
+
     public async Task RefreshDevicesAsync()
     {
         if (_transport.IsRunning)
@@ -950,23 +1088,74 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                 CloseTestWindowIfOpen();
             }
 
-            (int streamW, int streamH) = SelectedResolution.UseSourceNative
-                ? ComputeAutoFitStreamSize(chosenSource.Width, chosenSource.Height)
-                : (SelectedResolution.Width, SelectedResolution.Height);
+            int? tabletW = _transport.RemoteDeviceInfo?.ScreenWidth ?? SelectedDevice?.Width;
+            int? tabletH = _transport.RemoteDeviceInfo?.ScreenHeight ?? SelectedDevice?.Height;
+            int? decMaxW = _transport.RemoteCapabilities?.MaxSupportedWidth;
+            int? decMaxH = _transport.RemoteCapabilities?.MaxSupportedHeight;
+
+            ResolvedStreamDimensions resolved = StreamResolutionPlanner.ResolveTargetStreamDimensions(
+                option: SelectedResolution,
+                sourceWidth: chosenSource.Width,
+                sourceHeight: chosenSource.Height,
+                tabletWidth: tabletW,
+                tabletHeight: tabletH,
+                decoderMaxWidth: decMaxW,
+                decoderMaxHeight: decMaxH);
+
+            int streamW = resolved.Width;
+            int streamH = resolved.Height;
+            string? fallbackReason = resolved.FallbackOrNoteReason;
             int fps = SelectedFps.Fps;
             int bitrate = SelectedBitrate.BitrateBps;
             string encoderId = SelectedEncoderOption.Id;
+            VideoScalingAlgorithm scalingAlgo = SelectedScalingOption.Algorithm;
+            VideoSharpnessLevel sharpLevel = SelectedSharpnessOption.Level;
 
-            await _streamingCoordinator.StartStreamingAsync(
-                source: chosenSource,
-                captureFactory: () => ScreenCaptureFactory.Create(chosenSource, streamW, streamH),
-                targetWidth: streamW,
-                targetHeight: streamH,
-                fps: fps,
-                bitrateBps: bitrate,
-                preferredEncoderId: encoderId,
-                cursorMode: SelectedCursorModeOption.Mode,
-                pacingMode: SelectedFramePacingOption.Mode);
+            if (!string.IsNullOrWhiteSpace(fallbackReason))
+            {
+                AppendLog($"[Chế độ độ phân giải: {SelectedResolution.Mode}] {fallbackReason}");
+            }
+
+            try
+            {
+                await _streamingCoordinator.StartStreamingAsync(
+                    source: chosenSource,
+                    captureFactory: () => ScreenCaptureFactory.Create(chosenSource, streamW, streamH),
+                    targetWidth: streamW,
+                    targetHeight: streamH,
+                    fps: fps,
+                    bitrateBps: bitrate,
+                    preferredEncoderId: encoderId,
+                    cursorMode: SelectedCursorModeOption.Mode,
+                    pacingMode: SelectedFramePacingOption.Mode,
+                    scalingAlgorithm: scalingAlgo,
+                    sharpnessLevel: sharpLevel,
+                    resolutionFallbackReason: fallbackReason ?? string.Empty);
+            }
+            catch (Exception encEx) when (streamW > 1920 || streamH > 1200)
+            {
+                // Fallback rõ ràng khi phần cứng Encoder không khởi tạo được ở độ phân giải > 1920x1200
+                (int fbW, int fbH) = StreamResolutionPlanner.FitWithinBoundsEven(streamW, streamH, 1920, 1200);
+                string encFallbackNote = $"Encoder không hỗ trợ {streamW}x{streamH} ({encEx.Message}) -> Fallback về {fbW}x{fbH}";
+                AppendLog($"[FALLBACK ENCODER] {encFallbackNote}");
+                streamW = fbW;
+                streamH = fbH;
+                fallbackReason = encFallbackNote;
+
+                await _streamingCoordinator.StartStreamingAsync(
+                    source: chosenSource,
+                    captureFactory: () => ScreenCaptureFactory.Create(chosenSource, streamW, streamH),
+                    targetWidth: streamW,
+                    targetHeight: streamH,
+                    fps: fps,
+                    bitrateBps: bitrate,
+                    preferredEncoderId: encoderId,
+                    cursorMode: SelectedCursorModeOption.Mode,
+                    pacingMode: SelectedFramePacingOption.Mode,
+                    scalingAlgorithm: scalingAlgo,
+                    sharpnessLevel: sharpLevel,
+                    resolutionFallbackReason: fallbackReason ?? string.Empty);
+            }
 
             if (_streamingCoordinator.ActiveConfiguration is { } activeCfg)
             {
@@ -1004,23 +1193,114 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
     }
 
-    private static (int Width, int Height) ComputeAutoFitStreamSize(int sourceWidth, int sourceHeight)
+    private void RefreshImageQualityDiagnosticsText()
     {
-        int srcW = Math.Max(640, sourceWidth);
-        int srcH = Math.Max(360, sourceHeight);
-
-        const int maxAutoWidth = 1920;
-        const int maxAutoHeight = 1200;
-
-        if (srcW <= maxAutoWidth && srcH <= maxAutoHeight)
+        if (!_streamingCoordinator.IsStreaming || _streamingCoordinator.ActiveConfiguration is not { } cfg)
         {
-            return (srcW & ~1, srcH & ~1);
+            DisplaySourceDescriptor? src = SelectedDisplaySource;
+            int? tabW = _transport.RemoteDeviceInfo?.ScreenWidth ?? SelectedDevice?.Width;
+            int? tabH = _transport.RemoteDeviceInfo?.ScreenHeight ?? SelectedDevice?.Height;
+            if (src is not null && src.IsAvailable)
+            {
+                ResolvedStreamDimensions preview = StreamResolutionPlanner.ResolveTargetStreamDimensions(
+                    SelectedResolution,
+                    src.Width,
+                    src.Height,
+                    tabW,
+                    tabH,
+                    _transport.RemoteCapabilities?.MaxSupportedWidth,
+                    _transport.RemoteCapabilities?.MaxSupportedHeight);
+
+                string tabText = (tabW is > 0 && tabH is > 0)
+                    ? $"{Math.Max(tabW.Value, tabH.Value)}x{Math.Min(tabW.Value, tabH.Value)}"
+                    : "Chưa kết nối";
+                ImageQualityDiagnosticsText =
+                    $"Dự kiến: SOURCE {src.Width}x{src.Height} -> ENCODE {preview.Width}x{preview.Height} -> TABLET {tabText} | Filter: {SelectedScalingOption.Algorithm} | Sharpness: {SelectedSharpnessOption.Level}" +
+                    (string.IsNullOrWhiteSpace(preview.FallbackOrNoteReason) ? string.Empty : $" | Ghi chú: {preview.FallbackOrNoteReason}");
+            }
+            else
+            {
+                ImageQualityDiagnosticsText = "Chưa phát hình — Chọn nguồn hiển thị và chế độ độ phân giải.";
+            }
+            return;
         }
 
-        double scale = Math.Min((double)maxAutoWidth / srcW, (double)maxAutoHeight / srcH);
-        int fitW = Math.Max(640, ((int)Math.Round(srcW * scale)) & ~1);
-        int fitH = Math.Max(360, ((int)Math.Round(srcH * scale)) & ~1);
-        return (fitW, fitH);
+        int srcW = cfg.SourceWidth;
+        int srcH = cfg.SourceHeight;
+        int encW = cfg.StreamWidth;
+        int encH = cfg.StreamHeight;
+        int codedW = cfg.CodedWidth;
+        int codedH = cfg.CodedHeight;
+
+        int decW = _lastClientStats?.DecodedCropWidth is > 0 ? _lastClientStats.DecodedCropWidth : encW;
+        int decH = _lastClientStats?.DecodedCropHeight is > 0 ? _lastClientStats.DecodedCropHeight : encH;
+        int dispW = _lastClientStats?.SurfaceLayoutWidthPx is > 0 ? _lastClientStats.SurfaceLayoutWidthPx : 0;
+        int dispH = _lastClientStats?.SurfaceLayoutHeightPx is > 0 ? _lastClientStats.SurfaceLayoutHeightPx : 0;
+
+        int? rawTabW = _transport.RemoteDeviceInfo?.ScreenWidth ?? SelectedDevice?.Width;
+        int? rawTabH = _transport.RemoteDeviceInfo?.ScreenHeight ?? SelectedDevice?.Height;
+        int tabLandW = (rawTabW is > 0 && rawTabH is > 0) ? Math.Max(rawTabW.Value, rawTabH.Value) : 0;
+        int tabLandH = (rawTabW is > 0 && rawTabH is > 0) ? Math.Min(rawTabW.Value, rawTabH.Value) : 0;
+
+        if (dispW <= 0 || dispH <= 0)
+        {
+            if (tabLandW > 0 && tabLandH > 0)
+            {
+                double scale = Math.Min((double)tabLandW / Math.Max(1, decW), (double)tabLandH / Math.Max(1, decH));
+                dispW = (int)Math.Round(decW * scale);
+                dispH = (int)Math.Round(decH * scale);
+            }
+            else
+            {
+                dispW = decW;
+                dispH = decH;
+            }
+        }
+
+        bool hostResized = (srcW != encW) || (srcH != encH);
+        bool clientResized = (dispW > 0 && dispH > 0) && (Math.Abs(dispW - decW) > 1 || Math.Abs(dispH - decH) > 1);
+        int resizeCount = (hostResized ? 1 : 0) + (clientResized ? 1 : 0);
+
+        bool isLetterboxed = tabLandW > 0 && tabLandH > 0 && (Math.Abs(dispW - tabLandW) > 2 || Math.Abs(dispH - tabLandH) > 2);
+
+        string classification;
+        if (resizeCount == 0)
+        {
+            classification = isLetterboxed ? "Native 1:1 (Letterboxed, 0 scale)" : "Native 1:1 (Pixel-Perfect 1:1)";
+        }
+        else if (resizeCount >= 2)
+        {
+            classification = "Multiple Scaling (2 lần co giãn — Nên chọn Native Tablet!)";
+        }
+        else if (hostResized)
+        {
+            classification = (encW < srcW || encH < srcH) ? "Downscaled (1 lần tại Host)" : "Upscaled (1 lần tại Host)";
+            if (isLetterboxed) classification += " + Letterboxed";
+        }
+        else
+        {
+            classification = (dispW > decW || dispH > decH) ? "Upscaled (1 lần trên Tablet)" : "Downscaled (1 lần trên Tablet)";
+            if (isLetterboxed) classification += " + Letterboxed";
+        }
+
+        if (!string.IsNullOrWhiteSpace(cfg.ResolutionFallbackReason))
+        {
+            classification += $" | [{cfg.ResolutionFallbackReason}]";
+        }
+
+        string pixelMap = (dispW > 0 && decW > 0 && Math.Abs(dispW - decW) <= 1 && Math.Abs(dispH - decH) <= 1)
+            ? "1:1 tại đầu ra Tablet"
+            : $"{decW}x{decH} -> {dispW}x{dispH}";
+
+        double effMbps = _lastHostStats?.ActualBitrateMbps ?? (cfg.BitrateBps / 1_000_000.0);
+        string codedNote = (codedW != encW || codedH != encH) ? $" (Pad {codedW}x{codedH})" : string.Empty;
+        string filterLabel = hostResized ? cfg.ScalingAlgorithm.ToString() : "Bypass1to1";
+        string sharpLabel = cfg.SharpnessLevel == VideoSharpnessLevel.Off ? "Sharp:Off" : $"Sharp:{cfg.SharpnessLevel}";
+
+        ImageQualityDiagnosticsText =
+            $"SOURCE {srcW}x{srcH} -> CAPTURE {srcW}x{srcH} -> ENCODE {encW}x{encH}{codedNote} [{cfg.H264ProfileLevelSummary}] -> " +
+            $"DECODE {decW}x{decH} -> DISPLAY {dispW}x{dispH} | Resize: {resizeCount} [{filterLabel}, {sharpLabel}] | " +
+            $"{classification} | Map: {pixelMap} | {effMbps:0.00} Mbps";
     }
 
     private async Task StopStreamingUserAsync()
@@ -1263,6 +1543,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         RefreshDevicesCommand.RaiseCanExecuteChanged();
         RefreshDisplaysCommand.RaiseCanExecuteChanged();
         OpenTestWindowCommand.RaiseCanExecuteChanged();
+        OpenImageQualityTestWindowCommand.RaiseCanExecuteChanged();
         ConnectCommand.RaiseCanExecuteChanged();
         DisconnectCommand.RaiseCanExecuteChanged();
         StartStreamingCommand.RaiseCanExecuteChanged();
@@ -1366,6 +1647,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         if (_testWindow is not null)
         {
             RunOnUi(() => _testWindow.Close());
+        }
+        if (_imageQualityTestWindow is not null)
+        {
+            RunOnUi(() => _imageQualityTestWindow.Close());
         }
 
         await _streamingCoordinator.DisposeAsync();

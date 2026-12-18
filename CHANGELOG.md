@@ -4,6 +4,30 @@ Mọi thay đổi đáng chú ý của dự án **WiredScreen** được ghi nh�
 
 ---
 
+## [0.7.0] — 2026-12-19 (Task 07 — Image Quality & Text Clarity Optimization: Native Tablet 1:1, Clamped Bicubic, H.264 High Profile BT.709 & Resolution Diagnostics)
+
+### Đã thêm (Added)
+- **4 Chế độ Độ phân giải Minh bạch (`StreamResolutionPlanner`)**:
+  - **`Native Tablet (Khớp màn Tablet — Khuyên dùng)`** (mặc định): Đọc động độ phân giải vật lý từ Android (`2304x1440` trên Galaxy Tab S9 FE, `1340x800` trên Galaxy Tab A9); downscale đúng 1 lần khi nguồn lớn hơn tablet, bypass 1:1 (`0` resize) khi nguồn bằng tablet, và **không upscale vô ích trước encoder** khi nguồn nhỏ hơn tablet.
+  - **`Original Source (Giữ nguyên 1:1 nguồn Windows)`**: Truyền nguyên bản độ phân giải màn hình nguồn khi phần cứng hỗ trợ.
+  - **`Auto Fit` mới**: Gỡ bỏ hoàn toàn giới hạn ngầm `1920x1200` trước đây từng gây co giãn kép (`2560x1600 -> 1920x1200 -> 2304x1440`).
+  - **`Custom Resolution` mở rộng**: `2560x1600`, `2304x1440`, `1920x1200`, `1920x1080`, `1680x1050`, `1600x900`, `1340x800`, `1280x800`, `1280x720` kèm kiểm tra trần Encoder/Decoder và thông báo lý do fallback cụ thể.
+- **Chẩn đoán Chuỗi Độ phân giải & Độ nét Trực tiếp (`Phase 02`)**: Hiển thị đầy đủ `SOURCE -> CAPTURE -> ENCODE [High@Lx.x] -> DECODE -> DISPLAY`, số lần resize (`0 / 1 / 2`), phân loại (`Native 1:1 / Downscaled / Upscaled / Letterboxed / Multiple Scaling`), pixel mapping và bitrate hiệu dụng ngay trên Windows Host (không đặt overlay mặc định trên tablet).
+- **Tùy chọn Bộ lọc Thu phóng & Làm nét Chữ Luma (`Phase 04 & Phase 07`)**: Cho phép chọn trực tiếp `AutoAdaptive (Bicubic/Area)`, `BicubicCatmullRom`, `AreaBox`, `Lanczos2`, `BilinearFast` và `Luma Sharpening (Off / Low / Medium / High)` (mặc định `Off`, áp dụng tức thì khi đang phát).
+- **Bảng Kiểm thử Độ nét Hình ảnh Chủ động (`ImageQualityTestWindow` — `Phase 08`)**: Cửa sổ kiểm thử chuyên biệt (chỉ mở khi người dùng nhấn *"Bảng Test Độ Nét"*) gồm font Segoe UI tiếng Việt có dấu `8..20px`, nền sáng/tối, chữ màu RGB, đường kẻ `1px` ngang/dọc và bàn cờ `1x1` / `2x2` pixel nguyên bản (`WriteableBitmap`), UI mô phỏng Figma, văn bản cuộn và nút đưa nhanh sang Dummy Plug (`0` ghi đĩa).
+
+### Đã tối ưu (Changed)
+- **Chất lượng Scaling & Chuẩn Màu BT.709 Studio Range (`BgraToNv12Converter` & `H264SurfaceDecoder`)**:
+  - Bypass 100% spatial resize khi `src == dst` (`1:1`).
+  - Thay bộ lọc Bilinear lệch góc trên-trái cũ bằng **2-Pass Separable 1-Byte Luma Clamped Catmull-Rom Bicubic** (căn tâm điểm ảnh chuẩn, kẹp biên lân cận triệt tiêu 100% quầng trắng halo quanh chữ đen) và **Exact Subpixel Area Resampling** khi thu nhỏ sâu `<= 0.52x`.
+  - Chuẩn hóa ma trận màu **BT.709 Limited Range (`16..235`)** cân bằng trắng tuyệt đối (`Cb=128, Cr=128` trên nền trắng/đen) và gắn metadata `MF_MT_YUV_MATRIX` / `MF_MT_VIDEO_NOMINAL_RANGE` đồng bộ với `KEY_COLOR_STANDARD = BT709` / `KEY_COLOR_RANGE = LIMITED` trên Android.
+- **H.264 High Profile (`100`), Mở rộng Bitrate `5..50 Mbps` & Làm nét Hậu Chuyển động (`Post-Motion Quality Settling`)**:
+  - Bật `eAVEncH264VProfile_High (100)` trên `MediaFoundationH264VideoEncoder` (tự động đọc `High@L4.0..L5.1` từ SPS thực tế), mở rộng lựa chọn Bitrate lên `5, 10, 15, 20, 25, 30, 35, 40, 50 Mbps` (tự đề xuất `25 Mbps` cho Galaxy Tab S9 FE, giữ `15 Mbps` cho Galaxy Tab A9).
+  - Phát bổ sung **2 khung P-frame làm nét hậu chuyển động (`+36 ms`)** trong chế độ `Adaptive FPS` ngay sau khi người dùng dừng cuộn trang nhanh để xóa sạch khối mờ lượng tử hóa mà không spam IDR keyframe.
+- **Căn chỉnh `SurfaceView` Số nguyên Pixel Vật lý (`ExactPixelAspectFrameLayout`)**: Loại bỏ sai số làm tròn `1 px` của toán học `Dp` số thực trên Android, đảm bảo luồng `2304x1440` trên màn `2304x1440` khớp tuyệt đối `2304x1440` pixel vật lý (`0` SurfaceFlinger bilinear blur).
+
+---
+
 ## [0.6.3] — 2026-12-19 (Task 06C — Critical Regression Investigation: Binary Audit, DXGI Pointer-Only Black Frame Fix & Zero-Touch USB Auto-Connect)
 
 ### Đã điều tra & Khắc phục Triệt để (Fixed)

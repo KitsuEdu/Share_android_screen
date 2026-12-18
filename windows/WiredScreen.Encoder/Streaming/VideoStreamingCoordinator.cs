@@ -108,6 +108,9 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
         string? preferredEncoderId = "AUTO",
         CursorTransportMode cursorMode = CursorTransportMode.Auto,
         FramePacingMode pacingMode = FramePacingMode.Adaptive,
+        VideoScalingAlgorithm scalingAlgorithm = VideoScalingAlgorithm.AutoAdaptive,
+        VideoSharpnessLevel sharpnessLevel = VideoSharpnessLevel.Off,
+        string resolutionFallbackReason = "",
         CancellationToken cancellationToken = default)
     {
         // Ngăn Windows 11 áp đặt EcoQoS / IgnoreTimerResolution (15.6ms coalesced timer) lên tiến trình Host khi cửa sổ WiredScreen bị thu nhỏ ra sau Chrome/Figma!
@@ -170,6 +173,11 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
                          bitrateBps,
                          preferredEncoderId,
                          sharedGpuDev);
+                     if (threadLocalEncoder is MediaFoundationH264VideoEncoder mfInit)
+                     {
+                         mfInit.ScalingAlgorithm = scalingAlgorithm;
+                         mfInit.SharpnessLevel = sharpnessLevel;
+                     }
 
                      if (!threadLocalEncoder.IsGpuSurfacePipelineActive && capture.SharedD3D11DevicePtr != 0)
                      {
@@ -252,7 +260,8 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
                  : "Embedded in Video";
 
              string codecProps = (encoder as MediaFoundationH264VideoEncoder)?.CodecApiStatusSummary ?? string.Empty;
-             EmitLog($"Encoder: {encoder.Name} [{accelLabel}] | {encoder.TargetWidth}x{encoder.TargetHeight} (Coded {encoder.CodedWidth}x{encoder.CodedHeight}) @ {encoder.Fps} FPS, {encoder.BitrateBps / 1_000_000.0:0.#} Mbps | Cursor: {cursorLabel} | Pacing: {pacingMode}.");
+             string h264ProfLvl = (encoder as MediaFoundationH264VideoEncoder)?.NegotiatedProfileLevel ?? "H.264";
+             EmitLog($"Encoder: {encoder.Name} [{accelLabel}, {h264ProfLvl}] | {encoder.TargetWidth}x{encoder.TargetHeight} (Coded {encoder.CodedWidth}x{encoder.CodedHeight}) @ {encoder.Fps} FPS, {encoder.BitrateBps / 1_000_000.0:0.#} Mbps | Scale: {scalingAlgorithm} | Sharpness: {sharpnessLevel} | Cursor: {cursorLabel} | Pacing: {pacingMode}.");
              if (!string.IsNullOrWhiteSpace(codecProps))
              {
                  EmitLog($"ICodecAPI [{encoder.Name}]: {codecProps}");
@@ -272,7 +281,11 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
                  EncoderName: encoder.Name,
                  IsHardwareEncoder: encoder.IsHardwareAccelerated,
                  SourceKind: source.Kind,
-                 SourceName: source.DisplayName);
+                 SourceName: source.DisplayName,
+                 ScalingAlgorithm: scalingAlgorithm,
+                 SharpnessLevel: sharpnessLevel,
+                 H264ProfileLevelSummary: h264ProfLvl,
+                 ResolutionFallbackReason: resolutionFallbackReason);
 
              await SendStreamHeadersToClientAsync(generation, encoder, source, capture.SourceWidth, capture.SourceHeight, cancellationToken).ConfigureAwait(false);
              headersSentGate.Set();
@@ -284,6 +297,23 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
         finally
         {
             _lifecycleLock.Release();
+        }
+    }
+
+    public void UpdateLiveImageQualityOptions(VideoScalingAlgorithm scalingAlgorithm, VideoSharpnessLevel sharpnessLevel)
+    {
+        if (_activeEncoder is MediaFoundationH264VideoEncoder mf)
+        {
+            mf.ScalingAlgorithm = scalingAlgorithm;
+            mf.SharpnessLevel = sharpnessLevel;
+        }
+        if (ActiveConfiguration is not null)
+        {
+            ActiveConfiguration = ActiveConfiguration with
+            {
+                ScalingAlgorithm = scalingAlgorithm,
+                SharpnessLevel = sharpnessLevel
+            };
         }
     }
 
@@ -563,6 +593,7 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
             long droppedTransportBackpressure = 0;
             int lastFrameBytes = 0;
             int startupIdrRetryCount = 0;
+            int pendingPostMotionRefinementFrames = 0;
             long startupPhaseStartTick = Stopwatch.GetTimestamp();
 
             var statsWatch = Stopwatch.StartNew();
@@ -591,7 +622,7 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
 
                 int eventWaitMs = pacingMode == FramePacingMode.Fixed
                     ? Math.Max(1, (int)Math.Ceiling(((nextEncodeAllowedTick - Stopwatch.GetTimestamp()) * 1000.0) / Stopwatch.Frequency))
-                    : (inReliableFirstFrameWindow ? 120 : 250);
+                    : (inReliableFirstFrameWindow ? 120 : (pendingPostMotionRefinementFrames > 0 ? 38 : 250));
 
                 if (Volatile.Read(ref latestPendingFrame) is null && !_keyframeRequested && !_resendStreamHeadersRequested)
                 {
@@ -652,7 +683,13 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
                 CapturedBgraFrame? frameToEncode = Interlocked.Exchange(ref latestPendingFrame, null);
                 bool forceIdr = _keyframeRequested;
 
-                if (frameToEncode is null)
+                if (frameToEncode is not null)
+                {
+                    // Vừa có khung chuyển động desktop mới -> đặt lịch 2 khung P-frame làm nét hậu chuyển động (Post-Motion Quality Settling)
+                    // ngay khi người dùng ngừng cuộn trang để xóa sạch khối QP thô mà KHÔNG cần phát lại IDR tốn băng thông!
+                    pendingPostMotionRefinementFrames = 2;
+                }
+                else
                 {
                     CapturedBgraFrame? fallbackLast = Volatile.Read(ref lastKnownFrame);
                     double sinceLastEncodeMs = lastEncodedTick == 0
@@ -670,8 +707,21 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
                         startupIdrRetryCount++;
                     }
 
+                    bool emitPostMotionSettle =
+                        fallbackLast is not null &&
+                        !forceIdr &&
+                        pacingMode == FramePacingMode.Adaptive &&
+                        pendingPostMotionRefinementFrames > 0 &&
+                        sinceLastEncodeMs >= 36.0;
+
+                    if (emitPostMotionSettle)
+                    {
+                        pendingPostMotionRefinementFrames--;
+                    }
+
                     bool shouldEmitIdleFrame = fallbackLast is not null && (
                         forceIdr ||
+                        emitPostMotionSettle ||
                         pacingMode == FramePacingMode.Fixed ||
                         sinceLastEncodeMs >= 450.0);
 

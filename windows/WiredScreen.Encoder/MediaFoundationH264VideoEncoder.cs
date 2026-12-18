@@ -68,6 +68,9 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
 
     private byte[]? _cachedSpsPps;
     private volatile bool _forceNextKeyframe = true;
+    private VideoScalingAlgorithm _scalingAlgorithm = VideoScalingAlgorithm.AutoAdaptive;
+    private VideoSharpnessLevel _sharpnessLevel = VideoSharpnessLevel.Off;
+    private string _negotiatedProfileLevel = "Auto";
     private bool _disposed;
 
     public string Name { get; }
@@ -81,6 +84,9 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
     public int Fps { get; }
     public int BitrateBps { get; }
     public string CodecApiStatusSummary { get; }
+    public string NegotiatedProfileLevel => _negotiatedProfileLevel;
+    public VideoScalingAlgorithm ScalingAlgorithm { get => _scalingAlgorithm; set => _scalingAlgorithm = value; }
+    public VideoSharpnessLevel SharpnessLevel { get => _sharpnessLevel; set => _sharpnessLevel = value; }
 
     private MediaFoundationH264VideoEncoder(
         IMFActivate activate,
@@ -127,6 +133,10 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
         _nv12Workspace = new byte[codedWidth * codedHeight * 3 / 2];
         _frameDurationHns = Math.Max(1L, 10_000_000L / Math.Max(1, fps));
         _cachedSpsPps = initialSpsPps;
+        if (initialSpsPps is { Length: > 0 })
+        {
+            _negotiatedProfileLevel = ExtractH264ProfileLevelFromSps(initialSpsPps);
+        }
         _dxgiDeviceManager = dxgiMgr;
         _dxgiResetToken = dxgiResetToken;
 
@@ -154,7 +164,7 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
         int evenWidth = Math.Max(320, width & ~1);
         int evenHeight = Math.Max(240, height & ~1);
         int clampedFps = Math.Clamp(fps, 10, 120);
-        int clampedBitrate = Math.Clamp(bitrateBps, 1_000_000, 50_000_000);
+        int clampedBitrate = Math.Clamp(bitrateBps, 1_000_000, 60_000_000);
 
         int hr = MFStartup(MfVersion, 0);
         if (hr != 0)
@@ -374,7 +384,7 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
                 }
 
                 ICodecAPI? codecApi = mft as ICodecAPI;
-                string codecApiReport = ConfigureLowLatencyCodecApi(codecApi, bitrateBps);
+                string codecApiReport = ConfigureLowLatencyCodecApi(codecApi, bitrateBps, fps);
 
                 uint inId = 0;
                 uint outId = 0;
@@ -384,10 +394,19 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
                     outId = 0;
                 }
 
+                // Ưu tiên H.264 High Profile (100: CABAC + 8x8 DCT) để tối đa hóa độ nét chữ nhỏ, tự động fallback nếu MFT không hỗ trợ
                 MFCreateMediaType(out IMFMediaType outType);
-                ConfigureMediaType(outType, MFVideoFormat_H264, (uint)codedW, (uint)codedH, (uint)fps, (uint)bitrateBps, isOutputH264: true);
+                ConfigureMediaType(outType, MFVideoFormat_H264, (uint)codedW, (uint)codedH, (uint)fps, (uint)bitrateBps, isOutputH264: true, requestHighProfile: true);
                 hr = mft.SetOutputType(outId, outType, 0);
                 Marshal.ReleaseComObject(outType);
+
+                if (hr != 0)
+                {
+                    MFCreateMediaType(out IMFMediaType outTypeFallback);
+                    ConfigureMediaType(outTypeFallback, MFVideoFormat_H264, (uint)codedW, (uint)codedH, (uint)fps, (uint)bitrateBps, isOutputH264: true, requestHighProfile: false);
+                    hr = mft.SetOutputType(outId, outTypeFallback, 0);
+                    Marshal.ReleaseComObject(outTypeFallback);
+                }
 
                 if (hr != 0)
                 {
@@ -698,7 +717,9 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
                 targetWidth: TargetWidth,
                 targetHeight: TargetHeight,
                 codedWidth: CodedWidth,
-                codedHeight: CodedHeight);
+                codedHeight: CodedHeight,
+                algorithm: _scalingAlgorithm,
+                sharpness: _sharpnessLevel);
 
             swScaleConvert.Stop();
 
@@ -858,12 +879,19 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
             }
 
             ICodecAPI? newCodecApi = newMft as ICodecAPI;
-            ConfigureLowLatencyCodecApi(newCodecApi, BitrateBps);
+            ConfigureLowLatencyCodecApi(newCodecApi, BitrateBps, Fps);
 
             MFCreateMediaType(out IMFMediaType outType);
-            ConfigureMediaType(outType, MFVideoFormat_H264, (uint)CodedWidth, (uint)CodedHeight, (uint)Fps, (uint)BitrateBps, isOutputH264: true);
+            ConfigureMediaType(outType, MFVideoFormat_H264, (uint)CodedWidth, (uint)CodedHeight, (uint)Fps, (uint)BitrateBps, isOutputH264: true, requestHighProfile: true);
             hr = newMft.SetOutputType(_outStreamId, outType, 0);
             Marshal.ReleaseComObject(outType);
+            if (hr != 0)
+            {
+                MFCreateMediaType(out IMFMediaType outTypeFallback);
+                ConfigureMediaType(outTypeFallback, MFVideoFormat_H264, (uint)CodedWidth, (uint)CodedHeight, (uint)Fps, (uint)BitrateBps, isOutputH264: true, requestHighProfile: false);
+                hr = newMft.SetOutputType(_outStreamId, outTypeFallback, 0);
+                Marshal.ReleaseComObject(outTypeFallback);
+            }
             if (hr != 0)
             {
                 _activate.ShutdownObject();
@@ -1061,6 +1089,7 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
                             if (spsPps is { Length: > 0 })
                             {
                                 _cachedSpsPps = spsPps;
+                                _negotiatedProfileLevel = ExtractH264ProfileLevelFromSps(spsPps);
                             }
 
                             double encMs = encodeSw.Elapsed.TotalMilliseconds;
@@ -1170,7 +1199,7 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
         return null;
     }
 
-    private static void ConfigureMediaType(IMFMediaType mt, Guid subtype, uint width, uint height, uint fps, uint bitrate, bool isOutputH264)
+    private static void ConfigureMediaType(IMFMediaType mt, Guid subtype, uint width, uint height, uint fps, uint bitrate, bool isOutputH264, bool requestHighProfile = false)
     {
         Guid kMajor = MF_MT_MAJOR_TYPE;
         Guid vMajor = MFMediaType_Video;
@@ -1179,6 +1208,8 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
         Guid kSize = MF_MT_FRAME_SIZE;
         Guid kRate = MF_MT_FRAME_RATE;
         Guid kPar = MF_MT_PIXEL_ASPECT_RATIO;
+        Guid kMatrix = MF_MT_YUV_MATRIX;
+        Guid kRange = MF_MT_VIDEO_NOMINAL_RANGE;
 
         mt.SetGUID(ref kMajor, ref vMajor);
         mt.SetGUID(ref kSub, ref subtype);
@@ -1186,6 +1217,8 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
         mt.SetUINT64(ref kSize, ((ulong)width << 32) | height);
         mt.SetUINT64(ref kRate, ((ulong)fps << 32) | 1UL);
         mt.SetUINT64(ref kPar, (1UL << 32) | 1UL);
+        mt.SetUINT32(ref kMatrix, 1); // MFVideoTransferMatrix_BT709
+        mt.SetUINT32(ref kRange, 2);  // MFNominalRange_16_235 (Studio Range matching BgraToNv12Converter)
 
         if (isOutputH264)
         {
@@ -1194,25 +1227,65 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
 
             Guid kMaxKeySpacing = MF_MT_MAX_KEYFRAME_SPACING;
             mt.SetUINT32(ref kMaxKeySpacing, fps * 2);
+
+            if (requestHighProfile)
+            {
+                Guid kProfile = MF_MT_MPEG2_PROFILE;
+                mt.SetUINT32(ref kProfile, 100); // eAVEncH264VProfile_High (CABAC + 8x8 Transform)
+            }
         }
     }
 
-    private static string ConfigureLowLatencyCodecApi(ICodecAPI? codecApi, int bitrateBps)
+    private static string ConfigureLowLatencyCodecApi(ICodecAPI? codecApi, int bitrateBps, int fps = 60)
     {
         if (codecApi is null)
         {
             return "ICodecAPI=NotExposed";
         }
 
-        var parts = new List<string>(5)
+        var parts = new List<string>(6)
         {
             $"LowLatency={ApplyCodecApiBool(codecApi, CODECAPI_AVLowLatencyMode, true)}",
             $"BFrames0={ApplyCodecApiUInt32(codecApi, CODECAPI_AVEncMPVDefaultBPictureCount, 0)}",
             $"CBR={ApplyCodecApiUInt32(codecApi, CODECAPI_AVEncCommonRateControlMode, 0)}",
-            $"MeanBitRate={ApplyCodecApiUInt32(codecApi, CODECAPI_AVEncCommonMeanBitRate, (uint)bitrateBps)}"
+            $"MeanBitRate={ApplyCodecApiUInt32(codecApi, CODECAPI_AVEncCommonMeanBitRate, (uint)bitrateBps)}",
+            $"QualityVsSpeed={ApplyCodecApiUInt32(codecApi, CODECAPI_AVEncCommonQualityVsSpeed, 75)}",
+            $"GOP={ApplyCodecApiUInt32(codecApi, CODECAPI_AVEncMPVGOPSize, (uint)Math.Max(30, fps * 2))}"
         };
 
         return string.Join(", ", parts);
+    }
+
+    public static string ExtractH264ProfileLevelFromSps(ReadOnlySpan<byte> annexBSpsPps)
+    {
+        for (int i = 0; i + 7 < annexBSpsPps.Length; i++)
+        {
+            int scLen = 0;
+            if (annexBSpsPps[i] == 0 && annexBSpsPps[i + 1] == 0 && annexBSpsPps[i + 2] == 1) scLen = 3;
+            else if (annexBSpsPps[i] == 0 && annexBSpsPps[i + 1] == 0 && annexBSpsPps[i + 2] == 0 && annexBSpsPps[i + 3] == 1) scLen = 4;
+            if (scLen == 0) continue;
+
+            int nalPos = i + scLen;
+            if (nalPos + 3 >= annexBSpsPps.Length) break;
+            if ((annexBSpsPps[nalPos] & 0x1F) == 7) // SPS NAL
+            {
+                byte profileIdc = annexBSpsPps[nalPos + 1];
+                byte levelIdc = annexBSpsPps[nalPos + 3];
+                string profName = profileIdc switch
+                {
+                    66 => "Baseline",
+                    77 => "Main",
+                    88 => "Extended",
+                    100 => "High",
+                    110 => "High10",
+                    122 => "High422",
+                    244 => "High444",
+                    _ => $"P{profileIdc}"
+                };
+                return $"{profName}@L{levelIdc / 10}.{levelIdc % 10}";
+            }
+        }
+        return "H.264";
     }
 
     private static void TryForceNextIdrViaCodecApi(ICodecAPI? codecApi)
@@ -1439,6 +1512,9 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
     private static readonly Guid MF_MT_PIXEL_ASPECT_RATIO = new("c6376a1e-8d0a-4027-be45-6d9a0ad39bb6");
     private static readonly Guid MF_MT_MAX_KEYFRAME_SPACING = new("c16eb52b-73a1-476f-8d62-839d6a020652");
     private static readonly Guid MF_MT_MPEG_SEQUENCE_HEADER = new("3c036de7-3ad0-4c9e-9216-ee6d6ac21cb3");
+    private static readonly Guid MF_MT_MPEG2_PROFILE = new("ad76a80b-2d5c-4e0b-b375-64e520137036");
+    private static readonly Guid MF_MT_YUV_MATRIX = new("3e23d450-2c75-4d25-a00e-b91670d12327");
+    private static readonly Guid MF_MT_VIDEO_NOMINAL_RANGE = new("c21b8ee5-b956-4071-8daf-325edf5cab11");
     private static readonly Guid MF_LOW_LATENCY = new("9c27891a-ed7a-40e1-88e8-b22727a024ee");
     private static readonly Guid MFSampleExtension_CleanPoint = new("9cdf01d8-a0f0-43ba-b077-eaa06cbd728a");
     private static readonly Guid IID_IMFTransform = new("bf94c121-5b05-4e6f-8000-ba598961414d");
@@ -1448,6 +1524,8 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
     private static readonly Guid CODECAPI_AVEncMPVDefaultBPictureCount = new("8d390aac-dc5c-4200-b57f-814d04babab2");
     private static readonly Guid CODECAPI_AVEncCommonRateControlMode = new("ee8c3745-f45b-42b3-a8cc-c7a396440955");
     private static readonly Guid CODECAPI_AVEncCommonMeanBitRate = new("f7222374-2144-4815-b550-a37f8e12ee52");
+    private static readonly Guid CODECAPI_AVEncCommonQualityVsSpeed = new("98332df8-03cd-476b-89fa-3f9e442dec9f");
+    private static readonly Guid CODECAPI_AVEncMPVGOPSize = new("95f31b26-95a4-41aa-9303-246a7fc6eef1");
     private static readonly Guid CODECAPI_AVEncVideoForceKeyFrame = new("398c1b98-8353-475a-9ef2-8f265d263ee4");
     private static readonly Guid CODECAPI_AVScenarioInfo = new("b28a6e64-3ff9-446a-8a4b-0d7a53413236");
 

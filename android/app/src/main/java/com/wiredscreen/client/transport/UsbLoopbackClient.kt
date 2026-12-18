@@ -111,6 +111,17 @@ class UsbLoopbackClient(
     @Volatile
     private var cursorOverlaySink: CursorOverlaySink? = null
 
+    @Volatile
+    private var surfaceLayoutWidthPx: Int = 0
+
+    @Volatile
+    private var surfaceLayoutHeightPx: Int = 0
+
+    fun updateSurfaceLayoutSize(widthPx: Int, heightPx: Int) {
+        surfaceLayoutWidthPx = widthPx
+        surfaceLayoutHeightPx = heightPx
+    }
+
     interface CursorOverlaySink {
         fun onCursorShape(packet: CursorShapePacket)
         fun onCursorState(packet: CursorStatePacket)
@@ -430,6 +441,12 @@ class UsbLoopbackClient(
                     .put("batteryTempCelsius", devSnap?.batteryTempCelsius?.toDouble() ?: 0.0)
                     .put("frameIntervalP95Ms", metrics.frameIntervalP95Ms)
                     .put("displayRefreshHz", devSnap?.refreshRateHz?.toDouble() ?: 60.0)
+                    .put("decodedCropWidth", metrics.decodedCropWidth)
+                    .put("decodedCropHeight", metrics.decodedCropHeight)
+                    .put("decodedBufferWidth", metrics.decodedBufferWidth)
+                    .put("decodedBufferHeight", metrics.decodedBufferHeight)
+                    .put("surfaceLayoutWidthPx", surfaceLayoutWidthPx)
+                    .put("surfaceLayoutHeightPx", surfaceLayoutHeightPx)
                 synchronized(writeLock) {
                     WireProtocol.writeJsonFrame(sock.getOutputStream(), WireMessageType.STREAM_STATS, nextId(), statsJson)
                 }
@@ -477,6 +494,12 @@ class UsbLoopbackClient(
                             .put("batteryTempCelsius", batTemp)
                             .put("frameIntervalP95Ms", metrics.frameIntervalP95Ms)
                             .put("displayRefreshHz", refreshHz)
+                            .put("decodedCropWidth", metrics.decodedCropWidth)
+                            .put("decodedCropHeight", metrics.decodedCropHeight)
+                            .put("decodedBufferWidth", metrics.decodedBufferWidth)
+                            .put("decodedBufferHeight", metrics.decodedBufferHeight)
+                            .put("surfaceLayoutWidthPx", surfaceLayoutWidthPx)
+                            .put("surfaceLayoutHeightPx", surfaceLayoutHeightPx)
 
                         synchronized(writeLock) {
                             WireProtocol.writeJsonFrame(sock.getOutputStream(), WireMessageType.STREAM_STATS, nextId(), statsJson)
@@ -513,7 +536,7 @@ class UsbLoopbackClient(
             val authTag = WireProtocol.computeSessionProofHex(nonceHex, "AndroidClient", "CLIENT_HELLO")
             val helloJson = JSONObject()
                 .put("appName", "WiredScreen Android Client")
-                .put("appVersion", "0.6.3")
+                .put("appVersion", "0.7.0")
                 .put("role", "AndroidClient")
                 .put("protocolId", WireProtocol.PROTOCOL_IDENTIFIER)
                 .put("nonceHex", nonceHex)

@@ -1,8 +1,8 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
 **Cập nhật lần cuối**: `2026-12-19`  
-**Phiên bản hiện tại**: `v0.6.3` (Xây dựng trên mốc `v0.5.1-stable-baseline` @ commit `ff143fa` và checkpoint `v0.6.2-pre-task06c-checkpoint` @ commit `f48c82e`)  
-**Task vừa hoàn thành**: **TASK 06C — Critical Regression Investigation: Touch Injection, Black Screen & Zero-Touch USB Auto-Connect (`v0.6.3`)** (**HOÀN TẤT — `48/48` xUNIT PASS + C++/C# STRUCT 100% MATCH + PHASE A `A1..A4` PASS + LIVE E2E TOUCH `44/44` INJECTED (`0` ERROR) + `12/12` STATIC FIRST-FRAME PASS (`Avg 544.3 ms`) + `3/3` ZERO-BUTTON USB AUTO-CONNECT PASS (`264–767 ms`)**)
+**Phiên bản hiện tại**: `v0.7.0` (Xây dựng trên mốc người dùng đã nghiệm thu `v0.6.3` @ commit `584d428`, tag an toàn `v0.6.3-pre-task07-checkpoint`)  
+**Task vừa hoàn thành**: **TASK 07 — Image Quality & Text Clarity Optimization (`v0.7.0`)** (**HOÀN TẤT KỸ THUẬT — `62/62` xUNIT PASS + WINDOWS/ANDROID BUILD `0 ERROR` + H.264 `High@L5.1` BT.709 + PIXEL-PERFECT `2304x1440` `60.0 FPS` & `2560x1600` `60.9 FPS` LIVE BENCHMARK + TOUCH REGRESSION `0.0 px` ERROR — CHỜ NGƯỜI DÙNG TRỰC TIẾP SO SÁNH ĐỘ NÉT**)
 
 ---
 
@@ -61,13 +61,24 @@
   - **Phát hiện Binary Cũ Trùng Cổng & Chống Xung đột**: Xác định tiến trình giữ cổng `38451` lúc kiểm thử trước là bản `v0.6.1` (`21:53:01`) từ thư mục khác; đã gắn `FileVersion=0.6.3.0`, log đường dẫn/timestamp/PID và bắt lỗi xung đột cổng `38451` rõ ràng.
   - **BUG-01 (`Phase A/B/D`)**: Đối chiếu C++ `<windows.h>` với C# khớp 100% (`96B`/`144B`), vượt qua `TEST A1..A4` độc lập và kiểm thử E2E thật từ màn hình tablet `SM-X510` qua USB sang `SafeWindow` trên Dummy Plug `DISPLAY2` đạt **`Received = 44, Injected = 44, FailedNative = 0, LastWin32Err = 0`**; bổ sung cảnh báo UI trung thực khi tiêm lỗi.
   - **BUG-02**: Loại bỏ hoàn toàn khả năng nhận nhầm gói DXGI pointer-only (`LastPresentTime == 0`) làm khung đen khởi tạo khi chuột di chuyển trên màn hình chính + phản hồi `STREAM_STATS` ngay khi Android render khung đầu -> **`12/12` chu kỳ tĩnh PASS** (`Adaptive Avg = 544.3 ms`, chu kỳ 2–10 đạt `389.4 – 468.8 ms`, `Drop = 0`).
-  - **BUG-03**: Bỏ giới hạn dừng dò 20 lần trên Android, thêm tín hiệu đánh thức `singleTop` từ Windows, tự khôi phục `adb reverse` khi cắm lại cáp và giới hạn timeout `DisconnectAsync` -> tự kết nối hoàn tất chỉ bằng nút trên Windows trong **`264 – 767 ms`**.
+  - **BUG-03**: Bỏ giới hạn dừng dò 20 lần trên Android, thêm tín hiệu đánh thức `singleTop` từ Windows, tự khôi phục `adb reverse` khi cắm lại cáp và giới hạn timeout `DisconnectAsync` -> tự kết nối hoàn tất chỉ bằng nút trên Windows trong **`264 – 767 ms`** (người dùng đã nghiệm thu `v0.6.3` ổn định).
+
+- [x] **Task 07 (`v0.7.0`) — Tối ưu Chất lượng Hình ảnh, Độ nét Văn bản & Chuẩn hóa Chuỗi Độ phân giải 1:1**:
+  - **Phase 01 Audit — Chứng minh Root Cause Hình ảnh Nhòe**: Phát hiện `Auto Fit` trước đây kẹp ngầm trần `1920x1200` khiến nguồn `2560x1600 @ Scale 200%` bị resize 2 lần liên tiếp (`2560x1600 -> 1920x1200` Bilinear top-left trên PC rồi `1920x1200 -> 2304x1440` trên Tab S9 FE); kết hợp H.264 default profile, thiếu cờ màu `BT.709` (`Cb` trắng lệch `127`), đóng băng khung QP thô khi dừng cuộn nhanh và sai số làm tròn `Dp` float trên `SurfaceView` Android.
+  - **Phase 02 & 03 — Chẩn đoán Độ nét 15 Công đoạn & 4 Chế độ Độ phân giải**: Bổ sung dòng chẩn đoán trực tiếp `SOURCE -> CAPTURE -> ENCODE [High@Lx.x] -> DECODE -> DISPLAY | Resize Count | Classification | Pixel Map | Mbps` trên Windows Host (không hiện overlay mặc định trên tablet) và 4 chế độ `Native Tablet` (mặc định, không upscale vô ích trước encoder), `Original Source 1:1`, `Auto Fit` (bỏ trần `1920x1200`) và 9 mức `Custom` (`1280x720` .. `2560x1600`) có kiểm tra trần phần cứng & fallback rõ lý do.
+  - **Phase 04, 05, 06, 07 — Bypass 1:1, 2-Pass Luma Clamped Bicubic/Area, H.264 High Profile BT.709 & Post-Motion Settling**:
+    - Bypass 100% spatial filter khi `src == dst`; triển khai `BicubicCatmullRom` (kẹp biên chống halo 100%), `AreaBox`, `Lanczos2`, `BilinearFast` và `Edge-Guarded Luma Sharpening` tùy chọn (`Off` mặc định, đổi trực tiếp khi đang phát).
+    - Nâng `MediaFoundationH264VideoEncoder` lên **H.264 High Profile (`100`)** (`High@L4.0 / L5.0 / L5.1`), dải Bitrate `5..50 Mbps` (tự đề xuất `25 Mbps` cho Tab S9 FE, `15 Mbps` cho Tab A9), đồng bộ chuẩn màu **BT.709 Limited Range (`16..235`)** hai đầu và phát **2 khung P-frame làm nét hậu chuyển động (`+36 ms`)** trong `Adaptive FPS`.
+    - Trên Android, `ExactPixelAspectFrameLayout` đo `SurfaceView` theo số nguyên pixel vật lý (`2304x1440` khớp tuyệt đối `2304x1440`, `0` SurfaceFlinger scaling) và gửi kích thước `decodedCrop` + `surfaceLayout` thực tế về Host.
+  - **Phase 08 & 09 — Bảng Test Độ Nét (`ImageQualityTestWindow`) & Live Hardware Benchmark A/B/C/D**:
+    - Tạo cửa sổ kiểm thử chủ động (Segoe UI tiếng Việt `8..20px`, đường `1px` ngang/dọc, bàn cờ `1x1` & `2x2` pixel, UI mô phỏng Figma, cuộn văn bản).
+    - Đo thực tế qua USB tới Galaxy Tab S9 FE (`SM-X510`) trên RTX 4060: **C (`2304x1440@60, 30 Mbps, 1:1`) đạt `60.0 FPS` Rendered (`Encode 8.69 ms`)**, **D (`2560x1600@60, 35 Mbps`) đạt `60.9 FPS`**, **`2560x1600 -> 2304x1440` Bicubic `25 Mbps` đạt `60.8 FPS`**, `Adaptive FPS` trên Dummy Plug tĩnh đạt `0.3–0.5% CPU` (`FirstAck = 434–665 ms`), và hồi quy `Direct Touch` sau đổi độ phân giải đạt **`Win32Err = 0`, trúng tâm tuyệt đối `(250.0, 180.0)`**.
 
 ---
 
 ## 2. Trạng thái Nghiệm thu & Hạng mục Chờ Kiểm chứng Tiếp theo
 
-- **Nghiệm thu Trải nghiệm Ngón tay Thực tế của Người dùng cho Task 06C (`v0.6.3`)** (lưu ý mở đúng bản `v0.6.3` đang chạy sẵn từ workspace hiện tại, không mở shortcut trỏ về bản cũ `v0.6.1`): **`PENDING USER VERIFICATION`**.
+- **Nghiệm thu Trực quan Độ nét Hình ảnh & Văn bản của Người dùng cho Task 07 (`v0.7.0`)** (đặc biệt khi đặt Dummy Plug ở `2304x1440` hoặc `2560x1600 @ Scale 200%` với chế độ `Native Tablet`): **`PENDING USER VERIFICATION`**.
 - **Samsung Galaxy Tab A9 (`1340 x 800 @ 60 Hz`, USB 2.0)**: **`NOT YET VERIFIED / PENDING HARDWARE`** (hiện đang cắm Galaxy Tab S9 FE `SM-X510`).
 - **Tối ưu `GPU Zero-Readback` (`ID3D11VideoProcessor` chia sẻ trực tiếp với Async Hardware MFT)**: **`PENDING FIX`** (đang tắt an toàn qua feature flag `EnableExperimentalGpuZeroReadback = false`).
 - **Đo Độ trễ Kính-tới-Kính Tuyệt đối (End-to-End Glass-to-Glass Camera Test)**: **`NOT MEASURED`**.

@@ -5,8 +5,10 @@ import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
@@ -374,31 +376,15 @@ private fun FullscreenLiveVideoView(
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        // Giữ nguyên tỷ lệ hình ảnh (Aspect-Ratio Fit), căn giữa trên nền đen, không kéo méo hình và không cắt Windows Taskbar
-        BoxWithConstraints(
+        // Căn chỉnh khung video theo đúng SỐ NGUYÊN PIXEL VẬT LÝ (Exact Physical-Pixel Aspect-Fit) thay vì toán học Dp số thực!
+        // Tránh hoàn toàn sai số làm tròn 1 pixel (ví dụ 2303x1440 thay vì 2304x1440) khiến SurfaceFlinger kích hoạt bộ lọc Bilinear toàn màn hình.
+        AndroidView(
             modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            val streamW = telemetry.streamWidth.coerceAtLeast(1)
-            val streamH = telemetry.streamHeight.coerceAtLeast(1)
-            val videoAspect = streamW.toFloat() / streamH.toFloat()
-            val containerAspect = maxWidth.value / maxHeight.value.coerceAtLeast(1f)
-
-            val boxWidth = if (containerAspect > videoAspect) {
-                maxHeight * videoAspect
-            } else {
-                maxWidth
-            }
-            val boxHeight = if (containerAspect > videoAspect) {
-                maxHeight
-            } else {
-                maxWidth / videoAspect
-            }
-
-            AndroidView(
-                modifier = Modifier.size(boxWidth, boxHeight),
-                factory = { ctx ->
-                    FrameLayout(ctx).apply {
+            factory = { ctx ->
+                ExactPixelAspectFrameLayout(ctx) { laidOutW, laidOutH ->
+                    usbClient.updateSurfaceLayoutSize(laidOutW, laidOutH)
+                }.apply {
+                    val innerVideoBox = FrameLayout(ctx).apply {
                         val surfaceView = SurfaceView(ctx).apply {
                             setBackgroundColor(AndroidColor.TRANSPARENT)
                             holder.addCallback(object : SurfaceHolder.Callback {
@@ -407,6 +393,7 @@ private fun FullscreenLiveVideoView(
                                 }
 
                                 override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                                    usbClient.updateSurfaceLayoutSize(width, height)
                                     usbClient.attachVideoSurface(holder.surface)
                                 }
 
@@ -472,17 +459,30 @@ private fun FullscreenLiveVideoView(
                             }
                         })
                     }
-                },
-                update = { container ->
-                    (container.tag as? CursorOverlayView)?.updateGeometry(
-                        streamW = telemetry.streamWidth,
-                        streamH = telemetry.streamHeight,
-                        srcW = telemetry.sourceWidth,
-                        srcH = telemetry.sourceHeight
+
+                    setTargetAspectSize(telemetry.streamWidth, telemetry.streamHeight)
+                    tag = innerVideoBox
+                    addView(
+                        innerVideoBox,
+                        FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            Gravity.CENTER
+                        )
                     )
                 }
-            )
-        }
+            },
+            update = { outer ->
+                outer.setTargetAspectSize(telemetry.streamWidth, telemetry.streamHeight)
+                val inner = outer.tag as? FrameLayout
+                (inner?.tag as? CursorOverlayView)?.updateGeometry(
+                    streamW = telemetry.streamWidth,
+                    streamH = telemetry.streamHeight,
+                    srcW = telemetry.sourceWidth,
+                    srcH = telemetry.sourceHeight
+                )
+            }
+        )
 
         // FPS / Performance Overlay tùy chọn — MẶC ĐỊNH TẮT HOÀN TOÀN (showPerfOverlay == false), chỉ hiện khi người dùng chủ động bật trong menu 3 ngón
         if (showPerfOverlay) {
@@ -801,7 +801,7 @@ private fun SplashView() {
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Màn hình mở rộng H.264 & cảm ứng độ trễ thấp qua cáp USB (v0.6.3)",
+                text = "Màn hình mở rộng H.264 High Profile & cảm ứng độ trễ thấp qua cáp USB (v0.7.0)",
                 fontSize = 13.sp,
                 color = Color(0xFF9AA4B2)
             )
@@ -843,7 +843,7 @@ private fun TopHeaderBar(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = "WiredScreen Client v0.6.3",
+                text = "WiredScreen Client v0.7.0",
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color(0xFFE6EAF0)
@@ -1104,5 +1104,68 @@ private fun InfoLine(label: String, value: String) {
             fontSize = 12.sp,
             color = Color(0xFFE6EAF0)
         )
+    }
+}
+
+/**
+ * Container đo kích thước con bằng đúng toán học số nguyên pixel vật lý (Integer Physical Pixels) thay vì Compose Dp float:
+ * - Khi tỷ lệ luồng khớp tỷ lệ màn hình trong phạm vi <= 1 pixel (ví dụ luồng 2304x1440 hoặc 1920x1200/1280x800 16:10 trên màn 2304x1440 16:10),
+ *   ép khớp chính xác `availW x availH` (`2304 x 1440`) để đạt Pixel-Perfect 1:1 Hardware Overlay Scanout khi phát 2304x1440!
+ * - Khi khác tỷ lệ (ví dụ nguồn 16:9 1920x1080 trên màn 16:10 2304x1440 -> 2304x1296), căn giữa chính xác trên nền đen,
+ *   và `innerVideoBox` chỉ bao đúng hình chữ nhật hiển thị thực tế nên tọa độ cảm ứng Direct Touch luôn khớp 100% không cần trừ letterbox kép!
+ */
+private class ExactPixelAspectFrameLayout(
+    context: android.content.Context,
+    private val onContentSizeMeasured: (Int, Int) -> Unit
+) : FrameLayout(context) {
+    private var videoW: Int = 1340
+    private var videoH: Int = 800
+    private var lastReportedW: Int = 0
+    private var lastReportedH: Int = 0
+
+    init {
+        setBackgroundColor(AndroidColor.BLACK)
+    }
+
+    fun setTargetAspectSize(w: Int, h: Int) {
+        val nw = w.coerceAtLeast(1)
+        val nh = h.coerceAtLeast(1)
+        if (nw != videoW || nh != videoH) {
+            videoW = nw
+            videoH = nh
+            requestLayout()
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val availW = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
+        val availH = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(1)
+
+        var fitW = availW
+        var fitH = ((availW.toLong() * videoH.toLong() + (videoW / 2)) / videoW.toLong()).toInt().coerceAtLeast(1)
+        if (fitH > availH) {
+            fitH = availH
+            fitW = ((availH.toLong() * videoW.toLong() + (videoH / 2)) / videoH.toLong()).toInt().coerceAtLeast(1)
+        }
+
+        // Chống sai số làm tròn 1 px: nếu chênh lệch <= 1 px so với khung màn hình vật lý thì khớp tuyệt đối 100%
+        if (abs(fitW - availW) <= 1) fitW = availW
+        if (abs(fitH - availH) <= 1) fitH = availH
+
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (child.visibility != View.GONE) {
+                val childWSpec = MeasureSpec.makeMeasureSpec(fitW, MeasureSpec.EXACTLY)
+                val childHSpec = MeasureSpec.makeMeasureSpec(fitH, MeasureSpec.EXACTLY)
+                child.measure(childWSpec, childHSpec)
+            }
+        }
+
+        setMeasuredDimension(availW, availH)
+        if (fitW != lastReportedW || fitH != lastReportedH) {
+            lastReportedW = fitW
+            lastReportedH = fitH
+            onContentSizeMeasured(fitW, fitH)
+        }
     }
 }

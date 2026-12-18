@@ -208,7 +208,11 @@ public sealed record VideoStreamConfiguration(
     string EncoderName,
     bool IsHardwareEncoder,
     DisplaySourceKind SourceKind,
-    string SourceName);
+    string SourceName,
+    VideoScalingAlgorithm ScalingAlgorithm = VideoScalingAlgorithm.AutoAdaptive,
+    VideoSharpnessLevel SharpnessLevel = VideoSharpnessLevel.Off,
+    string H264ProfileLevelSummary = "High",
+    string ResolutionFallbackReason = "");
 
 public enum CursorTransportMode
 {
@@ -223,8 +227,175 @@ public enum FramePacingMode
     Fixed
 }
 
+public enum ResolutionSelectionMode
+{
+    NativeTablet,
+    OriginalSource,
+    AutoFit,
+    Custom
+}
+
+public enum VideoScalingAlgorithm
+{
+    AutoAdaptive,
+    BicubicCatmullRom,
+    AreaBox,
+    Lanczos2,
+    BilinearFast
+}
+
+public enum VideoSharpnessLevel
+{
+    Off = 0,
+    Low = 1,
+    Medium = 2,
+    High = 3
+}
+
 public sealed record CursorModeOption(string DisplayName, CursorTransportMode Mode);
 public sealed record FramePacingOption(string DisplayName, FramePacingMode Mode);
+public enum SharpnessLevelOptionKind
+{
+    Off,
+    Low,
+    Medium,
+    High
+}
+
+public sealed record ResolutionOption(
+    string DisplayName,
+    int Width,
+    int Height,
+    ResolutionSelectionMode Mode = ResolutionSelectionMode.Custom);
+
+public sealed record ResolvedStreamDimensions(
+    int Width,
+    int Height,
+    string? FallbackOrNoteReason);
+
+public static class StreamResolutionPlanner
+{
+    public static ResolvedStreamDimensions ResolveTargetStreamDimensions(
+        ResolutionOption option,
+        int sourceWidth,
+        int sourceHeight,
+        int? tabletWidth = null,
+        int? tabletHeight = null,
+        int? decoderMaxWidth = null,
+        int? decoderMaxHeight = null,
+        int encoderMaxWidth = 3840,
+        int encoderMaxHeight = 2160)
+    {
+        int srcW = Math.Max(640, sourceWidth) & ~1;
+        int srcH = Math.Max(360, sourceHeight) & ~1;
+
+        int hwMaxW = Math.Max(640, Math.Min(encoderMaxWidth, decoderMaxWidth is > 0 ? decoderMaxWidth.Value : encoderMaxWidth)) & ~1;
+        int hwMaxH = Math.Max(360, Math.Min(encoderMaxHeight, decoderMaxHeight is > 0 ? decoderMaxHeight.Value : encoderMaxHeight)) & ~1;
+
+        int tabLandW = 0;
+        int tabLandH = 0;
+        if (tabletWidth is > 0 && tabletHeight is > 0)
+        {
+            tabLandW = Math.Max(tabletWidth.Value, tabletHeight.Value) & ~1;
+            tabLandH = Math.Min(tabletWidth.Value, tabletHeight.Value) & ~1;
+        }
+
+        string? note = null;
+
+        switch (option.Mode)
+        {
+            case ResolutionSelectionMode.OriginalSource:
+            {
+                if (srcW <= hwMaxW && srcH <= hwMaxH)
+                {
+                    return new ResolvedStreamDimensions(srcW, srcH, null);
+                }
+
+                (int fitW, int fitH) = FitWithinBoundsEven(srcW, srcH, hwMaxW, hwMaxH);
+                note = $"Nguồn {srcW}x{srcH} vượt giới hạn phần cứng ({hwMaxW}x{hwMaxH}) -> Fallback {fitW}x{fitH}";
+                return new ResolvedStreamDimensions(fitW, fitH, note);
+            }
+
+            case ResolutionSelectionMode.NativeTablet:
+            {
+                if (tabLandW <= 0 || tabLandH <= 0)
+                {
+                    (int fitW, int fitH) = FitWithinBoundsEven(srcW, srcH, hwMaxW, hwMaxH);
+                    note = fitW == srcW && fitH == srcH
+                        ? "Chưa có thông số màn hình Tablet -> Giữ 1:1 nguồn Windows"
+                        : $"Giới hạn phần cứng ({hwMaxW}x{hwMaxH}) -> {fitW}x{fitH}";
+                    return new ResolvedStreamDimensions(fitW, fitH, note);
+                }
+
+                int capW = Math.Min(tabLandW, hwMaxW);
+                int capH = Math.Min(tabLandH, hwMaxH);
+
+                if (srcW <= capW && srcH <= capH)
+                {
+                    if (srcW < tabLandW || srcH < tabLandH)
+                    {
+                        note = $"Nguồn {srcW}x{srcH} nhỏ hơn màn Tablet {tabLandW}x{tabLandH} -> Không upscale trước Encoder (hiển thị upscale trên Tablet)";
+                    }
+                    return new ResolvedStreamDimensions(srcW, srcH, note);
+                }
+
+                (int downW, int downH) = FitWithinBoundsEven(srcW, srcH, capW, capH);
+                if (capW < tabLandW || capH < tabLandH)
+                {
+                    note = $"Decoder giới hạn {hwMaxW}x{hwMaxH} -> Fallback {downW}x{downH}";
+                }
+                return new ResolvedStreamDimensions(downW, downH, note);
+            }
+
+            case ResolutionSelectionMode.AutoFit:
+            {
+                int capW = tabLandW > 0 ? Math.Min(tabLandW, hwMaxW) : hwMaxW;
+                int capH = tabLandH > 0 ? Math.Min(tabLandH, hwMaxH) : hwMaxH;
+                if (srcW <= capW && srcH <= capH)
+                {
+                    return new ResolvedStreamDimensions(srcW, srcH, null);
+                }
+
+                (int autoW, int autoH) = FitWithinBoundsEven(srcW, srcH, capW, capH);
+                note = tabLandW > 0 && (capW == tabLandW || capH == tabLandH)
+                    ? $"Auto Fit thu nhỏ 1 lần từ {srcW}x{srcH} khớp màn Tablet {autoW}x{autoH}"
+                    : $"Auto Fit giới hạn theo trần phần cứng ({hwMaxW}x{hwMaxH}) -> {autoW}x{autoH}";
+                return new ResolvedStreamDimensions(autoW, autoH, note);
+            }
+
+            case ResolutionSelectionMode.Custom:
+            default:
+            {
+                int reqW = Math.Max(640, option.Width) & ~1;
+                int reqH = Math.Max(360, option.Height) & ~1;
+                if (reqW <= hwMaxW && reqH <= hwMaxH)
+                {
+                    return new ResolvedStreamDimensions(reqW, reqH, null);
+                }
+
+                (int fbW, int fbH) = FitWithinBoundsEven(reqW, reqH, hwMaxW, hwMaxH);
+                note = $"Độ phân giải tùy chọn {reqW}x{reqH} vượt giới hạn phần cứng ({hwMaxW}x{hwMaxH}) -> Fallback {fbW}x{fbH}";
+                return new ResolvedStreamDimensions(fbW, fbH, note);
+            }
+        }
+    }
+
+    public static (int Width, int Height) FitWithinBoundsEven(int srcW, int srcH, int maxW, int maxH)
+    {
+        if (srcW <= maxW && srcH <= maxH)
+        {
+            return (srcW & ~1, srcH & ~1);
+        }
+
+        double scale = Math.Min((double)maxW / srcW, (double)maxH / srcH);
+        int fitW = Math.Max(640, ((int)Math.Round(srcW * scale)) & ~1);
+        int fitH = Math.Max(360, ((int)Math.Round(srcH * scale)) & ~1);
+        return (Math.Min(maxW & ~1, fitW), Math.Min(maxH & ~1, fitH));
+    }
+}
+
+public sealed record ScalingAlgorithmOption(string DisplayName, VideoScalingAlgorithm Algorithm);
+public sealed record SharpnessLevelOption(string DisplayName, VideoSharpnessLevel Level);
 
 public sealed record IndependentCursorState(
     uint SequenceNumber,
@@ -496,12 +667,12 @@ public sealed record StreamProfile(
 {
     public static StreamProfile TabS9FeRecommended => new(
         Id: "TAB_S9_FE_RECOMMENDED",
-        DisplayName: "TAB_S9_FE_RECOMMENDED (1920x1200 @ 60Hz, 15 Mbps)",
-        Width: 1920,
-        Height: 1200,
+        DisplayName: "TAB_S9_FE_RECOMMENDED (2304x1440 Native @ 60Hz, 25 Mbps)",
+        Width: 2304,
+        Height: 1440,
         Fps: 60,
         Codec: "H.264",
-        InitialBitrateBps: 15_000_000,
+        InitialBitrateBps: 25_000_000,
         HardwareEncodingPreferred: true,
         HardwareDecodingPreferred: true,
         AdaptiveFps: true,

@@ -64,3 +64,12 @@
   2. Chế độ **Trackpad** sử dụng Win32 `SendInput` (`INPUT_MOUSE` 64-bit union chuẩn) với độ mịn sub-pixel `1/256` và kẹp cứng con trỏ trong biên hình chữ nhật của màn hình đang phát.
   3. Mặc định mọi phiên mới đều ở chế độ **`Chỉ xem (View Only)`** và **tắt quyền điều khiển trên Windows Host** (`IsHostInputAllowed = false`), chỉ mở khi người dùng chủ động tích *"Cho phép điều khiển từ tablet"*.
 - **Lý do**: Tiêm `PT_TOUCH` nguyên bản cho phép hỗ trợ trọn vẹn đa điểm 10 ngón (cuộn quán tính, pinch-to-zoom), áp lực bút S Pen và giữ con trỏ chuột vật lý tự nhiên hơn nhiều so với giả lập chuột, đồng thời không cần quyền Administrator và đảm bảo an toàn tuyệt đối khi mở ứng dụng trên máy làm việc.
+
+---
+
+## ADR-012: Kiến trúc Độ nét Hình ảnh 1:1 (`Native Tablet`, 2-Pass Luma Clamped Bicubic, H.264 High Profile BT.709 & Exact-Pixel `SurfaceView`)
+- **Quyết định**:
+  1. Gỡ bỏ giới hạn ngầm `1920x1200` của `Auto Fit`; bổ sung chế độ mặc định **`Native Tablet`** (khớp động độ phân giải pixel vật lý của tablet, không bao giờ upscale vô ích trước encoder khi nguồn nhỏ hơn màn hình tablet) và **`Original Source 1:1`**.
+  2. Trong `BgraToNv12Converter`, bypass hoàn toàn spatial filter khi `src == dst` (`1:1`), và sử dụng bộ lọc **2-Pass Separable 1-Byte Luma Clamped Catmull-Rom Bicubic** (kết hợp `AreaBox` khi thu nhỏ sâu `<= 0.52x`) cùng ma trận **BT.709 Studio Range (`16..235`)** đồng bộ metadata hai đầu Windows/Android.
+  3. Nâng encoder lên **H.264 High Profile (`100`)**, bổ sung **2 khung P-frame làm nét hậu chuyển động (`Post-Motion Quality Settling`)** trong `Adaptive FPS`, và đo `SurfaceView` trên Android bằng số nguyên pixel vật lý (`ExactPixelAspectFrameLayout`) thay vì `Dp` số thực.
+- **Lý do**: Triệt tiêu hiện tượng co giãn kép (`2560x1600 -> 1920x1200 -> 2304x1440`) và sai số làm tròn `1 px` của Compose `Dp` từng kích hoạt bộ lọc Bilinear toàn màn hình trên tablet, đồng thời giữ thời gian xử lý CPU `2560x1600 -> 2304x1440` chỉ ở `~6.5–7.4 ms/frame` (đạt trọn `60.8 FPS` thực tế qua USB, không tạo quầng trắng halo quanh chữ và giữ `EnableExperimentalGpuZeroReadback = false` ổn định tuyệt đối).

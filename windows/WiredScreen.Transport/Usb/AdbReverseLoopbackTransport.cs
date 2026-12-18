@@ -256,7 +256,7 @@ public sealed class AdbReverseLoopbackTransport : ITransport
         var ack = new HelloAckPayload(
             Accepted: true,
             SessionId: sessionId,
-            HostAppVersion: "0.6.3",
+            HostAppVersion: "0.7.0",
             ClientNonceEchoHex: hello.NonceHex,
             AuthProofHex: hostProof,
             SelectedProfileId: _activeProfile.Id,
@@ -290,8 +290,8 @@ public sealed class AdbReverseLoopbackTransport : ITransport
             H264Codecs: ["video/avc"],
             SupportsHardwareH264: true,
             SupportsLowLatency: _activeProfile.LowLatency,
-            MaxSupportedWidth: 2560,
-            MaxSupportedHeight: 1600,
+            MaxSupportedWidth: 3840,
+            MaxSupportedHeight: 2160,
             MaxSupportedFps: 60);
 
         await SendJsonInternalAsync(WireMessageType.Capabilities, NextId(), hostCaps, ct).ConfigureAwait(false);

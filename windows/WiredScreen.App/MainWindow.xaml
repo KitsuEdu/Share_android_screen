@@ -1,11 +1,11 @@
 ﻿<Window x:Class="WiredScreen.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="WiredScreen Host v0.6.3 — Truyền màn hình &amp; Cảm ứng độ trễ thấp qua USB"
-        Width="1120"
-        Height="910"
-        MinWidth="960"
-        MinHeight="760"
+        Title="WiredScreen Host v0.7.0 — Truyền màn hình độ nét cao &amp; Cảm ứng độ trễ thấp qua USB"
+        Width="1140"
+        Height="960"
+        MinWidth="980"
+        MinHeight="800"
         WindowStartupLocation="CenterScreen"
         Background="#F5F6F8"
         FontFamily="Segoe UI"
@@ -142,8 +142,8 @@
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Grid.Column="0">
-                    <TextBlock Text="WiredScreen Host v0.6.3" FontSize="19" FontWeight="Bold" Foreground="#14181F"/>
-                    <TextBlock Text="Truyền hình ảnh H.264 phần cứng 60 FPS + Con trỏ độc lập 165 Hz + Điều khiển cảm ứng qua cáp USB"
+                    <TextBlock Text="WiredScreen Host v0.7.0" FontSize="19" FontWeight="Bold" Foreground="#14181F"/>
+                    <TextBlock Text="Truyền hình ảnh H.264 High Profile 60 FPS (Native 1:1 / Bicubic BT.709) + Con trỏ độc lập 165 Hz + Cảm ứng qua USB"
                                Foreground="#5A6472" FontSize="12" Margin="0,2,0,0"/>
                 </StackPanel>
 
@@ -200,10 +200,11 @@
             </Grid>
         </Border>
 
-        <!-- Live Display & Video Streaming Controls (Task 02 + 03 + 04A) -->
+        <!-- Live Display & Video Streaming Controls (Task 02 + 03 + 04A + Task 07 Image Clarity) -->
         <Border Grid.Row="2" Background="#FFFFFF" BorderBrush="#D7DCE3" BorderThickness="1" Padding="12,10" Margin="0,0,0,10">
             <Grid>
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
@@ -217,6 +218,7 @@
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
 
                     <TextBlock Grid.Column="0" Text="Nguồn hình ảnh:" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#5A6472"/>
@@ -228,19 +230,20 @@
                               VerticalContentAlignment="Center"
                               Margin="0,0,10,0"/>
                     <Button Grid.Column="2" Content="Làm mới màn hình" Command="{Binding RefreshDisplaysCommand}" Style="{StaticResource ToolbarButtonStyle}"/>
-                    <Button Grid.Column="3" Content="Mở Test Window" Command="{Binding OpenTestWindowCommand}" Style="{StaticResource ToolbarButtonStyle}" Margin="0"/>
+                    <Button Grid.Column="3" Content="Bảng Test Độ Nét" Command="{Binding OpenImageQualityTestWindowCommand}" Style="{StaticResource ToolbarButtonStyle}" ToolTip="Mở bảng kiểm thử độ nét văn bản tiếng Việt, đường 1px, checkerboard &amp; UI Figma (Phase 08)"/>
+                    <Button Grid.Column="4" Content="Mở Test Window" Command="{Binding OpenTestWindowCommand}" Style="{StaticResource ToolbarButtonStyle}" Margin="0"/>
                 </Grid>
 
                 <!-- Thông số H.264 Stream -->
-                <Grid Grid.Row="1" Margin="0,0,0,10">
+                <Grid Grid.Row="1" Margin="0,0,0,8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="125"/>
-                        <ColumnDefinition Width="220"/>
-                        <ColumnDefinition Width="65"/>
-                        <ColumnDefinition Width="155"/>
-                        <ColumnDefinition Width="65"/>
-                        <ColumnDefinition Width="175"/>
-                        <ColumnDefinition Width="75"/>
+                        <ColumnDefinition Width="260"/>
+                        <ColumnDefinition Width="55"/>
+                        <ColumnDefinition Width="145"/>
+                        <ColumnDefinition Width="60"/>
+                        <ColumnDefinition Width="195"/>
+                        <ColumnDefinition Width="70"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
 
@@ -257,8 +260,24 @@
                     <ComboBox Grid.Column="7" ItemsSource="{Binding EncoderOptions}" SelectedItem="{Binding SelectedEncoderOption}" DisplayMemberPath="DisplayName" Height="28" VerticalContentAlignment="Center"/>
                 </Grid>
 
+                <!-- Bộ lọc Scaling & Độ sắc nét Luma (Task 07) -->
+                <Grid Grid.Row="2" Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="125"/>
+                        <ColumnDefinition Width="320"/>
+                        <ColumnDefinition Width="105"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock Grid.Column="0" Text="Bộ lọc thu phóng:" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#5A6472"/>
+                    <ComboBox Grid.Column="1" ItemsSource="{Binding ScalingAlgorithmOptions}" SelectedItem="{Binding SelectedScalingOption}" DisplayMemberPath="DisplayName" Height="28" VerticalContentAlignment="Center" Margin="0,0,14,0" ToolTip="Tự động bỏ qua spatial filter (Bypass 1:1) khi độ phân giải nguồn khớp đầu ra; dùng Clamped Bicubic hoặc Area khi downscale"/>
+
+                    <TextBlock Grid.Column="2" Text="Làm nét chữ:" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#5A6472"/>
+                    <ComboBox Grid.Column="3" ItemsSource="{Binding SharpnessOptions}" SelectedItem="{Binding SelectedSharpnessOption}" DisplayMemberPath="DisplayName" Height="28" VerticalContentAlignment="Center" ToolTip="Bộ lọc Luma Sharpening chống viền trắng (Halo) tùy chọn — Mặc định Tắt (Off), áp dụng tức thì khi đang phát"/>
+                </Grid>
+
                 <!-- Chế độ Con trỏ Độc lập & Điều nhịp Khung hình (Task 05A) -->
-                <Grid Grid.Row="2" Margin="0,0,0,10">
+                <Grid Grid.Row="3" Margin="0,0,0,10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="125"/>
                         <ColumnDefinition Width="320"/>
@@ -274,7 +293,7 @@
                 </Grid>
 
                 <!-- Nút Start / Stop Streaming & Trạng thái Stream -->
-                <Grid Grid.Row="3">
+                <Grid Grid.Row="4">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
@@ -410,6 +429,7 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
                 <TextBlock Grid.Row="0" Grid.Column="0" Text="Máy tính bảng &amp; Màn:" Style="{StaticResource FieldLabelStyle}"/>
@@ -438,8 +458,11 @@
                 <TextBlock Grid.Row="3" Grid.Column="0" Text="Hiệu năng Android:" Style="{StaticResource FieldLabelStyle}"/>
                 <TextBlock Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="3" Text="{Binding ClientPerfStatsText}" ToolTip="{Binding ClientPerfStatsText}" FontFamily="Consolas" FontSize="11.5" Style="{StaticResource FieldValueStyle}"/>
 
-                <TextBlock Grid.Row="4" Grid.Column="0" Text="Đo băng thông USB:" Style="{StaticResource FieldLabelStyle}"/>
-                <TextBlock Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="3" Text="{Binding BenchmarkSummaryText}" Style="{StaticResource FieldValueStyle}"/>
+                <TextBlock Grid.Row="4" Grid.Column="0" Text="Độ nét &amp; Chuỗi Pixel:" Style="{StaticResource FieldLabelStyle}"/>
+                <TextBlock Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="3" Text="{Binding ImageQualityDiagnosticsText}" ToolTip="{Binding ImageQualityDiagnosticsText}" FontFamily="Consolas" FontSize="11.5" Foreground="#1B4F9C" FontWeight="SemiBold" Style="{StaticResource FieldValueStyle}"/>
+
+                <TextBlock Grid.Row="5" Grid.Column="0" Text="Đo băng thông USB:" Style="{StaticResource FieldLabelStyle}"/>
+                <TextBlock Grid.Row="5" Grid.Column="1" Grid.ColumnSpan="3" Text="{Binding BenchmarkSummaryText}" Style="{StaticResource FieldValueStyle}"/>
             </Grid>
         </Border>
 
@@ -489,7 +512,7 @@
                        Foreground="#5A6472"
                        FontSize="11"/>
             <TextBlock Grid.Column="1"
-                       Text="Phiên bản 0.6.3"
+                       Text="Phiên bản 0.7.0"
                        Foreground="#5A6472"
                        FontSize="11"/>
         </Grid>
