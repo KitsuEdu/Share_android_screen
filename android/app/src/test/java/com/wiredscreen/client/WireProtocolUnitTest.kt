@@ -104,6 +104,58 @@ class WireProtocolUnitTest {
         assertEquals(0xFF332211.toInt(), shape.argbPixels[0])
     }
 
+    @Test
+    fun coordinateMapper_and_touchFrameBinaryEncoder_handleLetterboxAndCornersPrecisely() {
+        val rect = com.wiredscreen.client.input.CoordinateMapper.computeContentRectInSurfaceView(
+            viewWidth = 2304f,
+            viewHeight = 1375f,
+            streamWidth = 1340,
+            streamHeight = 800,
+            sourceWidth = 1920,
+            sourceHeight = 1080
+        )
+        assertTrue(rect.top > 10f)
+
+        val blackBarHit = com.wiredscreen.client.input.CoordinateMapper.normalizeSurfaceTouchPoint(
+            touchX = 1152f,
+            touchY = rect.top * 0.3f,
+            viewWidth = 2304f,
+            viewHeight = 1375f,
+            streamWidth = 1340,
+            streamHeight = 800,
+            sourceWidth = 1920,
+            sourceHeight = 1080,
+            clampOutsideToEdge = false
+        )
+        org.junit.Assert.assertNull(blackBarHit)
+
+        val centerHit = com.wiredscreen.client.input.CoordinateMapper.normalizeSurfaceTouchPoint(
+            touchX = rect.left + rect.width * 0.5f,
+            touchY = rect.top + rect.height * 0.5f,
+            viewWidth = 2304f,
+            viewHeight = 1375f,
+            streamWidth = 1340,
+            streamHeight = 800,
+            sourceWidth = 1920,
+            sourceHeight = 1080,
+            clampOutsideToEdge = false
+        )
+        assertNotNull(centerHit)
+        assertEquals(50_000, centerHit!!.normX100k)
+        assertEquals(50_000, centerHit.normY100k)
+
+        val bytes = WireProtocol.encodeTouchFramePayload(
+            sequenceNumber = 7L,
+            displayGeneration = 3L,
+            clientTimestampUs = 555_000L,
+            contacts = listOf(
+                WireProtocol.BinaryTouchContact(0, 1, 0, 0, 0, 512, 80, 1),
+                WireProtocol.BinaryTouchContact(1, 2, 1, 100_000, 100_000, 900, 40, 0)
+            )
+        )
+        assertEquals(WireProtocol.TOUCH_FRAME_HEADER_SIZE + 2 * WireProtocol.TOUCH_CONTACT_RECORD_SIZE, bytes.size)
+    }
+
     private class DripInputStream(inner: InputStream, private val maxChunk: Int) : FilterInputStream(inner) {
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             return super.read(b, off, minOf(len, maxChunk))

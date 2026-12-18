@@ -37,7 +37,21 @@ enum class WireMessageType(val code: Byte) {
 
     // Task 05A Low-Latency Independent Cursor Channel
     CURSOR_STATE(19),
-    CURSOR_SHAPE(20);
+    CURSOR_SHAPE(20),
+
+    // Task 06 Touch Input & Gesture Control Channel
+    INPUT_CAPABILITIES(21),
+    INPUT_ENABLE(22),
+    INPUT_DISABLE(23),
+    INPUT_MODE_CHANGED(24),
+    TOUCH_FRAME(25),
+    TOUCH_CANCEL_ALL(26),
+    MOUSE_MOVE(27),
+    MOUSE_BUTTON(28),
+    MOUSE_SCROLL(29),
+    INPUT_STATE_RESET(30),
+    INPUT_ERROR(31),
+    DISPLAY_GEOMETRY(32);
 
     companion object {
         fun fromByte(value: Byte): WireMessageType =
@@ -94,6 +108,14 @@ object WireProtocol {
     const val VIDEO_SUBHEADER_SIZE: Int = 16
     const val CURSOR_STATE_SIZE: Int = 25
     const val CURSOR_SHAPE_HEADER_SIZE: Int = 20
+    const val TOUCH_FRAME_HEADER_SIZE: Int = 22
+    const val TOUCH_CONTACT_RECORD_SIZE: Int = 18
+    const val MAX_TOUCH_CONTACTS: Int = 10
+    const val NORMALIZED_INPUT_SCALE: Int = 100_000
+    const val TOUCH_CANCEL_ALL_SIZE: Int = 13
+    const val MOUSE_MOVE_SIZE: Int = 28
+    const val MOUSE_BUTTON_SIZE: Int = 22
+    const val MOUSE_SCROLL_SIZE: Int = 28
     const val MAX_PAYLOAD_SIZE: Int = 4 * 1024 * 1024
     const val LOOPBACK_HOST: String = "127.0.0.1"
     const val DEFAULT_LOOPBACK_PORT: Int = 38451
@@ -322,5 +344,111 @@ object WireProtocol {
         val arr = JSONArray()
         items.forEach { arr.put(it) }
         return arr
+    }
+
+    data class BinaryTouchContact(
+        val pointerId: Int,
+        val actionCode: Byte,
+        val toolCode: Byte,
+        val normX100k: Int,
+        val normY100k: Int,
+        val pressure1024: Int,
+        val radiusPermille10: Int,
+        val flags: Byte
+    )
+
+    fun encodeTouchFramePayload(
+        sequenceNumber: Long,
+        displayGeneration: Long,
+        clientTimestampUs: Long,
+        contacts: List<BinaryTouchContact>
+    ): ByteArray {
+        require(contacts.isNotEmpty() && contacts.size <= MAX_TOUCH_CONTACTS) {
+            "Số lượng contact không hợp lệ: ${contacts.size}"
+        }
+        val buf = ByteArray(TOUCH_FRAME_HEADER_SIZE + contacts.size * TOUCH_CONTACT_RECORD_SIZE)
+        val bb = ByteBuffer.wrap(buf).order(ByteOrder.BIG_ENDIAN)
+        bb.putInt((sequenceNumber and 0xFFFF_FFFFL).toInt())
+        bb.putLong(displayGeneration)
+        bb.putLong(clientTimestampUs)
+        bb.put(contacts.size.toByte())
+        bb.put(0)
+
+        for (c in contacts) {
+            bb.putShort((c.pointerId and 0xFFFF).toShort())
+            bb.put(c.actionCode)
+            bb.put(c.toolCode)
+            bb.putInt(c.normX100k.coerceIn(0, NORMALIZED_INPUT_SCALE))
+            bb.putInt(c.normY100k.coerceIn(0, NORMALIZED_INPUT_SCALE))
+            bb.putShort((c.pressure1024.coerceIn(0, 1024) and 0xFFFF).toShort())
+            bb.putShort((c.radiusPermille10.coerceIn(0, 10_000) and 0xFFFF).toShort())
+            bb.put(c.flags)
+            bb.put(0)
+        }
+        return buf
+    }
+
+    fun encodeTouchCancelAllPayload(
+        sequenceNumber: Long,
+        displayGeneration: Long,
+        reasonCode: Byte
+    ): ByteArray {
+        val buf = ByteArray(TOUCH_CANCEL_ALL_SIZE)
+        val bb = ByteBuffer.wrap(buf).order(ByteOrder.BIG_ENDIAN)
+        bb.putInt((sequenceNumber and 0xFFFF_FFFFL).toInt())
+        bb.putLong(displayGeneration)
+        bb.put(reasonCode)
+        return buf
+    }
+
+    fun encodeMouseMovePayload(
+        sequenceNumber: Long,
+        displayGeneration: Long,
+        deltaXSubpixel256: Int,
+        deltaYSubpixel256: Int,
+        clientTimestampUs: Long
+    ): ByteArray {
+        val buf = ByteArray(MOUSE_MOVE_SIZE)
+        val bb = ByteBuffer.wrap(buf).order(ByteOrder.BIG_ENDIAN)
+        bb.putInt((sequenceNumber and 0xFFFF_FFFFL).toInt())
+        bb.putLong(displayGeneration)
+        bb.putInt(deltaXSubpixel256)
+        bb.putInt(deltaYSubpixel256)
+        bb.putLong(clientTimestampUs)
+        return buf
+    }
+
+    fun encodeMouseButtonPayload(
+        sequenceNumber: Long,
+        displayGeneration: Long,
+        buttonCode: Byte,
+        actionCode: Byte,
+        clientTimestampUs: Long
+    ): ByteArray {
+        val buf = ByteArray(MOUSE_BUTTON_SIZE)
+        val bb = ByteBuffer.wrap(buf).order(ByteOrder.BIG_ENDIAN)
+        bb.putInt((sequenceNumber and 0xFFFF_FFFFL).toInt())
+        bb.putLong(displayGeneration)
+        bb.put(buttonCode)
+        bb.put(actionCode)
+        bb.putLong(clientTimestampUs)
+        return buf
+    }
+
+    fun encodeMouseScrollPayload(
+        sequenceNumber: Long,
+        displayGeneration: Long,
+        wheelDeltaX: Int,
+        wheelDeltaY: Int,
+        clientTimestampUs: Long
+    ): ByteArray {
+        val buf = ByteArray(MOUSE_SCROLL_SIZE)
+        val bb = ByteBuffer.wrap(buf).order(ByteOrder.BIG_ENDIAN)
+        bb.putInt((sequenceNumber and 0xFFFF_FFFFL).toInt())
+        bb.putLong(displayGeneration)
+        bb.putInt(wheelDeltaX)
+        bb.putInt(wheelDeltaY)
+        bb.putLong(clientTimestampUs)
+        return buf
     }
 }

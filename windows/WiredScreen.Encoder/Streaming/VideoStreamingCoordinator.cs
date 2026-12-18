@@ -40,6 +40,7 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
     private int _awaitingAndroidFirstFrameAck;
 
     public bool IsStreaming => _pipelineMasterTask is { IsCompleted: false };
+    public ulong CurrentStreamGeneration => _streamGeneration;
     public VideoStreamConfiguration? ActiveConfiguration { get; private set; }
     public HostStreamStatistics? LatestStatistics { get; private set; }
 

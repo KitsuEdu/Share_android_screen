@@ -134,6 +134,15 @@ public interface ITransport : IAsyncDisposable
     event EventHandler? KeyframeRequestedByClient;
     event EventHandler<StreamStatsPayload>? ClientStatsReceived;
     event EventHandler<StreamErrorPayload>? ClientStreamErrorReceived;
+    event EventHandler<InputCapabilitiesPayload>? ClientInputCapabilitiesReceived;
+    event EventHandler<InputModeChangedPayload>? ClientInputModeChanged;
+    event EventHandler<TouchFramePacket>? ClientTouchFrameReceived;
+    event EventHandler<TouchCancelAllPacket>? ClientTouchCancelAllReceived;
+    event EventHandler<MouseMovePacket>? ClientMouseMoveReceived;
+    event EventHandler<MouseButtonPacket>? ClientMouseButtonReceived;
+    event EventHandler<MouseScrollPacket>? ClientMouseScrollReceived;
+    event EventHandler<InputStateResetPayload>? ClientInputStateResetReceived;
+    event EventHandler<InputErrorPayload>? ClientInputErrorReceived;
 
     Task StartSessionAsync(string deviceSerial, StreamProfile activeProfile, CancellationToken cancellationToken = default);
     Task SendControlMessageAsync<T>(WireMessageType type, T payload, CancellationToken cancellationToken = default);
@@ -145,6 +154,24 @@ public interface ITransport : IAsyncDisposable
     Task<double> MeasurePingAsync(CancellationToken cancellationToken = default);
     Task<UsbBenchmarkResult> RunSyntheticBenchmarkAsync(int pingSamples = 20, int payloadBytes = 262_144, int blockCount = 16, CancellationToken cancellationToken = default);
     Task DisconnectAsync(string reason = "Host requested disconnect", CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// Quản lý và thực thi điều khiển cảm ứng / chuột thời gian thực từ máy tính bảng Android sang màn hình Windows đang được phát.
+/// </summary>
+public interface IInputController : IDisposable
+{
+    bool IsHostInputAllowed { get; }
+    RemoteInputMode ActiveMode { get; }
+    InputRuntimeSnapshot GetSnapshot();
+    event EventHandler<string>? LogEmitted;
+    event EventHandler<InputRuntimeSnapshot>? StateChanged;
+
+    Task SetHostInputPermissionAsync(bool allowed, string reason = "Người dùng thay đổi quyền điều khiển");
+    Task SetActiveModeFromHostAsync(RemoteInputMode mode, string reason = "Host cập nhật chế độ");
+    Task NotifyStreamStartedAsync(DisplayInputGeometry geometry, string controllingDeviceName);
+    Task NotifyStreamStoppedAsync(string reason);
+    Task EmergencyStopInputAsync(string reason);
 }
 
 /// <summary>

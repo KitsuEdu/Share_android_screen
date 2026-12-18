@@ -31,7 +31,21 @@ public enum WireMessageType : byte
 
     // Task 05A Low-Latency Independent Cursor Extension (Binary Pure, No JSON/Base64)
     CursorState = 19,
-    CursorShape = 20
+    CursorShape = 20,
+
+    // Task 06 Touch Input & Gesture Control Extension (Authenticated USB Loopback Only)
+    InputCapabilities = 21,
+    InputEnable = 22,
+    InputDisable = 23,
+    InputModeChanged = 24,
+    TouchFrame = 25,
+    TouchCancelAll = 26,
+    MouseMove = 27,
+    MouseButton = 28,
+    MouseScroll = 29,
+    InputStateReset = 30,
+    InputError = 31,
+    DisplayGeometry = 32
 }
 
 [Flags]
@@ -51,6 +65,14 @@ public static class WireProtocolConstants
     public const int VideoFrameSubHeaderSize = 16; // [0..7: FrameId UInt64 BE][8..15: PtsUs Int64 BE]
     public const int CursorStatePayloadSize = 25;  // [0..3: Seq UInt32][4: Visible Byte][5..8: ShapeId UInt32][9..12: NormX Int32][13..16: NormY Int32][17..24: TsUs Int64]
     public const int CursorShapeHeaderSize = 20;   // [0..3: ShapeId UInt32][4..7: W Int32][8..11: H Int32][12..15: HotX Int32][16..19: HotY Int32] + BGRA32 pixels
+    public const int TouchFrameHeaderSize = 22;    // [0..3: Seq u32][4..11: Gen u64][12..19: TsUs i64][20: Count u8][21: Reserved u8]
+    public const int TouchContactRecordSize = 18;  // [0..1: PtrId u16][2: Action u8][3: Tool u8][4..7: NormX100k i32][8..11: NormY100k i32][12..13: Pressure u16][14..15: Radius u16][16: Flags u8][17: Reserved u8]
+    public const int MaxTouchContactsPerFrame = 10;
+    public const int NormalizedInputScale = 100_000;
+    public const int TouchCancelAllPayloadSize = 13; // [0..3: Seq u32][4..11: Gen u64][12: Reason u8]
+    public const int MouseMovePayloadSize = 28;      // [0..3: Seq u32][4..11: Gen u64][12..15: Dx256 i32][16..19: Dy256 i32][20..27: TsUs i64]
+    public const int MouseButtonPayloadSize = 22;    // [0..3: Seq u32][4..11: Gen u64][12: Button u8][13: Action u8][14..21: TsUs i64]
+    public const int MouseScrollPayloadSize = 28;    // [0..3: Seq u32][4..11: Gen u64][12..15: WheelX i32][16..19: WheelY i32][20..27: TsUs i64]
     public const int MaxPayloadSize = 4 * 1024 * 1024; // 4 MiB safety cap before allocation
     public const int DefaultLoopbackPort = 38451;
     public const string ProtocolIdentifier = "WIREDSCREEN-USB-V1";
@@ -182,6 +204,60 @@ public sealed record StreamErrorPayload(
     string Message,
     bool Fatal);
 
+public sealed record InputCapabilitiesPayload(
+    string SessionId,
+    string Role,
+    int MaxTouchPoints,
+    bool SupportsNativeTouchInjection,
+    bool SupportsStylusHoverAndPressure,
+    bool SupportsTrackpadRelativeMouse,
+    IReadOnlyList<string> SupportedModes);
+
+public sealed record InputPermissionPayload(
+    string SessionId,
+    ulong DisplayGeneration,
+    bool Allowed,
+    string ActiveMode,
+    string Reason);
+
+public sealed record InputModeChangedPayload(
+    string SessionId,
+    ulong DisplayGeneration,
+    string RequestedByRole,
+    string Mode,
+    bool HostInputAllowed);
+
+public sealed record InputStateResetPayload(
+    string SessionId,
+    ulong DisplayGeneration,
+    string Reason);
+
+public sealed record InputErrorPayload(
+    string SessionId,
+    string Code,
+    string Message);
+
+public sealed record DisplayGeometryPayload(
+    string SessionId,
+    ulong DisplayGeneration,
+    string SourceId,
+    string SourceName,
+    string SourceKind,
+    int VirtualDesktopLeft,
+    int VirtualDesktopTop,
+    int SourceWidth,
+    int SourceHeight,
+    int StreamWidth,
+    int StreamHeight,
+    int CodedWidth,
+    int CodedHeight,
+    int ActiveContentOffsetX,
+    int ActiveContentOffsetY,
+    int ActiveContentWidth,
+    int ActiveContentHeight,
+    int DpiScalePercent,
+    string Orientation);
+
 /// <summary>
 /// Xử lý framing nhị phân 24-byte Big-Endian an toàn với partial read/write và kiểm tra giới hạn payload.
 /// Gói VIDEO_CONFIG và VIDEO_FRAME truyền nhị phân thuần (16-byte subheader + H.264 Annex-B NAL), tuyệt đối không dùng JSON/Base64.
@@ -276,6 +352,261 @@ public static class WireFraming
         BinaryPrimitives.WriteInt32BigEndian(span[16..20], hotspotY);
         bgraPixels.CopyTo(span[WireProtocolConstants.CursorShapeHeaderSize..]);
         return payload;
+    }
+
+    public static byte[] EncodeTouchFramePayload(
+        uint sequenceNumber,
+        ulong displayGeneration,
+        long clientTimestampUs,
+        ReadOnlySpan<WiredScreen.Core.Models.TouchContactSample> contacts)
+    {
+        if (contacts.IsEmpty || contacts.Length > WireProtocolConstants.MaxTouchContactsPerFrame)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(contacts),
+                $"Số lượng điểm chạm trong TOUCH_FRAME phải từ 1 đến {WireProtocolConstants.MaxTouchContactsPerFrame} (nhận {contacts.Length}).");
+        }
+
+        byte[] payload = new byte[WireProtocolConstants.TouchFrameHeaderSize + (contacts.Length * WireProtocolConstants.TouchContactRecordSize)];
+        Span<byte> span = payload;
+        BinaryPrimitives.WriteUInt32BigEndian(span[0..4], sequenceNumber);
+        BinaryPrimitives.WriteUInt64BigEndian(span[4..12], displayGeneration);
+        BinaryPrimitives.WriteInt64BigEndian(span[12..20], clientTimestampUs);
+        span[20] = (byte)contacts.Length;
+        span[21] = 0;
+
+        int offset = WireProtocolConstants.TouchFrameHeaderSize;
+        for (int i = 0; i < contacts.Length; i++)
+        {
+            ref readonly var c = ref contacts[i];
+            BinaryPrimitives.WriteUInt16BigEndian(span.Slice(offset, 2), c.PointerId);
+            span[offset + 2] = (byte)c.Action;
+            span[offset + 3] = (byte)c.ToolKind;
+            BinaryPrimitives.WriteInt32BigEndian(span.Slice(offset + 4, 4), c.NormalizedXPermille100);
+            BinaryPrimitives.WriteInt32BigEndian(span.Slice(offset + 8, 4), c.NormalizedYPermille100);
+            BinaryPrimitives.WriteUInt16BigEndian(span.Slice(offset + 12, 2), c.PressurePermille);
+            BinaryPrimitives.WriteUInt16BigEndian(span.Slice(offset + 14, 2), c.ContactRadiusPermille10);
+            span[offset + 16] = c.Flags;
+            span[offset + 17] = 0;
+            offset += WireProtocolConstants.TouchContactRecordSize;
+        }
+
+        return payload;
+    }
+
+    public static bool TryDecodeTouchFramePayload(ReadOnlySpan<byte> payload, out WiredScreen.Core.Models.TouchFramePacket? packet, out string error)
+    {
+        packet = null;
+        error = string.Empty;
+
+        if (payload.Length < WireProtocolConstants.TouchFrameHeaderSize)
+        {
+            error = $"Payload TOUCH_FRAME quá ngắn ({payload.Length} bytes).";
+            return false;
+        }
+
+        uint seq = BinaryPrimitives.ReadUInt32BigEndian(payload[0..4]);
+        ulong gen = BinaryPrimitives.ReadUInt64BigEndian(payload[4..12]);
+        long tsUs = BinaryPrimitives.ReadInt64BigEndian(payload[12..20]);
+        byte count = payload[20];
+
+        if (count == 0 || count > WireProtocolConstants.MaxTouchContactsPerFrame)
+        {
+            error = $"Số điểm chạm TOUCH_FRAME không hợp lệ ({count}).";
+            return false;
+        }
+
+        int expectedBytes = WireProtocolConstants.TouchFrameHeaderSize + (count * WireProtocolConstants.TouchContactRecordSize);
+        if (payload.Length != expectedBytes)
+        {
+            error = $"Kích thước payload TOUCH_FRAME sai lệch ({payload.Length} != {expectedBytes}).";
+            return false;
+        }
+
+        var contacts = new WiredScreen.Core.Models.TouchContactSample[count];
+        int offset = WireProtocolConstants.TouchFrameHeaderSize;
+        for (int i = 0; i < count; i++)
+        {
+            ushort pointerId = BinaryPrimitives.ReadUInt16BigEndian(payload.Slice(offset, 2));
+            byte rawAction = payload[offset + 2];
+            byte rawTool = payload[offset + 3];
+            int normX = BinaryPrimitives.ReadInt32BigEndian(payload.Slice(offset + 4, 4));
+            int normY = BinaryPrimitives.ReadInt32BigEndian(payload.Slice(offset + 8, 4));
+            ushort pressure = BinaryPrimitives.ReadUInt16BigEndian(payload.Slice(offset + 12, 2));
+            ushort radius = BinaryPrimitives.ReadUInt16BigEndian(payload.Slice(offset + 14, 2));
+            byte flags = payload[offset + 16];
+
+            if (!Enum.IsDefined(typeof(WiredScreen.Core.Models.TouchContactAction), rawAction))
+            {
+                error = $"TouchContactAction không hợp lệ: {rawAction}.";
+                return false;
+            }
+
+            if (pointerId >= 256)
+            {
+                error = $"PointerId vượt giới hạn an toàn: {pointerId}.";
+                return false;
+            }
+
+            if (normX < -20_000 || normX > 120_000 || normY < -20_000 || normY > 120_000)
+            {
+                error = $"Tọa độ cảm ứng chuẩn hóa nằm ngoài biên cho phép: ({normX}, {normY}).";
+                return false;
+            }
+
+            var tool = Enum.IsDefined(typeof(WiredScreen.Core.Models.TouchToolKind), rawTool)
+                ? (WiredScreen.Core.Models.TouchToolKind)rawTool
+                : WiredScreen.Core.Models.TouchToolKind.Finger;
+
+            contacts[i] = new WiredScreen.Core.Models.TouchContactSample(
+                PointerId: pointerId,
+                Action: (WiredScreen.Core.Models.TouchContactAction)rawAction,
+                ToolKind: tool,
+                NormalizedXPermille100: Math.Clamp(normX, 0, WireProtocolConstants.NormalizedInputScale),
+                NormalizedYPermille100: Math.Clamp(normY, 0, WireProtocolConstants.NormalizedInputScale),
+                PressurePermille: Math.Min(pressure, (ushort)1024),
+                ContactRadiusPermille10: Math.Min(radius, (ushort)10_000),
+                Flags: flags);
+
+            offset += WireProtocolConstants.TouchContactRecordSize;
+        }
+
+        packet = new WiredScreen.Core.Models.TouchFramePacket(seq, gen, tsUs, contacts);
+        return true;
+    }
+
+    public static byte[] EncodeTouchCancelAllPayload(uint sequenceNumber, ulong displayGeneration, byte reasonCode)
+    {
+        byte[] payload = new byte[WireProtocolConstants.TouchCancelAllPayloadSize];
+        BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(0, 4), sequenceNumber);
+        BinaryPrimitives.WriteUInt64BigEndian(payload.AsSpan(4, 8), displayGeneration);
+        payload[12] = reasonCode;
+        return payload;
+    }
+
+    public static bool TryDecodeTouchCancelAllPayload(ReadOnlySpan<byte> payload, out WiredScreen.Core.Models.TouchCancelAllPacket? packet)
+    {
+        packet = null;
+        if (payload.Length != WireProtocolConstants.TouchCancelAllPayloadSize)
+        {
+            return false;
+        }
+
+        uint seq = BinaryPrimitives.ReadUInt32BigEndian(payload[0..4]);
+        ulong gen = BinaryPrimitives.ReadUInt64BigEndian(payload[4..12]);
+        packet = new WiredScreen.Core.Models.TouchCancelAllPacket(seq, gen, payload[12]);
+        return true;
+    }
+
+    public static byte[] EncodeMouseMovePayload(in WiredScreen.Core.Models.MouseMovePacket move)
+    {
+        byte[] payload = new byte[WireProtocolConstants.MouseMovePayloadSize];
+        BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(0, 4), move.SequenceNumber);
+        BinaryPrimitives.WriteUInt64BigEndian(payload.AsSpan(4, 8), move.DisplayGeneration);
+        BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(12, 4), move.DeltaXSubpixel256);
+        BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(16, 4), move.DeltaYSubpixel256);
+        BinaryPrimitives.WriteInt64BigEndian(payload.AsSpan(20, 8), move.ClientTimestampUs);
+        return payload;
+    }
+
+    public static bool TryDecodeMouseMovePayload(ReadOnlySpan<byte> payload, out WiredScreen.Core.Models.MouseMovePacket move)
+    {
+        move = default;
+        if (payload.Length != WireProtocolConstants.MouseMovePayloadSize)
+        {
+            return false;
+        }
+
+        uint seq = BinaryPrimitives.ReadUInt32BigEndian(payload[0..4]);
+        ulong gen = BinaryPrimitives.ReadUInt64BigEndian(payload[4..12]);
+        int dx = BinaryPrimitives.ReadInt32BigEndian(payload[12..16]);
+        int dy = BinaryPrimitives.ReadInt32BigEndian(payload[16..20]);
+        long ts = BinaryPrimitives.ReadInt64BigEndian(payload[20..28]);
+
+        // Chặn giá trị nhảy biên bất thường (> 8192 px mỗi gói)
+        const int maxDeltaSubpixel = 8192 * 256;
+        if (Math.Abs((long)dx) > maxDeltaSubpixel || Math.Abs((long)dy) > maxDeltaSubpixel)
+        {
+            return false;
+        }
+
+        move = new WiredScreen.Core.Models.MouseMovePacket(seq, gen, dx, dy, ts);
+        return true;
+    }
+
+    public static byte[] EncodeMouseButtonPayload(in WiredScreen.Core.Models.MouseButtonPacket btn)
+    {
+        byte[] payload = new byte[WireProtocolConstants.MouseButtonPayloadSize];
+        BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(0, 4), btn.SequenceNumber);
+        BinaryPrimitives.WriteUInt64BigEndian(payload.AsSpan(4, 8), btn.DisplayGeneration);
+        payload[12] = (byte)btn.Button;
+        payload[13] = (byte)btn.Action;
+        BinaryPrimitives.WriteInt64BigEndian(payload.AsSpan(14, 8), btn.ClientTimestampUs);
+        return payload;
+    }
+
+    public static bool TryDecodeMouseButtonPayload(ReadOnlySpan<byte> payload, out WiredScreen.Core.Models.MouseButtonPacket btn)
+    {
+        btn = default;
+        if (payload.Length != WireProtocolConstants.MouseButtonPayloadSize)
+        {
+            return false;
+        }
+
+        uint seq = BinaryPrimitives.ReadUInt32BigEndian(payload[0..4]);
+        ulong gen = BinaryPrimitives.ReadUInt64BigEndian(payload[4..12]);
+        byte rawButton = payload[12];
+        byte rawAction = payload[13];
+        long ts = BinaryPrimitives.ReadInt64BigEndian(payload[14..22]);
+
+        if (!Enum.IsDefined(typeof(WiredScreen.Core.Models.RemoteMouseButton), rawButton) ||
+            !Enum.IsDefined(typeof(WiredScreen.Core.Models.RemoteMouseButtonAction), rawAction))
+        {
+            return false;
+        }
+
+        btn = new WiredScreen.Core.Models.MouseButtonPacket(
+            seq,
+            gen,
+            (WiredScreen.Core.Models.RemoteMouseButton)rawButton,
+            (WiredScreen.Core.Models.RemoteMouseButtonAction)rawAction,
+            ts);
+        return true;
+    }
+
+    public static byte[] EncodeMouseScrollPayload(in WiredScreen.Core.Models.MouseScrollPacket scroll)
+    {
+        byte[] payload = new byte[WireProtocolConstants.MouseScrollPayloadSize];
+        BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(0, 4), scroll.SequenceNumber);
+        BinaryPrimitives.WriteUInt64BigEndian(payload.AsSpan(4, 8), scroll.DisplayGeneration);
+        BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(12, 4), scroll.WheelDeltaX);
+        BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(16, 4), scroll.WheelDeltaY);
+        BinaryPrimitives.WriteInt64BigEndian(payload.AsSpan(20, 8), scroll.ClientTimestampUs);
+        return payload;
+    }
+
+    public static bool TryDecodeMouseScrollPayload(ReadOnlySpan<byte> payload, out WiredScreen.Core.Models.MouseScrollPacket scroll)
+    {
+        scroll = default;
+        if (payload.Length != WireProtocolConstants.MouseScrollPayloadSize)
+        {
+            return false;
+        }
+
+        uint seq = BinaryPrimitives.ReadUInt32BigEndian(payload[0..4]);
+        ulong gen = BinaryPrimitives.ReadUInt64BigEndian(payload[4..12]);
+        int wx = BinaryPrimitives.ReadInt32BigEndian(payload[12..16]);
+        int wy = BinaryPrimitives.ReadInt32BigEndian(payload[16..20]);
+        long ts = BinaryPrimitives.ReadInt64BigEndian(payload[20..28]);
+
+        const int maxWheelDelta = 120 * 64;
+        if (Math.Abs((long)wx) > maxWheelDelta || Math.Abs((long)wy) > maxWheelDelta)
+        {
+            return false;
+        }
+
+        scroll = new WiredScreen.Core.Models.MouseScrollPacket(seq, gen, wx, wy, ts);
+        return true;
     }
 
     public static byte[] BuildSyntheticTestPayload(int totalBytes, uint seed, bool requestEchoBack)

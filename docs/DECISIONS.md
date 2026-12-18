@@ -49,3 +49,18 @@
 ## ADR-009: Kênh Truyền Con trỏ Chuột Độc lập Độ trễ Cực Thấp (`CURSOR_STATE` / `CURSOR_SHAPE` Coalescing Channel)
 - **Quyết định**: Tách con trỏ chuột phần cứng khỏi khung hình H.264 ở chế độ mặc định `Auto` / `Independent`, truyền qua hai gói nhị phân chuyên biệt `CURSOR_STATE (19)` (`49 bytes` cả header, có cơ chế ghi đè nguyên tử chỉ giữ tọa độ mới nhất — *Latest-Position-Wins Coalescing*) và `CURSOR_SHAPE (20)` (chỉ gửi khi hình dạng con trỏ thay đổi), vẽ trực tiếp bằng `CursorOverlayView` (Hardware Canvas) trên Android và hỗ trợ fallback `Embedded` khi có software cursor.
 - **Lý do**: Khi rê chuột, mắt người cực kỳ nhạy với độ trễ `35–55 ms` của chuỗi nén/giải mã video H.264. Việc truyền tọa độ chuột độc lập ở tần số **`~166 Hz`** vượt trước hàng đợi video giúp con trỏ trên tablet phản hồi tức thì theo tay, đồng thời cho phép chế độ **Adaptive FPS** hạ luồng video xuống `0–2 FPS` (`0.0–0.4% CPU`) khi desktop đứng yên mà chuột vẫn di chuyển mượt 166 Hz.
+
+---
+
+## ADR-010: Chốt Sử dụng DisplayPort Dummy Plug làm Phương án Chính Tạo Màn hình Mở rộng Thứ Ba (Ngừng Phát triển Driver Bên Thứ Ba)
+- **Quyết định**: Chuyển phương án chính thức tạo màn hình thứ 3 độc lập tại nhà sang **DisplayPort / HDMI Dummy Plug** cắm trực tiếp vào GPU RTX 4060; ngừng phát triển và không cài đặt `MttVDD` hay bất kỳ Virtual Display Driver bên thứ ba nào.
+- **Lý do**: Dummy Plug được phần cứng GPU và Windows 11 nhận diện 100% như một màn hình vật lý chuẩn (`ExistingDisplayProvider`), hoạt động mượt mà với toàn bộ pipeline DXGI Desktop Duplication, Hardware H.264, Independent Cursor và Native Touch Injection mà không tốn công bảo trì driver kernel/UMDF ngoài, không phát sinh rủi ro watchdog hay kênh IPC Named Pipe.
+
+---
+
+## ADR-011: Sử dụng Windows Native Touch Injection (`InitializeTouchInjection` / `InjectTouchInput`) cho Direct Touch & Cổng Quyền Điều khiển Mặc định Khóa (`View Only`)
+- **Quyết định**:
+  1. Chế độ **Direct Touch** sử dụng API cảm ứng nguyên bản `InitializeTouchInjection(10, TOUCH_FEEDBACK_INDIRECT)` + `InjectTouchInput` (`PT_TOUCH`) truyền qua giao thức nhị phân `TOUCH_FRAME (25)` có gộp `MOVE` (`Coalescing`), không dùng JSON và không gọi `SetCursorPos`.
+  2. Chế độ **Trackpad** sử dụng Win32 `SendInput` (`INPUT_MOUSE` 64-bit union chuẩn) với độ mịn sub-pixel `1/256` và kẹp cứng con trỏ trong biên hình chữ nhật của màn hình đang phát.
+  3. Mặc định mọi phiên mới đều ở chế độ **`Chỉ xem (View Only)`** và **tắt quyền điều khiển trên Windows Host** (`IsHostInputAllowed = false`), chỉ mở khi người dùng chủ động tích *"Cho phép điều khiển từ tablet"*.
+- **Lý do**: Tiêm `PT_TOUCH` nguyên bản cho phép hỗ trợ trọn vẹn đa điểm 10 ngón (cuộn quán tính, pinch-to-zoom), áp lực bút S Pen và giữ con trỏ chuột vật lý tự nhiên hơn nhiều so với giả lập chuột, đồng thời không cần quyền Administrator và đảm bảo an toàn tuyệt đối khi mở ứng dụng trên máy làm việc.

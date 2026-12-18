@@ -1,8 +1,8 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
 **Cập nhật lần cuối**: `2026-12-18`  
-**Phiên bản hiện tại**: `v0.5.1` (`v0.5.1-stable-baseline` @ commit `ff143fa`)  
-**Task vừa hoàn thành**: **CHECKPOINT `v0.5.1-stable-baseline` (Sau khi Người dùng Nghiệm thu Trực tiếp ~99% Độ mượt Màn hình Vật lý trên AMD Ryzen 7 5700G + Galaxy Tab S9 FE)**
+**Phiên bản hiện tại**: `v0.6.0` (Xây dựng trên mốc `v0.5.1-stable-baseline` @ commit `ff143fa`)  
+**Task vừa hoàn thành**: **TASK 06 — Touch Input & Gesture Control (`v0.6.0`)** (**HOÀN TẤT 100% — `32/32` xUNIT + JUNIT + LIVE USB `TEST 01..06` PASS, GIỮ NGUYÊN CHUẨN `60.1 FPS` VIDEO & `165 Hz` CURSOR, MẶC ĐỊNH KHÓA ĐIỀU KHIỂN AN TOÀN `VIEW ONLY`**)
 
 ---
 
@@ -37,13 +37,22 @@
   - **Kết quả Nghiệm thu Trực tiếp của Người dùng**: Đã nghiệm thu thành công phiên bản `v0.5.1` (commit nguồn `ff143fa8a403f960cc7d3b88e58651bbc7df389e`) trên **AMD Ryzen 7 5700G + AMD Radeon Graphics + Samsung Galaxy Tab S9 FE**, đánh giá độ mượt đạt **~99% so với màn hình vật lý** (`EnableExperimentalGpuZeroReadback = false`).
   - **Chưa nghiệm thu trên môi trường mục tiêu ở nhà**: **Intel Core i5-12400F + NVIDIA GeForce RTX 4060 + Samsung Galaxy Tab A9 (`1340 x 800 @ 60 Hz`, USB 2.0)** — ghi nhận trung thực là **`NOT YET VERIFIED / PENDING HOME TEST`**.
   - **Khóa Tag & Lưu trữ Bản Build Cục bộ**: Đã gắn annotated Git tag **`v0.5.1-stable-baseline`** tại commit `ff143fa` và đóng gói đầy đủ bản Release Windows Host (`v0.5.1`) + Android Client APK (`v0.5.0`) kèm bảng mã băm `SHA256SUMS.txt` & `MANIFEST.json` vào `releases/v0.5.1-stable-baseline/`.
+- [x] **Task 06 (`v0.6.0`) — Hệ thống Điều khiển Cảm ứng, Bút S Pen & Bàn di Chuột Thời gian Thực qua USB**:
+  - **Định hướng Màn hình Thứ Ba Chính thức**: Chốt sử dụng **DisplayPort Dummy Plug** trên GPU (Windows nhận diện trực tiếp như màn hình vật lý chuẩn cho cả Video & Touch Input; ngừng phát triển và không cài đặt `MttVDD` hay bất kỳ Virtual Display Driver bên thứ ba nào).
+  - **Bảo toàn Tuyệt đối Độ ổn định Video `v0.5.1`**: Giữ nguyên `CrashDiagnosticsService.EnableExperimentalGpuZeroReadback = false` và không thay đổi logic encoder/decoder/pacing; đo thực tế qua cáp USB trên Tab S9 FE đạt nguyên **`60.1 FPS` Host & `60.1 FPS` Android Rendered (`Queue = 1`)**.
+  - **Giao thức Nhị phân USB Input (`WireMessageType` `21..32`)**: Bổ sung `TOUCH_FRAME (25)` (`22B + N*18B`), `TOUCH_CANCEL_ALL (26)`, `MOUSE_MOVE (27)`, `MOUSE_BUTTON (28)`, `MOUSE_SCROLL (29)` cùng các thông điệp đồng bộ quyền/chế độ/hình học, tách rời hoàn toàn khỏi luồng video và có gộp sự kiện `MOVE` (`Coalescing`).
+  - **Module `WiredScreen.Input` trên Windows & `com.wiredscreen.client.input` trên Android**:
+    - **Direct Touch**: Tiêm cảm ứng đa điểm nguyên bản (tối đa **10 ngón** + **S Pen** `TOOL_TYPE_STYLUS` pressure/hover) qua Win32 `InitializeTouchInjection` / `InjectTouchInput` không cần quyền Admin, không gọi `SetCursorPos`.
+    - **Trackpad**: Điều khiển con trỏ tương đối giống touchpad laptop qua Win32 `SendInput` (1 ngón di chuyển sub-pixel có gia tốc, chạm 1 ngón click trái, chạm đúp double-click, chạm đúp & giữ để kéo thả, chạm 2 ngón click phải, vuốt 2 ngón cuộn dọc/ngang, chỉnh độ nhạy & đảo chiều cuộn), kẹp chặt trong biên màn hình đang phát.
+    - **View Only & Cổng Quyền Điều khiển An toàn**: Mặc định luôn ở *Chỉ xem* và tắt quyền điều khiển trên Host; chỉ nhận input khi người dùng chủ động bật *"Cho phép điều khiển từ tablet"*, kèm nút *"Ngắt điều khiển ngay"* trên PC và chip thoát nhanh `"✕"` + lớp chắn chống chạm xuyên menu `"≡"` trên Android.
+    - **Ánh xạ 3 Không gian Tọa độ (`CoordinateMapper ≤ 1 px`) & Chống Kẹt Tuyệt đối**: Kiểm thử tự động trên 6 tổ hợp độ phân giải (`1920x1080`, `1920x1200`, `1340x800`, `1280x800`, `1280x720`), tọa độ âm, DPI `100%/125%/150%`, từ chối điểm chạm trên black bars và tự nhả 100% contact/nút chuột khi ngắt cáp USB.
 
 ---
 
 ## 2. Trạng thái Nghiệm thu & Hạng mục Chờ Kiểm chứng Tiếp theo
 
-- **Environment A (Office — AMD Ryzen 7 5700G + AMD Radeon Graphics + Samsung Galaxy Tab S9 FE)**: **`USER VERIFIED (v0.5.1-stable-baseline)`** — Đã nghiệm thu trực tiếp truyền màn hình thực tế Level 3 & Level 4 mượt ~99% so với màn hình vật lý (`60 FPS` Hardware H.264 + `165 Hz` Independent Cursor, `EnableExperimentalGpuZeroReadback = false`).
-- **Environment B (Primary Target / Home — Intel Core i5-12400F + NVIDIA GeForce RTX 4060 + Samsung Galaxy Tab A9 USB 2.0)**: **`NOT YET VERIFIED / PENDING HOME TEST`** (cả kiểm chứng pipeline `v0.5.1` trên NVENC/Tab A9 lẫn Level 5 Extend Display theo [docs/HOME_PC_SETUP.md](HOME_PC_SETUP.md)).
+- **Nghiệm thu Thao tác Ngón tay & S Pen Trực tiếp của Người dùng cho Task 06 (`v0.6.0`)**: **`PENDING USER VERIFICATION`** — Cả hai ứng dụng Windows Host `v0.6.0` và Android Client `v0.6.0` (trên Samsung Galaxy Tab S9 FE) đã được cài đặt, mở sẵn và kết nối USB ở trạng thái chờ an toàn (**chưa tự động chụp màn hình làm việc** và **chưa bật quyền điều khiển PC**) để người dùng chủ động bật và thử nghiệm.
+- **Environment B (Primary Target / Home — Intel Core i5-12400F + NVIDIA GeForce RTX 4060 + DisplayPort Dummy Plug + Samsung Galaxy Tab A9 USB 2.0)**: **`NOT YET VERIFIED / PENDING HOME TEST`**.
 - **Tối ưu `GPU Zero-Readback` (`ID3D11VideoProcessor` chia sẻ trực tiếp với Async Hardware MFT)**: **`PENDING FIX`** (đang tắt an toàn qua feature flag `EnableExperimentalGpuZeroReadback = false`; sẽ nghiên cứu cô lập 2 `ID3D11Device` riêng qua `D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX` ở giai đoạn tối ưu chuyên sâu sau).
 - **Đo Độ trễ Kính-tới-Kính Tuyệt đối (End-to-End Glass-to-Glass Camera Test)**: **`NOT MEASURED`** (chưa dùng camera tốc độ cao bên ngoài; tuyệt đối không lấy USB Ping RTT làm độ trễ hiển thị).
 - **Level 5 (Extend Display trên PC RTX 4060 + Galaxy Tab A9 ở nhà)**: **`PENDING HOME TEST`** theo [docs/HOME_PC_SETUP.md](HOME_PC_SETUP.md).

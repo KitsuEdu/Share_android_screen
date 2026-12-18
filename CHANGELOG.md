@@ -4,6 +4,24 @@ Mọi thay đổi đáng chú ý của dự án **WiredScreen** được ghi nh�
 
 ---
 
+## [0.6.0] — 2026-12-18 (Task 06 — Touch Input & Gesture Control)
+
+### Đã thêm (Added)
+- **Hệ thống Điều khiển Cảm ứng Đa điểm, Bút S Pen & Bàn di Chuột Thời gian Thực qua Cáp USB (`WiredScreen.Input` & `com.wiredscreen.client.input`)**:
+  - **Direct Touch Mode**: Tiêm sự kiện cảm ứng đa điểm nguyên bản trên Windows 10/11 (tối đa **10 ngón đồng thời**: chạm chọn, chạm đúp, nhấn giữ mở context menu, kéo cửa sổ, vuốt cuộn quán tính, chụm/mở 2 ngón pinch-to-zoom) qua `InitializeTouchInjection` + `InjectTouchInput` (`PT_TOUCH`) mà không cần quyền Administrator và không gọi `SetCursorPos`.
+  - **Hỗ trợ S Pen Cơ bản**: Nhận diện `TOOL_TYPE_STYLUS` / `TOOL_TYPE_ERASER`, lực nhấn thực `pressure (32..1024)` và trạng thái lơ lửng `Hover` trên Galaxy Tab S9 FE mà không ảnh hưởng tới Galaxy Tab A9.
+  - **Trackpad Mode**: Điều khiển con trỏ tương đối giống touchpad laptop qua Win32 `SendInput` (di chuyển 1 ngón sub-pixel `1/256` có gia tốc theo mật độ `dp`, chạm 1 ngón click trái, chạm đúp double-click, chạm đúp & giữ để kéo thả, chạm 2 ngón click phải, vuốt 2 ngón cuộn dọc/ngang; tùy chỉnh độ nhạy chuột, độ nhạy cuộn và đảo chiều cuộn ngay trong menu nổi `"≡"`), luôn kẹp chặt con trỏ trong biên màn hình đang phát.
+  - **View Only Mode & Cổng Quyền Điều khiển Do Windows Host Quyết định**: Mặc định mọi phiên mới đều khóa quyền điều khiển (*Chỉ xem*); bổ sung bảng *"Điều khiển từ tablet"* trên Windows Host (ô *"Cho phép điều khiển từ tablet"*, chọn chế độ, nút đỏ *"Ngắt điều khiển ngay"*) và mục chọn chế độ + chip thoát nhanh `"✕"` + lớp chắn chống chạm xuyên menu `"≡"` trên Android.
+  - **Ánh xạ Tọa độ 3 Không gian (`CoordinateMapper ≤ 1 px`) & Chống Kẹt Thao tác**: Tính ngược chính xác Fit-Center / Letterbox / Pillarbox / Padding macroblock / tọa độ màn hình âm / DPI 100%–150%, từ chối thao tác bắt đầu trên viền đen và tự động giải phóng 100% touch contact / nút chuột ảo khi rút cáp USB, đổi màn hình, pause app hoặc tắt quyền.
+- **Giao thức Nhị phân USB Input (`WireMessageType` `21..32`) & Kiểm thử Tự động**:
+  - Mở rộng giao thức loopback `127.0.0.1:38451` với các khung nhị phân thuần không dùng JSON cho sự kiện tần suất cao (`TOUCH_FRAME`, `TOUCH_CANCEL_ALL`, `MOUSE_MOVE`, `MOUSE_BUTTON`, `MOUSE_SCROLL`) có gộp `MOVE` (`Coalescing`) không ảnh hưởng luồng video `60.1 FPS`.
+  - Bổ sung 9 bài kiểm thử xUnit mới (nâng tổng số lên **`32/32` xUnit tests PASS**) + JUnit test trên Android cùng 3 tài liệu chuyên đề mới (`docs/TOUCH_INPUT.md`, `docs/GESTURE_MAPPING.md`, `docs/INPUT_SECURITY.md`).
+
+### Thay đổi Định hướng Sản phẩm (Changed)
+- Chốt phương án sử dụng **DisplayPort Dummy Plug** trên GPU làm giải pháp chính thức để tạo màn hình mở rộng thứ 3 độc lập tại nhà (ngừng phát triển và không cài đặt Virtual Display Driver bên thứ ba; giữ nguyên `EnableExperimentalGpuZeroReadback = false`).
+
+---
+
 ## [0.5.1] — 2026-12-18 (Task 05A.1 & Checkpoint `v0.5.1-stable-baseline` — Critical Regression Fix & User-Verified Stable Baseline)
 
 ### Điểm mốc Nghiệm thu Ổn định (`v0.5.1-stable-baseline`)

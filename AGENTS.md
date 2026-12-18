@@ -29,9 +29,10 @@ Tài liệu này là hợp đồng kỹ thuật bắt buộc cho mọi AI Agent 
 
 ---
 
-## 2B. Chính sách Bảo mật Dependency & Khóa Phiên bản (Version Pinning)
+## 2B. Định hướng Màn hình Thứ Ba (DisplayPort Dummy Plug) & Chính sách Bảo mật Dependency
 
-Chính sách này áp dụng bắt buộc cho Virtual Display Driver và các dependency của dự án (không can thiệp vào cơ chế cập nhật bảo mật hợp lệ của Windows hoặc chính sách quản trị hệ thống):
+- **Phương án chính thức tạo màn hình thứ 3 độc lập**: Người dùng đã chốt sử dụng **DisplayPort / HDMI Dummy Plug** cắm trực tiếp vào GPU (Windows nhận diện như một màn hình vật lý chuẩn thông qua `ExistingDisplayProvider`, hoạt động hoàn toàn với cả Video Pipeline lẫn Touch Input mà **không cần cài đặt bất kỳ Virtual Display Driver bên thứ ba nào**).
+- **Không tiếp tục phát triển, không tải thêm và không cài đặt `MttVDD` / Virtual Display Driver bên thứ ba**; giữ nguyên các quy tắc khóa phiên bản (`VERSION.lock.json`, `"installationApproved": false`) và không thay đổi cấu hình driver/bảo mật của Windows:
 
 - **Không tự động cập nhật Virtual Display Driver**, không tự động lấy `latest release`, không tự động pull source upstream.
 - **Không tự động thay đổi `third-party/virtual-display-driver/VERSION.lock.json`** và không tự động thay thế mã băm SHA-256 đã được khóa/phê duyệt.
@@ -64,7 +65,8 @@ Quy tắc bắt buộc:
 - Mọi tác vụ I/O (ADB process, TCP socket, Media Foundation/DXGI probe) phải chạy bất đồng bộ ngoài UI thread.
 - Phân tách rõ trách nhiệm:
   - `WiredScreen.Core`: Models, Protocol framing, CRC-32, Session HMAC, Interfaces (`IDeviceDiscovery`, `IVideoEncoderProbe`, `IVideoEncoder`, `ITransport`, `IPerformanceMonitor`).
-  - `WiredScreen.Encoder`: Phát hiện DXGI GPU, runtime probe an toàn và bộ mã hóa H.264.
+  - `WiredScreen.Encoder`: Phát hiện DXGI GPU, runtime probe an toàn và bộ mã hóa H.264 (`CrashDiagnosticsService.EnableExperimentalGpuZeroReadback` giữ cứng bằng `false`).
+  - `WiredScreen.Input`: Điều khiển cảm ứng đa điểm nguyên bản (`InitializeTouchInjection`/`InjectTouchInput`), bàn di chuột (`SendInput`), ánh xạ 3 không gian tọa độ (`CoordinateMapper`), kiểm soát quyền điều khiển từ Host và chống kẹt thao tác khi mất kết nối.
   - `WiredScreen.Transport`: Quản lý ADB (`AdbClient`) và vận chuyển TCP Loopback (`127.0.0.1` duy nhất, không bind `0.0.0.0`).
   - `WiredScreen.App`: Giao diện người dùng tiếng Việt tối giản, chuyên nghiệp, log giới hạn dung lượng (ring buffer).
   - `WiredScreen.Tests`: Kiểm thử tự động xUnit.

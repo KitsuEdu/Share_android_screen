@@ -26,6 +26,7 @@
     <ProjectReference Include="..\WiredScreen.Transport\WiredScreen.Transport.csproj" />
     <ProjectReference Include="..\WiredScreen.Display\WiredScreen.Display.csproj" />
     <ProjectReference Include="..\WiredScreen.Capture\WiredScreen.Capture.csproj" />
+    <ProjectReference Include="..\WiredScreen.Input\WiredScreen.Input.csproj" />
   </ItemGroup>
 
 </Project>

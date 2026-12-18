@@ -18,7 +18,7 @@ WiredScreen truyền toàn bộ thông điệp điều khiển và luồng video
 |---|---|---|---|---|
 | `0` | 4 bytes | `uint32` | `Magic` | `0x5753524E` (`"WSRN"`). |
 | `4` | 1 byte | `uint8` | `Version` | Phiên bản giao thức (`1`). |
-| `5` | 1 byte | `uint8` | `MessageType` | Mã loại thông điệp (`1..20`). |
+| `5` | 1 byte | `uint8` | `MessageType` | Mã loại thông điệp (`1..32`). |
 | `6` | 2 bytes | `uint16` | `Flags` | Bitmask `VideoFrameFlags` (`0x0001 = Keyframe`, `0x0002 = CodecConfig`, `0x0004 = EndOfStream`). |
 | `8` | 4 bytes | `uint32` | `MessageId` | Số thứ tự thông điệp tăng dần hoặc ID đối chiếu `PING`/`PONG`. |
 | `12` | 8 bytes | `int64` | `TimestampUnixMs` | Thời điểm gửi (UTC ms). |
@@ -60,6 +60,18 @@ WiredScreen truyền toàn bộ thông điệp điều khiển và luồng video
 | `18` | `STREAM_ERROR` | Android -> PC | JSON | Báo cáo sự cố khởi tạo hoặc giải mã `MediaCodec` về Host. |
 | `19` | `CURSOR_STATE` | PC -> Android | **Binary (25B)** | Tọa độ chuột chuẩn hóa `0..10000` (`seq:u32`, `visible:u8`, `shapeId:u32`, `normX:i32`, `normY:i32`, `tsUs:i64`) có gộp trạng thái mới nhất (Coalescing), tổng 49 bytes trên dây. |
 | `20` | `CURSOR_SHAPE` | PC -> Android | **Binary** | `20B Header` (`shapeId:u32`, `width:i32`, `height:i32`, `hotX:i32`, `hotY:i32`) + `BGRA32 Pixels` (chỉ truyền khi hình dạng con trỏ thay đổi). |
+| `21` | `INPUT_CAPABILITIES` | Hai chiều | JSON | Đồng bộ số điểm chạm tối đa (`10`), hỗ trợ Native Touch, S Pen Stylus/Hover, Trackpad và danh sách chế độ. |
+| `22` | `INPUT_ENABLE` | PC -> Android | JSON | Windows Host thông báo đã cấp quyền điều khiển kèm `displayGeneration` và chế độ hiệu lực. |
+| `23` | `INPUT_DISABLE` | PC -> Android | JSON | Windows Host thu hồi/khóa quyền điều khiển, buộc Android dừng gửi gói input và về trạng thái *Chỉ xem*. |
+| `24` | `INPUT_MODE_CHANGED` | Hai chiều | JSON | Chuyển đổi trực tiếp giữa `ViewOnly`, `DirectTouch`, `Trackpad` khi đang streaming mà không dừng video. |
+| `25` | `TOUCH_FRAME` | Android -> PC | **Binary** | `22B Header` (`seq:u32`, `gen:u64`, `tsUs:i64`, `count:u8`, `res:u8`) + `N x 18B Contacts` (`ptrId:u16`, `action:u8`, `tool:u8`, `normX100k:i32`, `normY100k:i32`, `pressure1024:u16`, `radiusPermille10:u16`, `flags:u8`, `res:u8`), `1 <= N <= 10`. |
+| `26` | `TOUCH_CANCEL_ALL` | Android -> PC | **Binary (13B)** | Hủy khẩn cấp toàn bộ điểm chạm đang hoạt động (`seq:u32`, `gen:u64`, `reason:u8`). |
+| `27` | `MOUSE_MOVE` | Android -> PC | **Binary (28B)** | Di chuyển tương đối chế độ Trackpad độ mịn `1/256 px` (`seq:u32`, `gen:u64`, `dx256:i32`, `dy256:i32`, `tsUs:i64`), có cộng dồn gộp delta trên dây. |
+| `28` | `MOUSE_BUTTON` | Android -> PC | **Binary (22B)** | Thao tác nút chuột Trackpad (`seq:u32`, `gen:u64`, `button:u8`, `action:u8`, `tsUs:i64`). |
+| `29` | `MOUSE_SCROLL` | Android -> PC | **Binary (28B)** | Cuộn 2 ngón dọc/ngang (`seq:u32`, `gen:u64`, `wheelX:i32`, `wheelY:i32`, `tsUs:i64`). |
+| `30` | `INPUT_STATE_RESET` | Hai chiều | JSON | Xóa sạch trạng thái contact/gesture khi đổi màn hình, mở menu nổi, pause app hoặc dừng stream. |
+| `31` | `INPUT_ERROR` | Hai chiều | JSON | Báo cảnh báo/lỗi input mà không làm gián đoạn luồng video. |
+| `32` | `DISPLAY_GEOMETRY` | PC -> Android | JSON | Đồng bộ `displayGeneration`, kích thước nguồn, kích thước luồng, khung Fit-Center hữu dụng và DPI. |
 
 ---
 

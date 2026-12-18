@@ -69,6 +69,15 @@ public sealed class AdbReverseLoopbackTransport : ITransport
     public event EventHandler? KeyframeRequestedByClient;
     public event EventHandler<StreamStatsPayload>? ClientStatsReceived;
     public event EventHandler<StreamErrorPayload>? ClientStreamErrorReceived;
+    public event EventHandler<InputCapabilitiesPayload>? ClientInputCapabilitiesReceived;
+    public event EventHandler<InputModeChangedPayload>? ClientInputModeChanged;
+    public event EventHandler<TouchFramePacket>? ClientTouchFrameReceived;
+    public event EventHandler<TouchCancelAllPacket>? ClientTouchCancelAllReceived;
+    public event EventHandler<MouseMovePacket>? ClientMouseMoveReceived;
+    public event EventHandler<MouseButtonPacket>? ClientMouseButtonReceived;
+    public event EventHandler<MouseScrollPacket>? ClientMouseScrollReceived;
+    public event EventHandler<InputStateResetPayload>? ClientInputStateResetReceived;
+    public event EventHandler<InputErrorPayload>? ClientInputErrorReceived;
 
     public AdbReverseLoopbackTransport(
         AdbClient? adbClient = null,
@@ -198,7 +207,7 @@ public sealed class AdbReverseLoopbackTransport : ITransport
         var ack = new HelloAckPayload(
             Accepted: true,
             SessionId: sessionId,
-            HostAppVersion: "0.5.0",
+            HostAppVersion: "0.6.0",
             ClientNonceEchoHex: hello.NonceHex,
             AuthProofHex: hostProof,
             SelectedProfileId: _activeProfile.Id,
@@ -706,6 +715,96 @@ public sealed class AdbReverseLoopbackTransport : ITransport
             {
                 ErrorPayload? err = frame.DeserializeJson<ErrorPayload>();
                 EmitLog($"Lỗi từ Android Client [{err?.Code}]: {err?.Message}");
+                break;
+            }
+
+            case WireMessageType.InputCapabilities:
+            {
+                InputCapabilitiesPayload? icaps = frame.DeserializeJson<InputCapabilitiesPayload>();
+                if (icaps is not null)
+                {
+                    ClientInputCapabilitiesReceived?.Invoke(this, icaps);
+                }
+                break;
+            }
+
+            case WireMessageType.InputModeChanged:
+            {
+                InputModeChangedPayload? modeMsg = frame.DeserializeJson<InputModeChangedPayload>();
+                if (modeMsg is not null)
+                {
+                    ClientInputModeChanged?.Invoke(this, modeMsg);
+                }
+                break;
+            }
+
+            case WireMessageType.TouchFrame:
+            {
+                if (WireFraming.TryDecodeTouchFramePayload(frame.Payload, out TouchFramePacket? touchFrame, out string touchErr) && touchFrame is not null)
+                {
+                    ClientTouchFrameReceived?.Invoke(this, touchFrame);
+                }
+                else
+                {
+                    EmitLog($"[Input Security] Đã bỏ qua gói TOUCH_FRAME không hợp lệ: {touchErr}");
+                }
+                break;
+            }
+
+            case WireMessageType.TouchCancelAll:
+            {
+                if (WireFraming.TryDecodeTouchCancelAllPayload(frame.Payload, out TouchCancelAllPacket? cancelAll) && cancelAll is not null)
+                {
+                    ClientTouchCancelAllReceived?.Invoke(this, cancelAll);
+                }
+                break;
+            }
+
+            case WireMessageType.MouseMove:
+            {
+                if (WireFraming.TryDecodeMouseMovePayload(frame.Payload, out MouseMovePacket move))
+                {
+                    ClientMouseMoveReceived?.Invoke(this, move);
+                }
+                break;
+            }
+
+            case WireMessageType.MouseButton:
+            {
+                if (WireFraming.TryDecodeMouseButtonPayload(frame.Payload, out MouseButtonPacket btn))
+                {
+                    ClientMouseButtonReceived?.Invoke(this, btn);
+                }
+                break;
+            }
+
+            case WireMessageType.MouseScroll:
+            {
+                if (WireFraming.TryDecodeMouseScrollPayload(frame.Payload, out MouseScrollPacket scroll))
+                {
+                    ClientMouseScrollReceived?.Invoke(this, scroll);
+                }
+                break;
+            }
+
+            case WireMessageType.InputStateReset:
+            {
+                InputStateResetPayload? rst = frame.DeserializeJson<InputStateResetPayload>();
+                if (rst is not null)
+                {
+                    ClientInputStateResetReceived?.Invoke(this, rst);
+                }
+                break;
+            }
+
+            case WireMessageType.InputError:
+            {
+                InputErrorPayload? iErr = frame.DeserializeJson<InputErrorPayload>();
+                if (iErr is not null)
+                {
+                    EmitLog($"Cảnh báo Input từ Android [{iErr.Code}]: {iErr.Message}");
+                    ClientInputErrorReceived?.Invoke(this, iErr);
+                }
                 break;
             }
         }

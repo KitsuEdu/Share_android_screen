@@ -1,6 +1,7 @@
 package com.wiredscreen.client
 
 import android.graphics.Color as AndroidColor
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.view.SurfaceHolder
@@ -13,6 +14,9 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -26,6 +30,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -33,6 +38,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -47,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -57,6 +64,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.wiredscreen.client.diagnostics.DeviceDiagnosticsCollector
 import com.wiredscreen.client.diagnostics.DeviceDiagnosticsSnapshot
+import com.wiredscreen.client.input.InputMode
 import com.wiredscreen.client.protocol.CursorShapePacket
 import com.wiredscreen.client.protocol.CursorStatePacket
 import com.wiredscreen.client.transport.ClientConnectionState
@@ -73,7 +81,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         initialSnapshot = DeviceDiagnosticsCollector.collect(applicationContext)
-        usbClient = UsbLoopbackClient()
+        usbClient = UsbLoopbackClient(applicationContext)
 
         setContent {
             val scheme = darkColorScheme(
@@ -153,10 +161,31 @@ class MainActivity : ComponentActivity() {
         usbClient.startAutoConnect { DeviceDiagnosticsCollector.collect(applicationContext) }
     }
 
+    override fun onPause() {
+        usbClient.touchInputController.cancelAllLocalInput(
+            sendNetworkReset = true,
+            reason = "Android app paused"
+        )
+        super.onPause()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        usbClient.touchInputController.cancelAllLocalInput(
+            sendNetworkReset = true,
+            reason = "Android configuration/orientation changed"
+        )
+    }
+
     override fun onStop() {
         updateWindowFlagsForStreaming(false)
         usbClient.stopSession(userInitiated = false)
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        usbClient.touchInputController.close()
+        super.onDestroy()
     }
 }
 
@@ -257,9 +286,24 @@ private fun FullscreenLiveVideoView(
     var showFloatingPanel by remember { mutableStateOf(false) }
     var showPerfOverlay by remember { mutableStateOf(false) }
     var prefer60HzWindow by remember { mutableStateOf(false) }
+    val inputState by usbClient.touchInputController.state.collectAsState()
+
+    // Ngay khi mở bảng menu nổi "≡", hủy mọi điểm chạm đang giữ để không bao giờ kẹt hay xuyên qua lớp điều khiển!
+    LaunchedEffect(showFloatingPanel) {
+        if (showFloatingPanel) {
+            usbClient.touchInputController.cancelAllLocalInput(
+                sendNetworkReset = true,
+                reason = "Opened floating menu"
+            )
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
+            usbClient.touchInputController.cancelAllLocalInput(
+                sendNetworkReset = true,
+                reason = "Exited fullscreen live video view"
+            )
             usbClient.attachCursorOverlaySink(null)
             usbClient.detachVideoSurface(null)
         }
@@ -338,6 +382,22 @@ private fun FullscreenLiveVideoView(
                             )
                         )
 
+                        setOnTouchListener { v, motionEvent ->
+                            usbClient.touchInputController.handleSurfaceTouchEvent(
+                                event = motionEvent,
+                                viewWidth = v.width.toFloat(),
+                                viewHeight = v.height.toFloat()
+                            )
+                        }
+
+                        setOnHoverListener { v, hoverEvent ->
+                            usbClient.touchInputController.handleSurfaceHoverEvent(
+                                event = hoverEvent,
+                                viewWidth = v.width.toFloat(),
+                                viewHeight = v.height.toFloat()
+                            )
+                        }
+
                         usbClient.attachCursorOverlaySink(object : UsbLoopbackClient.CursorOverlaySink {
                             override fun onCursorShape(packet: CursorShapePacket) {
                                 cursorView.applyCursorShape(packet)
@@ -400,40 +460,184 @@ private fun FullscreenLiveVideoView(
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace
                 )
+                Text(
+                    text = "Input: ${inputState.effectiveMode.displayLabelVi} | Contacts: ${inputState.activeContactCount}${if (inputState.stylusDetected) " | S Pen" else ""}",
+                    color = Color(0xFFFDE047),
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
             }
         }
 
-        // Nút mở bảng điều khiển siêu gọn ở góc trên phải (mờ nhẹ, không che nội dung)
+        // Khi bảng menu nổi đang mở: phủ một lớp chắn trong suốt nuốt trọn mọi sự kiện chạm nền để KHÔNG BAO GIỜ xuyên qua xuống Windows,
+        // đồng thời chạm ra ngoài bảng sẽ đóng nhanh menu!
+        if (showFloatingPanel) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            showFloatingPanel = false
+                        }
+                    }
+            )
+        }
+
+        // Nút mở bảng điều khiển siêu gọn ở góc trên phải + nút thoát nhanh về Chỉ xem khi đang điều khiển
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(10.dp)
         ) {
             if (!showFloatingPanel) {
-                Box(
-                    modifier = Modifier
-                        .background(Color(0x661E293B), RoundedCornerShape(16.dp))
-                        .border(1.dp, Color(0x66475569), RoundedCornerShape(16.dp))
-                        .clickable { showFloatingPanel = true }
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(text = "≡", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xCCFFFFFF))
+                    if (inputState.effectiveMode != InputMode.VIEW_ONLY) {
+                        Box(
+                            modifier = Modifier
+                                .background(Color(0x8815803D), RoundedCornerShape(14.dp))
+                                .border(1.dp, Color(0x9922C55E), RoundedCornerShape(14.dp))
+                                .clickable {
+                                    usbClient.touchInputController.selectModeFromUser(InputMode.VIEW_ONLY)
+                                }
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "${inputState.effectiveMode.displayLabelVi} ✕",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFEFF6FF)
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .background(Color(0x661E293B), RoundedCornerShape(16.dp))
+                            .border(1.dp, Color(0x66475569), RoundedCornerShape(16.dp))
+                            .clickable { showFloatingPanel = true }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(text = "≡", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xCCFFFFFF))
+                    }
                 }
             } else {
                 Column(
                     modifier = Modifier
-                        .background(Color(0xEB141922), RoundedCornerShape(8.dp))
+                        .widthIn(min = 250.dp, max = 310.dp)
+                        .background(Color(0xF2141922), RoundedCornerShape(8.dp))
                         .border(1.dp, Color(0xFF334155), RoundedCornerShape(8.dp))
-                        .padding(12.dp),
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { /* Chặn sự kiện chạm không xuyên qua khung menu */ }
+                        .padding(12.dp)
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "Điều khiển WiredScreen",
+                        text = "Điều khiển WiredScreen (v0.6)",
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.5.sp,
                         color = Color(0xFFF1F5F9)
                     )
-                    OutlinedButton(onClick = { showPerfOverlay = !showPerfOverlay }) {
+
+                    Text(
+                        text = "Chế độ điều khiển",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.5.sp,
+                        color = Color(0xFF93C5FD)
+                    )
+                    Text(
+                        text = inputState.statusNotice,
+                        fontSize = 10.5.sp,
+                        color = if (inputState.hostPermissionAllowed && inputState.selectedMode != InputMode.VIEW_ONLY)
+                            Color(0xFF86EFAC) else Color(0xFFFDE68A)
+                    )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+                        InputModeChip(
+                            title = "Chỉ xem",
+                            selected = inputState.selectedMode == InputMode.VIEW_ONLY,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            usbClient.touchInputController.selectModeFromUser(InputMode.VIEW_ONLY)
+                        }
+                        InputModeChip(
+                            title = "Cảm ứng trực tiếp",
+                            selected = inputState.selectedMode == InputMode.DIRECT_TOUCH,
+                            modifier = Modifier.weight(1.35f)
+                        ) {
+                            usbClient.touchInputController.selectModeFromUser(InputMode.DIRECT_TOUCH)
+                        }
+                    }
+
+                    InputModeChip(
+                        title = "Bàn di chuột (Trackpad)",
+                        selected = inputState.selectedMode == InputMode.TRACKPAD,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        usbClient.touchInputController.selectModeFromUser(InputMode.TRACKPAD)
+                    }
+
+                    if (inputState.selectedMode == InputMode.TRACKPAD) {
+                        val tp = inputState.trackpadSettings
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF0F131A), RoundedCornerShape(6.dp))
+                                .border(1.dp, Color(0xFF283241), RoundedCornerShape(6.dp))
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Độ nhạy chuột: ${String.format("%.2fx", tp.mouseSensitivity)}",
+                                fontSize = 10.8.sp,
+                                color = Color(0xFFE2E8F0)
+                            )
+                            Slider(
+                                value = tp.mouseSensitivity,
+                                onValueChange = { v ->
+                                    usbClient.touchInputController.updateTrackpadSettings { it.copy(mouseSensitivity = v) }
+                                },
+                                valueRange = 0.5f..2.5f
+                            )
+
+                            Text(
+                                text = "Độ nhạy cuộn: ${String.format("%.2fx", tp.scrollSensitivity)}",
+                                fontSize = 10.8.sp,
+                                color = Color(0xFFE2E8F0)
+                            )
+                            Slider(
+                                value = tp.scrollSensitivity,
+                                onValueChange = { v ->
+                                    usbClient.touchInputController.updateTrackpadSettings { it.copy(scrollSensitivity = v) }
+                                },
+                                valueRange = 0.5f..2.5f
+                            )
+
+                            OutlinedButton(
+                                onClick = {
+                                    usbClient.touchInputController.updateTrackpadSettings {
+                                        it.copy(naturalScrolling = !it.naturalScrolling)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = if (tp.naturalScrolling) "Đảo chiều cuộn: Tự nhiên (Bật)" else "Đảo chiều cuộn: Cổ điển (Tắt)",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFFCBD5E1)
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedButton(onClick = { showPerfOverlay = !showPerfOverlay }, modifier = Modifier.fillMaxWidth()) {
                         Text(
                             text = if (showPerfOverlay) "Ẩn thông số hiệu năng" else "Hiện thông số hiệu năng",
                             fontSize = 11.5.sp,
@@ -441,10 +645,13 @@ private fun FullscreenLiveVideoView(
                         )
                     }
                     if (supports60HzWindowMode) {
-                        OutlinedButton(onClick = {
-                            prefer60HzWindow = !prefer60HzWindow
-                            onToggleAppWindow60Hz(prefer60HzWindow)
-                        }) {
+                        OutlinedButton(
+                            onClick = {
+                                prefer60HzWindow = !prefer60HzWindow
+                                onToggleAppWindow60Hz(prefer60HzWindow)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Text(
                                 text = if (prefer60HzWindow) "Chế độ cửa sổ: Khóa 60Hz (Đang bật)" else "Khớp màn hình 60Hz (Mượt 60 FPS)",
                                 fontSize = 11.5.sp,
@@ -452,20 +659,43 @@ private fun FullscreenLiveVideoView(
                             )
                         }
                     }
-                    OutlinedButton(onClick = { usbClient.manualRequestKeyframe() }) {
+                    OutlinedButton(onClick = { usbClient.manualRequestKeyframe() }, modifier = Modifier.fillMaxWidth()) {
                         Text("Làm mới khung hình (IDR)", fontSize = 11.5.sp, color = Color(0xFF93C5FD))
                     }
-                    OutlinedButton(onClick = { usbClient.stopSession(userInitiated = true) }) {
+                    OutlinedButton(onClick = { usbClient.stopSession(userInitiated = true) }, modifier = Modifier.fillMaxWidth()) {
                         Text("Ngắt kết nối USB", fontSize = 11.5.sp, color = Color(0xFFFCA5A5))
                     }
                     Button(
                         onClick = { showFloatingPanel = false },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF334155))
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF334155)),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Thu gọn", fontSize = 11.5.sp)
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun InputModeChip(
+    title: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    if (selected) {
+        Button(
+            onClick = onClick,
+            modifier = modifier,
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB))
+        ) {
+            Text(text = title, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        }
+    } else {
+        OutlinedButton(onClick = onClick, modifier = modifier) {
+            Text(text = title, fontSize = 11.sp, color = Color(0xFFE2E8F0))
         }
     }
 }
@@ -482,7 +712,7 @@ private fun SplashView() {
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Màn hình mở rộng H.264 độ trễ thấp qua cáp USB (v0.5)",
+                text = "Màn hình mở rộng H.264 & cảm ứng độ trễ thấp qua cáp USB (v0.6.0)",
                 fontSize = 13.sp,
                 color = Color(0xFF9AA4B2)
             )

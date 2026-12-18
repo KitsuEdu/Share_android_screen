@@ -70,8 +70,36 @@
                         </Grid>
 
                         <Border BorderBrush="#94A3B8" BorderThickness="1" Background="#FFFFFF" Padding="10">
-                            <TextBlock Text="Cỡ chữ nhỏ (12.5pt): Kiểm chứng bộ mã hóa H.264 phần cứng và MediaCodec giải mã trên máy tính bảng Samsung Galaxy Tab không bị nhòe màu chroma 4:2:0."
-                                       FontSize="12.5" Foreground="#334155" TextWrapping="Wrap"/>
+                            <StackPanel>
+                                <TextBlock Text="Khu vực kiểm thử an toàn Touch / Trackpad / S Pen (Task 06):"
+                                           FontSize="12.5" FontWeight="Bold" Foreground="#0F172A" Margin="0,0,0,6"/>
+                                <Grid Margin="0,0,0,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Button x:Name="InteractiveTouchTestButton"
+                                            Grid.Column="0"
+                                            Content="Chạm / Click Thử Nghiệm"
+                                            Click="OnInteractiveTouchButtonClick"
+                                            Padding="12,6"
+                                            Background="#2563EB"
+                                            Foreground="#FFFFFF"
+                                            FontWeight="Bold"
+                                            Margin="0,0,10,0"/>
+                                    <TextBox x:Name="InteractiveTouchTextBox"
+                                             Grid.Column="1"
+                                             Text="Ô nhập liệu an toàn (Chạm để đặt focus)"
+                                             VerticalContentAlignment="Center"
+                                             Padding="6,4"
+                                             FontSize="12.5"/>
+                                </Grid>
+                                <TextBlock x:Name="TouchTargetFeedbackText"
+                                           Text="Trạng thái Input: Chờ thao tác cảm ứng hoặc bàn di chuột..."
+                                           FontFamily="Consolas"
+                                           FontSize="12"
+                                           Foreground="#15803D"/>
+                            </StackPanel>
                         </Border>
                     </StackPanel>
                 </Border>

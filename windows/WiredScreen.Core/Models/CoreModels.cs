@@ -239,6 +239,116 @@ public sealed record IndependentCursorShape(
     int HotspotY,
     byte[] BgraPixels);
 
+public enum RemoteInputMode : byte
+{
+    ViewOnly = 0,
+    DirectTouch = 1,
+    Trackpad = 2
+}
+
+public enum TouchContactAction : byte
+{
+    Down = 1,
+    Move = 2,
+    Up = 3,
+    Cancel = 4,
+    HoverMove = 5,
+    HoverExit = 6
+}
+
+public enum TouchToolKind : byte
+{
+    Finger = 0,
+    Stylus = 1,
+    Eraser = 2
+}
+
+public enum RemoteMouseButton : byte
+{
+    Left = 1,
+    Right = 2,
+    Middle = 3
+}
+
+public enum RemoteMouseButtonAction : byte
+{
+    Down = 1,
+    Up = 2,
+    Click = 3,
+    DoubleClick = 4
+}
+
+public sealed record DisplayInputGeometry(
+    ulong DisplayGeneration,
+    string SourceId,
+    string SourceName,
+    DisplaySourceKind SourceKind,
+    int VirtualDesktopLeft,
+    int VirtualDesktopTop,
+    int SourceWidth,
+    int SourceHeight,
+    int StreamWidth,
+    int StreamHeight,
+    int CodedWidth,
+    int CodedHeight,
+    int DpiScalePercent,
+    DisplayOrientationKind Orientation);
+
+public readonly record struct TouchContactSample(
+    ushort PointerId,
+    TouchContactAction Action,
+    TouchToolKind ToolKind,
+    int NormalizedXPermille100, // 0 .. 100_000 across active video content rectangle
+    int NormalizedYPermille100, // 0 .. 100_000 across active video content rectangle
+    ushort PressurePermille,    // 0 .. 1024 (1024 = 100%)
+    ushort ContactRadiusPermille10, // 0 .. 10_000
+    byte Flags);                // bit0 = Primary, bit1 = StylusBarrelButtonPressed
+
+public sealed record TouchFramePacket(
+    uint SequenceNumber,
+    ulong DisplayGeneration,
+    long ClientTimestampUs,
+    TouchContactSample[] Contacts);
+
+public sealed record TouchCancelAllPacket(
+    uint SequenceNumber,
+    ulong DisplayGeneration,
+    byte ReasonCode);
+
+public readonly record struct MouseMovePacket(
+    uint SequenceNumber,
+    ulong DisplayGeneration,
+    int DeltaXSubpixel256, // 1/256 logical pixel fixed-point relative motion
+    int DeltaYSubpixel256,
+    long ClientTimestampUs);
+
+public readonly record struct MouseButtonPacket(
+    uint SequenceNumber,
+    ulong DisplayGeneration,
+    RemoteMouseButton Button,
+    RemoteMouseButtonAction Action,
+    long ClientTimestampUs);
+
+public readonly record struct MouseScrollPacket(
+    uint SequenceNumber,
+    ulong DisplayGeneration,
+    int WheelDeltaX, // Standard Windows WHEEL_DELTA = 120 per notch (high-res fractional supported)
+    int WheelDeltaY,
+    long ClientTimestampUs);
+
+public sealed record InputRuntimeSnapshot(
+    bool IsHostInputAllowed,
+    RemoteInputMode ActiveMode,
+    string ControllingDeviceName,
+    string StatusSummary,
+    int ActiveTouchContacts,
+    int HeldMouseButtonsMask,
+    long TotalTouchFramesProcessed,
+    long TotalMouseEventsProcessed,
+    long DroppedOrRejectedEvents,
+    bool NativeTouchInjectionReady,
+    bool StylusDetectedInSession);
+
 public sealed record HostStreamStatistics(
     double CaptureFps,
     double EncoderFps,

@@ -1,45 +1,43 @@
 # Kiến trúc Hệ thống (ARCHITECTURE)
 
-## 1. Sơ đồ Tổng quan Hệ thống (Phiên bản v0.5 — Low-Latency GPU Pipeline & Independent Cursor)
+## 1. Sơ đồ Tổng quan Hệ thống (Phiên bản v0.6.0 — Stable 60 FPS Video + 165 Hz Cursor + Real-Time Touch Input)
 
 ```mermaid
 flowchart LR
-    subgraph WinPC["Windows Host (.NET 8 / WPF v0.5)"]
-        UI["WiredScreen.App (WPF MVVM + Cursor/Pacing Controls)"]
-        Core["WiredScreen.Core (Framing v1, Cursor 19/20, ArrayPool, HMAC)"]
-        Disp["WiredScreen.Display (Existing + Secured Virtual MttVDD + Pattern)"]
-        Cap["WiredScreen.Capture (DXGI 4-Slot VRAM + 165Hz Cursor + Window)"]
-        Enc["WiredScreen.Encoder (D3D11 VideoProcessor + Async HW MFT + Dedicated Coordinator)"]
-        Trans["WiredScreen.Transport (Priority Coalescing Cursor + 2-Slot Video Loopback)"]
+    subgraph WinPC["Windows Host (.NET 8 / WPF v0.6.0)"]
+        UI["WiredScreen.App (WPF MVVM + Input Permission Gate)"]
+        Core["WiredScreen.Core (Framing v1, Cursor 19/20, Input 21..32, HMAC)"]
+        Disp["WiredScreen.Display (Physical + DP Dummy Plug + Snapshot)"]
+        Cap["WiredScreen.Capture (DXGI Isolated Staging + 165Hz Cursor + Window)"]
+        Enc["WiredScreen.Encoder (CPU Bilinear 4-Slot Ring + Async HW H.264)"]
+        Inp["WiredScreen.Input (InjectTouchInput + Trackpad SendInput + CoordinateMapper)"]
+        Trans["WiredScreen.Transport (Loopback 127.0.0.1:38451 Priority Multiplexer)"]
         UI --> Core
         UI --> Disp
         UI --> Cap
         UI --> Enc
+        UI --> Inp
         UI --> Trans
-        Disp --> Core
-        Cap --> Core
-        Cap --> Disp
-        Enc --> Core
-        Trans --> Core
+        Inp --> Core
+        Inp --> Trans
     end
 
     subgraph UsbLink["Kênh truyền Cáp USB (100% Offline)"]
         AdbTunnel["ADB Reverse Tunnel (tcp:38451 -> 127.0.0.1:38451)"]
     end
 
-    subgraph AndroidTab["Android Client (Kotlin / Compose / MediaCodec v0.5)"]
-        Act["MainActivity (Fullscreen SurfaceView + CursorOverlayView + 60Hz Mode)"]
-        Diag["DeviceDiagnosticsCollector (MediaCodecList, Display, Battery)"]
-        Client["UsbLoopbackClient (Direct Cursor Sink + Socket + Stats)"]
+    subgraph AndroidTab["Android Client (Kotlin / Compose / MediaCodec v0.6.0)"]
+        Act["MainActivity (Fullscreen SurfaceView + CursorOverlay + Floating Input Menu)"]
+        Touch["TouchInputController (GestureProcessor + S Pen + Trackpad + Sender)"]
+        Client["UsbLoopbackClient (Socket + Video + Cursor + Binary Input)"]
         Dec["H264SurfaceDecoder (Immediate 0L Render + OnFrameRenderedListener)"]
-        Proto["WireProtocol (24B Header + Video 16B + Binary Cursor 19/20)"]
-        Act --> Diag
+        Act --> Touch
         Act --> Client
+        Touch --> Client
         Client --> Dec
-        Client --> Proto
     end
 
-    Trans <-->|"Priority Cursor + Raw H.264 Annex-B"| AdbTunnel
+    Trans <-->|"Down: H.264 + 165Hz Cursor | Up: Binary Multi-Touch & Trackpad"| AdbTunnel
     AdbTunnel <-->|"USB Bulk Endpoints"| Client
 ```
 
@@ -67,8 +65,13 @@ flowchart LR
    - `VideoStreamingCoordinator`: Tách 3 luồng (`Cursor 165 Hz`, `Capture -> 1-slot Latest-Frame-Wins`, `Dedicated MTA + MMCSS Encode`), điều nhịp bằng `CreateWaitableTimerExW(HIGH_RESOLUTION)` + tắt `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION`, hỗ trợ `Adaptive FPS` & `Fixed FPS` và đo `P50/P95/P99`.
 5. **`WiredScreen.Transport` *(Nâng cấp Kênh Cursor Ưu tiên — Task 05A)***:
    - `AdbClient` & `AdbReverseLoopbackTransport`: Máy chủ `127.0.0.1:38451` (`TCP_NODELAY`, buffer `256 KB` chống bufferbloat), kênh ưu tiên gộp tọa độ chuột mới nhất (`CURSOR_STATE = 19` / `CURSOR_SHAPE = 20`) xả trước hàng đợi video giới hạn `2` khung (`BoundedChannel(2)`).
-6. **`WiredScreen.App` & `WiredScreen.Tests`**:
-   - Ứng dụng WPF tiếng Việt kèm `SyntheticTestWindow` và bộ kiểm thử tự động xUnit bao phủ từ tầng framing tới live H.264 streaming.
+6. **`WiredScreen.Input` *(Mới — Task 06)***:
+   - `CoordinateMapper`: Biến đổi chính xác 3 không gian tọa độ (`Android SurfaceView -> Video Active Content Fit-Center -> Windows Per-Monitor Physical Virtual Desktop`), hỗ trợ tọa độ âm, DPI 100%/125%/150%+ và từ chối điểm chạm trên black bars.
+   - `TouchInjectionService`: Tiêm cảm ứng đa điểm nguyên bản (tối đa 10 ngón + S Pen pressure/hover) qua `InitializeTouchInjection` + `InjectTouchInput` không cần quyền Admin và không gọi `SetCursorPos`.
+   - `MouseInjectionService`: Tiêm chuột tương đối sub-pixel & cuộn 2 chiều cho chế độ `Trackpad` qua Win32 `SendInput`, kẹp chặt con trỏ trong biên màn hình đang phát.
+   - `InputController`, `InputSessionManager`, `InputStateTracker` & `InputDiagnostics`: Thực thi cổng quyền điều khiển do Windows Host quyết định (mặc định `View Only` tắt quyền) và tự động hủy mọi contact/nhả mọi nút chuột ảo khi ngắt cáp USB, đổi màn hình hoặc tắt quyền.
+7. **`WiredScreen.App` & `WiredScreen.Tests`**:
+   - Ứng dụng WPF tiếng Việt kèm bảng *"Điều khiển từ tablet"*, `SyntheticTestWindow` có nút/ô nhập liệu kiểm thử an toàn và bộ **32 bài kiểm thử tự động xUnit**.
 
 ---
 

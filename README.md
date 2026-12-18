@@ -2,9 +2,10 @@
 
 **WiredScreen** là giải pháp phần mềm cá nhân biến máy tính bảng Android thành **màn hình mở rộng độc lập (Extend Display)** cho máy tính Windows thông qua **một sợi cáp USB Type-C duy nhất**, hoạt động **100% offline** với mã hóa/giải mã phần cứng H.264 độ trễ thấp.
 
-> **Trạng thái hiện tại (`v0.4.0` — Task 04D.1):**
-> - Người dùng đã nghiệm thu thành công trực tiếp trên phần cứng thật cả **4 cấp độ**: **Level 1 (Test Pattern)**, **Level 2 (Cửa sổ Windows thực tế)**, **Level 3 (Mirror màn hình chính Windows)** và **Level 4 (Mirror màn hình phụ vật lý)** ở `30 FPS` & `60 FPS` (`AMDh264Encoder` -> `127.0.0.1:38451` ADB USB -> `c2.exynos.h264.decoder` -> `Fullscreen SurfaceView`).
-> - Đã hoàn tất **khóa phiên bản an toàn (Version Pinning `26.12.3` / commit `baae153a41ab5f2fae47a29268456116ecc12599`)**, công cụ xác minh chữ ký & catalog offline (`verify-vdd-package.ps1`), hệ thống **Display Backup & Recovery** (`recover-display.ps1` chế độ Dry Run mặc định) và bảng sẵn sàng **Level 5 (Extend Display — Màn hình thứ 3)** để triển khai an toàn trên PC cá nhân ở nhà (`Core i5-12400F + RTX 4060 + Galaxy Tab A9`).
+> **Trạng thái hiện tại (`v0.6.0` — Task 06: Touch Input & Gesture Control):**
+> - Người dùng đã trực tiếp nghiệm thu đường ống truyền hình ảnh **`v0.5.1-stable-baseline`** đạt độ mượt **~99% so với màn hình vật lý** (`60 FPS` Hardware H.264 + `165 Hz` Independent Cursor qua USB Loopback `127.0.0.1:38451`, CPU đỉnh khi phát YouTube 4K chỉ ~`6.5%`).
+> - Đã hoàn thiện hệ thống **Điều khiển Cảm ứng & Cử chỉ Thời gian Thực (`v0.6.0`)** với 3 chế độ (**Chỉ xem — mặc định an toàn**, **Cảm ứng trực tiếp đa điểm `InitializeTouchInjection` + hỗ trợ S Pen**, và **Bàn di chuột `Trackpad`**), ánh xạ 3 không gian tọa độ chính xác `≤ 1 px` và chống kẹt tuyệt đối khi rút cáp USB.
+> - Phương án tạo màn hình mở rộng thứ 3 chính thức tại nhà được chốt là **DisplayPort Dummy Plug** trên GPU RTX 4060 (Windows nhận diện trực tiếp như màn hình vật lý chuẩn, không cần cài driver màn hình ảo bên thứ ba).
 
 ---
 
@@ -32,16 +33,17 @@ WiredScreen/
 ├── README.md                 # Hướng dẫn thiết lập, build, phát hình & chuyển sang PC ở nhà
 ├── CHANGELOG.md              # Lịch sử phiên bản (v0.1.0 -> v0.4.0)
 ├── .gitignore                # Loại trừ build cache, .local/, binary bên thứ ba & snapshot cá nhân
-├── windows/                  # WiredScreen Host (.NET 8 LTS, WPF, DXGI, Media Foundation, CCD)
+├── windows/                  # WiredScreen Host (.NET 8 LTS, WPF, DXGI, Media Foundation, Win32 Pointer/SendInput)
 │   ├── WiredScreen.sln
 │   ├── WiredScreen.Core/
-│   ├── WiredScreen.Display/  # ExistingDisplay + VirtualDisplay + VddPackageVerifier + SnapshotService
-│   ├── WiredScreen.Capture/
-│   ├── WiredScreen.Encoder/
+│   ├── WiredScreen.Display/  # ExistingDisplay (Physical + DP Dummy Plug) + SnapshotService
+│   ├── WiredScreen.Capture/  # DXGI Desktop Duplication + 165 Hz Independent Cursor + Window Capture
+│   ├── WiredScreen.Encoder/  # Hardware H.264 + 60 FPS High-Res Pacing Coordinator
+│   ├── WiredScreen.Input/    # Native Multi-Touch Injection, Trackpad, CoordinateMapper & Anti-Stuck Tracker
 │   ├── WiredScreen.Transport/
 │   ├── WiredScreen.App/
-│   └── WiredScreen.Tests/    # 18 bài kiểm thử tự động xUnit
-├── android/                  # WiredScreen Client (Kotlin, Compose, MediaCodec, SurfaceView)
+│   └── WiredScreen.Tests/    # 32 bài kiểm thử tự động xUnit
+├── android/                  # WiredScreen Client (Kotlin, Compose, MediaCodec, SurfaceView, CursorOverlay, Touch/Trackpad)
 ├── third-party/              # Metadata khóa phiên bản, SHA256SUMS, LICENSE & tài liệu bảo mật VDD
 │   └── virtual-display-driver/
 ├── scripts/                  # Script PowerShell 5.1+ (build, deploy, verify-vdd-package, recover-display)

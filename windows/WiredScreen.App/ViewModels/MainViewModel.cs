@@ -16,6 +16,7 @@ using WiredScreen.Core.Services;
 using WiredScreen.Display;
 using WiredScreen.Encoder;
 using WiredScreen.Encoder.Streaming;
+using WiredScreen.Input;
 using WiredScreen.Transport.Adb;
 using WiredScreen.Transport.Usb;
 
@@ -24,6 +25,7 @@ namespace WiredScreen.App.ViewModels;
 public sealed record ResolutionOption(string DisplayName, int Width, int Height, bool UseSourceNative = false);
 public sealed record FpsOption(string DisplayName, int Fps);
 public sealed record BitrateOption(string DisplayName, int BitrateBps);
+public sealed record InputModeOption(string DisplayName, RemoteInputMode Mode);
 
 public sealed class RelayCommand : ICommand
 {
@@ -79,6 +81,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private readonly IPerformanceMonitor _perfMonitor;
     private readonly DisplaySourceCatalog _displayCatalog;
     private readonly VideoStreamingCoordinator _streamingCoordinator;
+    private readonly InputController _inputController;
     private readonly Queue<string> _logRing = new(MaxLogLines);
 
     private SyntheticTestWindow? _testWindow;
@@ -92,6 +95,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private EncoderSelectionOption _selectedEncoderOption;
     private CursorModeOption _selectedCursorModeOption;
     private FramePacingOption _selectedFramePacingOption;
+    private InputModeOption _selectedInputModeOption;
+    private bool _isTabletInputAllowed;
+    private bool _suppressInputControlFeedback;
 
     private string _adbStatusText = "Đang kiểm tra ADB...";
     private string _gpuInfoText = "Đang kiểm tra GPU...";
@@ -107,6 +113,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private string _virtualDriverStatusText = "Đang kiểm tra trạng thái Virtual Display Driver...";
     private string _level5ReadinessBadgeText = "Chưa có driver";
     private string _level5DetailsText = "Đang kiểm tra gói khóa phiên bản 26.12.3...";
+    private string _inputControllingDeviceText = "Chưa cấp quyền";
+    private string _inputStatusText = "Đang khóa điều khiển (Chỉ xem — Tích 'Cho phép điều khiển từ tablet' khi cần thao tác)";
     private string _logText = string.Empty;
     private bool _isBusy;
     private HardwareDiagnosticsReport? _lastHwReport;
@@ -164,6 +172,13 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         new("Fixed FPS (Cố định tốc độ để Benchmark)", FramePacingMode.Fixed)
     ];
 
+    public ObservableCollection<InputModeOption> InputModeOptions { get; } =
+    [
+        new("Chỉ xem (View Only — Mặc định)", RemoteInputMode.ViewOnly),
+        new("Cảm ứng trực tiếp (Direct Touch)", RemoteInputMode.DirectTouch),
+        new("Bàn di chuột (Trackpad)", RemoteInputMode.Trackpad)
+    ];
+
     public RelayCommand RefreshDevicesCommand { get; }
     public RelayCommand RefreshDisplaysCommand { get; }
     public RelayCommand OpenTestWindowCommand { get; }
@@ -177,6 +192,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     public RelayCommand SaveDisplaySnapshotCommand { get; }
     public RelayCommand DryRunDisplayRecoveryCommand { get; }
     public RelayCommand OpenLevel5SetupGuideCommand { get; }
+    public RelayCommand EmergencyStopInputCommand { get; }
     public RelayCommand ClearLogsCommand { get; }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -190,6 +206,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         _perfMonitor = new PerformanceMonitor();
         _displayCatalog = new DisplaySourceCatalog();
         _streamingCoordinator = new VideoStreamingCoordinator(_transport, _perfMonitor);
+        _inputController = new InputController(_transport);
 
         _selectedProfile = Profiles[0];
         _selectedResolution = ResolutionOptions[0]; // Auto Fit
@@ -198,6 +215,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         _selectedEncoderOption = EncoderOptions[0]; // Auto Hardware
         _selectedCursorModeOption = CursorModeOptions[0];   // Auto Independent Cursor
         _selectedFramePacingOption = FramePacingOptions[0]; // Adaptive FPS
+        _selectedInputModeOption = InputModeOptions[0];     // View Only mặc định an toàn
+        _isTabletInputAllowed = false;                      // Luôn mặc định tắt quyền điều khiển!
 
         _transport.LogEmitted += (_, msg) => AppendLog(msg);
         _transport.StateChanged += (_, st) => RunOnUi(() => ApplyTransportState(st));
@@ -234,6 +253,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         };
 
         _streamingCoordinator.LogEmitted += (_, msg) => AppendLog(msg);
+        _inputController.LogEmitted += (_, msg) => AppendLog(msg);
+        _inputController.StateChanged += (_, snap) =>
+        {
+            RunOnUi(() => ApplyInputRuntimeSnapshotToUi(snap));
+        };
         _streamingCoordinator.StreamingStateChanged += (_, streaming) =>
         {
             RunOnUi(() =>
@@ -246,6 +270,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                 }
                 else
                 {
+                    _ = _inputController.NotifyStreamStoppedAsync("Streaming state became inactive");
                     if (_transport.IsClientAuthenticated)
                     {
                         CurrentState = ConnectionState.Connected;
@@ -306,6 +331,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         SaveDisplaySnapshotCommand = new RelayCommand(SaveBaselineDisplaySnapshotAsync, () => !IsBusy);
         DryRunDisplayRecoveryCommand = new RelayCommand(RunDryRunDisplayRecoveryAsync, () => !IsBusy);
         OpenLevel5SetupGuideCommand = new RelayCommand(OpenLevel5SetupGuideAsync, () => !IsBusy);
+        EmergencyStopInputCommand = new RelayCommand(
+            () => _inputController.EmergencyStopInputAsync("Người dùng nhấn 'Ngắt điều khiển ngay' trên Windows Host"),
+            () => IsTabletInputAllowed || _inputController.GetSnapshot().ActiveTouchContacts > 0 || _inputController.GetSnapshot().HeldMouseButtonsMask != 0);
         ClearLogsCommand = new RelayCommand(() =>
         {
             _logRing.Clear();
@@ -316,9 +344,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
     private void OnSystemDisplaySettingsChanged(object? sender, EventArgs e)
     {
+        _ = _inputController.NotifyStreamStoppedAsync("Windows display topology changed");
         RunOnUi(() =>
         {
-            AppendLog("Phát hiện thay đổi cấu hình màn hình Windows. Đang tự động cập nhật danh sách nguồn hiển thị...");
+            AppendLog("Phát hiện thay đổi cấu hình màn hình Windows. Đã hủy các điểm chạm cũ và cập nhật danh sách nguồn hiển thị...");
             RefreshDisplaySources();
         });
     }
@@ -450,6 +479,44 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         set { _selectedFramePacingOption = value; OnPropertyChanged(); }
     }
 
+    public bool IsTabletInputAllowed
+    {
+        get => _isTabletInputAllowed;
+        set
+        {
+            if (_isTabletInputAllowed != value)
+            {
+                _isTabletInputAllowed = value;
+                OnPropertyChanged();
+                RefreshCommandStates();
+                if (!_suppressInputControlFeedback)
+                {
+                    _ = _inputController.SetHostInputPermissionAsync(value, "Người dùng gạt ô 'Cho phép điều khiển từ tablet'");
+                }
+            }
+        }
+    }
+
+    public InputModeOption SelectedInputModeOption
+    {
+        get => _selectedInputModeOption;
+        set
+        {
+            if (!Equals(_selectedInputModeOption, value) && value is not null)
+            {
+                _selectedInputModeOption = value;
+                OnPropertyChanged();
+                if (!_suppressInputControlFeedback)
+                {
+                    _ = _inputController.SetActiveModeFromHostAsync(value.Mode, "Người dùng chọn chế độ trên Windows Host");
+                }
+            }
+        }
+    }
+
+    public string InputControllingDeviceText { get => _inputControllingDeviceText; private set { _inputControllingDeviceText = value; OnPropertyChanged(); } }
+    public string InputStatusText { get => _inputStatusText; private set { _inputStatusText = value; OnPropertyChanged(); } }
+
     public bool IsBusy
     {
         get => _isBusy;
@@ -484,7 +551,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     {
         IsBusy = true;
         CurrentState = ConnectionState.Initializing;
-        AppendLog("Khởi động WiredScreen Host v0.5.1 (Safe Low-Latency Pipeline: Hardware H.264 + 60 FPS Pacing + 165 Hz Independent Cursor)...");
+        AppendLog("Khởi động WiredScreen Host v0.6.0 (Touch Input & Gesture Control + 60 FPS Hardware H.264 + 165 Hz Independent Cursor)...");
         if (CrashDiagnosticsService.WasPreviousSessionAbortedDuringStreamInit)
         {
             AppendLog($"[KHÔI PHỤC AN TOÀN] Phát hiện phiên trước dừng đột ngột tại [{CrashDiagnosticsService.PreviousAbortedStageSummary}]. Đã kích hoạt Safe Pipeline (CPU Bilinear + Hardware H.264).");
@@ -766,6 +833,28 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                 preferredEncoderId: encoderId,
                 cursorMode: SelectedCursorModeOption.Mode,
                 pacingMode: SelectedFramePacingOption.Mode);
+
+            if (_streamingCoordinator.ActiveConfiguration is { } activeCfg)
+            {
+                (int targetLeft, int targetTop, int targetSrcW, int targetSrcH) = ResolveTargetDesktopBounds(chosenSource, activeCfg.SourceWidth, activeCfg.SourceHeight);
+                var inputGeom = new DisplayInputGeometry(
+                    DisplayGeneration: _streamingCoordinator.CurrentStreamGeneration,
+                    SourceId: chosenSource.Id,
+                    SourceName: chosenSource.DisplayName,
+                    SourceKind: chosenSource.Kind,
+                    VirtualDesktopLeft: targetLeft,
+                    VirtualDesktopTop: targetTop,
+                    SourceWidth: targetSrcW,
+                    SourceHeight: targetSrcH,
+                    StreamWidth: activeCfg.StreamWidth,
+                    StreamHeight: activeCfg.StreamHeight,
+                    CodedWidth: activeCfg.CodedWidth,
+                    CodedHeight: activeCfg.CodedHeight,
+                    DpiScalePercent: chosenSource.DpiScalePercent,
+                    Orientation: chosenSource.Orientation);
+
+                await _inputController.NotifyStreamStartedAsync(inputGeom, TabletNameText);
+            }
         }
         catch (Exception ex)
         {
@@ -1040,6 +1129,62 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         SaveDisplaySnapshotCommand.RaiseCanExecuteChanged();
         DryRunDisplayRecoveryCommand.RaiseCanExecuteChanged();
         OpenLevel5SetupGuideCommand.RaiseCanExecuteChanged();
+        EmergencyStopInputCommand.RaiseCanExecuteChanged();
+    }
+
+    private void ApplyInputRuntimeSnapshotToUi(InputRuntimeSnapshot snap)
+    {
+        _suppressInputControlFeedback = true;
+        try
+        {
+            if (_isTabletInputAllowed != snap.IsHostInputAllowed)
+            {
+                _isTabletInputAllowed = snap.IsHostInputAllowed;
+                OnPropertyChanged(nameof(IsTabletInputAllowed));
+            }
+
+            InputModeOption? matchMode = InputModeOptions.FirstOrDefault(m => m.Mode == snap.ActiveMode);
+            if (matchMode is not null && !Equals(_selectedInputModeOption, matchMode))
+            {
+                _selectedInputModeOption = matchMode;
+                OnPropertyChanged(nameof(SelectedInputModeOption));
+            }
+        }
+        finally
+        {
+            _suppressInputControlFeedback = false;
+        }
+
+        InputControllingDeviceText = snap.IsHostInputAllowed ? TabletNameText : "Đang khóa điều khiển";
+        InputStatusText = snap.StatusSummary;
+        RefreshCommandStates();
+    }
+
+    private (int Left, int Top, int Width, int Height) ResolveTargetDesktopBounds(DisplaySourceDescriptor source, int fallbackWidth, int fallbackHeight)
+    {
+        if (source.Kind == DisplaySourceKind.SyntheticTestWindow && _testWindow is not null && _testWindow.IsLoaded)
+        {
+            if (GetWindowRect(_testWindow.Hwnd, out WIN32_RECT r))
+            {
+                int w = Math.Max(64, r.Right - r.Left);
+                int h = Math.Max(64, r.Bottom - r.Top);
+                return (r.Left, r.Top, w, h);
+            }
+        }
+
+        return (source.DesktopLeft, source.DesktopTop, Math.Max(1, fallbackWidth), Math.Max(1, fallbackHeight));
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetWindowRect(nint hWnd, out WIN32_RECT lpRect);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct WIN32_RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
     }
 
     private void RunOnUi(Action action)
@@ -1066,6 +1211,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
 
         await _streamingCoordinator.DisposeAsync();
+        _inputController.Dispose();
         await _transport.DisposeAsync();
     }
 }

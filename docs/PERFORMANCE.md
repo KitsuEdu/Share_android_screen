@@ -57,6 +57,13 @@
 3. **Nhánh Dự phòng `CPU Fallback` (`BgraToNv12Converter` Bilinear + 4-Slot Pooled `IMFSample` — Đang Kích hoạt Mặc định trong `v0.5.1`)**:
    - Trong `Task 05A.1` (`v0.5.1`), do nhánh chia sẻ trực tiếp cùng một `ID3D11Device` giữa luồng Capture `CopyResource` và các luồng C++ nội bộ của `AMDh264Encoder` gây xung đột bộ nhớ native (`BUG-012`: `0xC0000005` / `0xC0000374`), cờ `EnableExperimentalGpuZeroReadback` đã được đặt mặc định về `false` (**`PENDING FIX`**).
    - Nhờ giữ nguyên toàn bộ bộ điều nhịp `60 FPS` High-Res Waitable Timer, tắt `IgnoreTimerResolution`, `Dedicated MTA + MMCSS`, kênh **Independent Cursor `165 Hz`** và **Adaptive FPS**, đường ống an toàn `CPU Staging + Bilinear BT.709 (4-Slot Ring) -> Hardware AMDh264Encoder` vẫn đạt chuẩn **`60.1 – 61.1 FPS` thực tế trên Samsung Galaxy Tab S9 FE** (`Capture = ~2.8 ms`, `CPU Bilinear CSC = ~1.7 – 3.2 ms`, `Encode = ~6.1 – 8.2 ms`, `0` crash qua nhiều chu kỳ Start/Stop liên tiếp).
+   - Người dùng đã trực tiếp nghiệm thu trên desktop thực tế (kể cả khi phát video YouTube 4K), đánh giá độ mượt đạt **~99% so với màn hình vật lý** với mức tải **CPU đỉnh ~`6.5%`** và **RAM Windows Host ~`173.6 MB`**.
+4. **Kiểm chứng Không Hồi quy Hiệu năng sau khi Bổ sung Hệ thống Cảm ứng Đa điểm (`v0.6.0` — Task 06)**:
+   - Đường ống truyền video và con trỏ chuột độc lập `v0.5.1-stable-baseline` được giữ nguyên 100% (`EnableExperimentalGpuZeroReadback = false`).
+   - Toàn bộ gói điều khiển cảm ứng (`TOUCH_FRAME` nhị phân `22B + N*18B`) và bàn di chuột (`MOUSE_MOVE` `28B`, `MOUSE_BUTTON` `22B`, `MOUSE_SCROLL` `28B`) đi qua luồng I/O tách biệt có gộp trạng thái `MOVE` (`Coalescing`), chiếm băng thông không đáng kể (`< 0.08 Mbps` ngay cả khi vuốt đa điểm ở `120–240 Hz`).
+   - Kết quả đo trực tiếp qua cáp USB với **Samsung Galaxy Tab S9 FE (`SM-X510`, APK `v0.6.0`)** ở cấu hình `1920x1080 -> 1340x800 @ 60 FPS (15 Mbps)`:
+     - Windows Host: **`Output FPS = 60.1 FPS`**, `Video Queue Depth = 1`, `CPU = 13.1%` (khi chạy nguồn Test Pattern tự vẽ 1080p) / `~1–6.5%` (DXGI Desktop), `0` crash.
+     - Android Tab S9 FE: **`Received = 62.1 FPS` / `Decoded = 60.1 FPS` / `Rendered = 60.1 FPS`** (`c2.exynos.h264.decoder`, `RAM PSS = 151.1 MB`).
 
 ---
 

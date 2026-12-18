@@ -1,11 +1,13 @@
 package com.wiredscreen.client.transport
 
+import android.content.Context
 import android.os.Debug
 import android.view.Surface
 import com.wiredscreen.client.decoder.DecoderMetricsSnapshot
 import com.wiredscreen.client.decoder.H264SurfaceDecoder
 import com.wiredscreen.client.decoder.RemoteStreamConfig
 import com.wiredscreen.client.diagnostics.DeviceDiagnosticsSnapshot
+import com.wiredscreen.client.input.TouchInputController
 import com.wiredscreen.client.protocol.CursorShapePacket
 import com.wiredscreen.client.protocol.CursorStatePacket
 import com.wiredscreen.client.protocol.VideoFrameFlags
@@ -67,12 +69,19 @@ data class ClientSessionTelemetry(
 )
 
 class UsbLoopbackClient(
+    context: Context,
     private val port: Int = WireProtocol.DEFAULT_LOOPBACK_PORT
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val msgIdCounter = AtomicLong(1L)
     private val writeLock = Any()
     private var lastKeyframeReqMs: Long = 0L
+
+    val touchInputController = TouchInputController(
+        context = context.applicationContext,
+        rawFrameWriter = { msgType, payload -> sendRawFrameThreadSafe(msgType, payload) },
+        jsonFrameWriter = { msgType, json -> sendJsonFrameThreadSafe(msgType, json) }
+    )
 
     private val _telemetry = MutableStateFlow(ClientSessionTelemetry())
     val telemetry: StateFlow<ClientSessionTelemetry> = _telemetry.asStateFlow()
@@ -190,6 +199,7 @@ class UsbLoopbackClient(
         scope.launch {
             statsReporterJob?.cancel()
             statsReporterJob = null
+            touchInputController.onSessionDisconnected()
             videoDecoder.stopAll()
             resetIndependentCursorState()
 
@@ -240,6 +250,28 @@ class UsbLoopbackClient(
             } catch (ex: Exception) {
                 appendLog("Lỗi gửi Ping: ${ex.message}")
             }
+        }
+    }
+
+    private fun sendRawFrameThreadSafe(type: WireMessageType, payload: ByteArray) {
+        val sock = activeSocket ?: return
+        if (sock.isClosed || !sock.isConnected || _telemetry.value.state != ClientConnectionState.CONNECTED) return
+        try {
+            synchronized(writeLock) {
+                WireProtocol.writeFrame(sock.getOutputStream(), type, nextId(), payload)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun sendJsonFrameThreadSafe(type: WireMessageType, json: JSONObject) {
+        val sock = activeSocket ?: return
+        if (sock.isClosed || !sock.isConnected || _telemetry.value.state != ClientConnectionState.CONNECTED) return
+        try {
+            synchronized(writeLock) {
+                WireProtocol.writeJsonFrame(sock.getOutputStream(), type, nextId(), json)
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -357,7 +389,7 @@ class UsbLoopbackClient(
             val authTag = WireProtocol.computeSessionProofHex(nonceHex, "AndroidClient", "CLIENT_HELLO")
             val helloJson = JSONObject()
                 .put("appName", "WiredScreen Android Client")
-                .put("appVersion", "0.5.0")
+                .put("appVersion", "0.6.0")
                 .put("role", "AndroidClient")
                 .put("protocolId", WireProtocol.PROTOCOL_IDENTIFIER)
                 .put("nonceHex", nonceHex)
@@ -429,6 +461,7 @@ class UsbLoopbackClient(
                 WireProtocol.writeJsonFrame(output, WireMessageType.CAPABILITIES, nextId(), capsJson)
             }
 
+            touchInputController.onSessionAuthenticated(sessionId)
             startPeriodicStatsReporter(sessionId)
 
             while (true) {
@@ -442,6 +475,7 @@ class UsbLoopbackClient(
         } finally {
             statsReporterJob?.cancel()
             statsReporterJob = null
+            touchInputController.onSessionDisconnected()
             videoDecoder.stopAll()
             resetIndependentCursorState()
             closeSocketQuietly()
@@ -499,6 +533,13 @@ class UsbLoopbackClient(
                     sourceHeight = j.optInt("sourceHeight", h)
                 )
                 videoDecoder.updateStreamConfig(cfg)
+                touchInputController.onDisplayGeometryUpdated(
+                    displayGeneration = cfg.streamGeneration,
+                    streamW = cfg.width,
+                    streamH = cfg.height,
+                    srcW = cfg.sourceWidth,
+                    srcH = cfg.sourceHeight
+                )
                 appendLog("Nhận cấu hình Video: ${cfg.width}x${cfg.height} (Nguồn ${cfg.sourceWidth}x${cfg.sourceHeight}) @ ${cfg.fps}fps (${cfg.hostEncoderName}) từ '${cfg.sourceName}'.")
                 updateTelemetry {
                     it.copy(
@@ -526,6 +567,7 @@ class UsbLoopbackClient(
             WireMessageType.STREAM_STOP -> {
                 val reason = runCatching { JSONObject(frame.payloadUtf8()).optString("reason") }.getOrDefault("")
                 appendLog("Windows dừng phát hình: $reason")
+                touchInputController.onHostInputResetReceived("Stream stopped: $reason")
                 videoDecoder.stopAll()
                 resetIndependentCursorState()
                 updateTelemetry {
@@ -534,6 +576,52 @@ class UsbLoopbackClient(
                         statusMessage = "Đã dừng phát hình — Sẵn sàng chờ luồng video tiếp theo"
                     )
                 }
+            }
+
+            WireMessageType.INPUT_CAPABILITIES -> Unit
+
+            WireMessageType.DISPLAY_GEOMETRY -> {
+                val j = JSONObject(frame.payloadUtf8())
+                val gen = j.optLong("displayGeneration", 1L)
+                val stW = j.optInt("streamWidth", _telemetry.value.streamWidth)
+                val stH = j.optInt("streamHeight", _telemetry.value.streamHeight)
+                val srW = j.optInt("sourceWidth", _telemetry.value.sourceWidth)
+                val srH = j.optInt("sourceHeight", _telemetry.value.sourceHeight)
+                touchInputController.onDisplayGeometryUpdated(gen, stW, stH, srW, srH)
+            }
+
+            WireMessageType.INPUT_ENABLE -> {
+                val j = JSONObject(frame.payloadUtf8())
+                val mode = j.optString("activeMode", "DirectTouch")
+                val reason = j.optString("reason", "")
+                touchInputController.onHostInputPermissionReceived(true, mode, reason)
+                appendLog("[Input] Windows Host đã CHO PHÉP điều khiển từ tablet ($mode).")
+            }
+
+            WireMessageType.INPUT_DISABLE -> {
+                val j = JSONObject(frame.payloadUtf8())
+                val mode = j.optString("activeMode", "ViewOnly")
+                val reason = j.optString("reason", "")
+                touchInputController.onHostInputPermissionReceived(false, mode, reason)
+                appendLog("[Input] Windows Host đang KHÓA điều khiển từ tablet ($reason).")
+            }
+
+            WireMessageType.INPUT_MODE_CHANGED -> {
+                val j = JSONObject(frame.payloadUtf8())
+                val mode = j.optString("mode", "ViewOnly")
+                val allowed = j.optBoolean("hostInputAllowed", false)
+                touchInputController.onHostModeChangedReceived(mode, allowed)
+                appendLog("[Input] Đồng bộ chế độ điều khiển: $mode (Allowed=$allowed).")
+            }
+
+            WireMessageType.INPUT_STATE_RESET -> {
+                val reason = runCatching { JSONObject(frame.payloadUtf8()).optString("reason") }.getOrDefault("")
+                touchInputController.onHostInputResetReceived(reason)
+            }
+
+            WireMessageType.INPUT_ERROR -> {
+                val msg = runCatching { JSONObject(frame.payloadUtf8()).optString("message") }.getOrDefault("")
+                appendLog("[Input Error] $msg")
             }
 
             WireMessageType.CURSOR_SHAPE -> {
