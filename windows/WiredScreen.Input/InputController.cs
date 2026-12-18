@@ -7,13 +7,20 @@ using WiredScreen.Core.Protocol;
 namespace WiredScreen.Input;
 
 /// <summary>
-/// Bộ điều phối Input trung tâm phía Windows Host (Task 06 — <c>v0.6.0</c>):
-/// - Mặc định luôn ở chế độ <see cref="RemoteInputMode.ViewOnly"/> và **TẮT quyền điều khiển** (<c>IsHostInputAllowed = false</c>, không lưu ngầm quyền điều khiển sang lần mở sau).
-/// - Khi người dùng chủ động bật "Cho phép điều khiển từ tablet" và chọn chế độ <c>Direct Touch</c> hoặc <c>Trackpad</c> (trên PC hoặc từ menu nổi Android):
-///   + <c>Direct Touch</c>: Gọi <see cref="TouchInjectionService"/> (<c>InjectTouchInput</c> đa điểm nguyên bản, không đụng <c>SetCursorPos</c>).
-///   + <c>Trackpad</c>: Gọi <see cref="MouseInjectionService"/> (<c>SendInput</c> kẹp chặt trong biên màn hình đang streaming).
-/// - Chống kẹt tuyệt đối: tự động hủy mọi touch contact &amp; nhả mọi mouse button do WiredScreen ấn khi ngắt USB, dừng stream, đổi màn hình nguồn,
-///   đổi chế độ điều khiển, tắt quyền điều khiển, đóng ứng dụng hoặc khi luồng USB im lặng quá 6 giây (watchdog không ảnh hưởng thao tác nhấn giữ hợp lệ vì Heartbeat chạy mỗi 2.5 giây!).
+/// Bộ điều phối Input trung tâm phía Windows Host (Task 06A — <c>v0.6.1</c>):
+/// - UX-01 &amp; Bảo mật Host-Authoritative:
+///   + Lựa chọn chế độ thống nhất 3 trạng thái trên Windows (<c>Chỉ xem</c> / <c>Cảm ứng trực tiếp</c> / <c>Bàn di chuột</c>):
+///     chọn <c>Chỉ xem</c> đồng nghĩa thu hồi quyền điều khiển (<c>IsHostInputAllowed = false</c>) và giải phóng toàn bộ contact/nút chuột;
+///     chọn <c>Cảm ứng trực tiếp</c> hoặc <c>Bàn di chuột</c> trên Windows là hành động cấp quyền tường minh của người dùng cho phiên hiện tại.
+///   + Android Client **không bao giờ** có thể tự nâng quyền từ <c>Chỉ xem</c> sang chế độ có điều khiển nếu Windows Host đang ở <c>Chỉ xem</c>;
+///     khi Windows đã cấp quyền, Android có thể tạm ngừng về <c>Chỉ xem</c> từ menu ẩn 3 ngón rồi bật lại chế độ điều khiển mà không cần ra PC,
+///     nhưng nếu người dùng trên Windows đã chủ động chuyển về <c>Chỉ xem</c> (thu hồi quyền), mọi yêu cầu bật lại từ Android đều bị từ chối!
+/// - Khắc phục triệt để BUG-03 (Touch Input Lost After App Resume):
+///   + Tách <c>IsHostStreamingActive</c> khỏi kết nối socket tạm thời: khi Android bấm Home / Recent Apps / tắt màn hình rồi quay lại
+///     (<c>ConnectionState.Reconnecting -> Connected</c> với xác thực HMAC mới), Host giải phóng sạch contact cũ khi mất kết nối
+///     và **tự động đồng bộ lại ngay** <c>INPUT_CAPABILITIES + DISPLAY_GEOMETRY + INPUT_ENABLE/INPUT_DISABLE + INPUT_MODE_CHANGED</c>
+///     ngay khi phiên mới xác thực xong (hoặc khi nhận <c>INPUT_CAPABILITIES</c> từ Android sau resume), khôi phục cảm ứng tức thì 100%!
+///   + Khi phiên bị ngắt hẳn trên Host (<c>ConnectionState.Disconnected</c>), quyền điều khiển tự động khóa lại về <c>Chỉ xem</c>.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class InputController : IInputController
@@ -27,6 +34,8 @@ public sealed class InputController : IInputController
     private readonly object _gate = new();
     private readonly Timer _silentDisconnectWatchdog;
 
+    // Phân biệt "Windows Host chưa cấp quyền / đã thu hồi quyền" với "Tablet tạm dừng điều khiển từ menu ẩn trong phiên đã được Host cấp quyền"
+    private bool _tabletTemporarilyPausedWhileHostAuthorized;
     private long _lastTransportTrafficTicks;
     private bool _disposed;
 
@@ -38,6 +47,22 @@ public sealed class InputController : IInputController
     public RemoteInputMode ActiveMode
     {
         get { lock (_gate) return _session.ActiveMode; }
+    }
+
+    public bool IsDiagnosticsEnabled
+    {
+        get => _diagnostics.Enabled;
+        set
+        {
+            if (_diagnostics.Enabled != value)
+            {
+                _diagnostics.Enabled = value;
+                EmitLog(value
+                    ? "[Input Diagnostics] Đã BẬT chế độ chẩn đoán cảm ứng cục bộ (không ghi nội dung màn hình hay lịch sử tọa độ)."
+                    : "[Input Diagnostics] Đã TẮT chế độ chẩn đoán cảm ứng.");
+                StateChanged?.Invoke(this, GetSnapshot());
+            }
+        }
     }
 
     public event EventHandler<string>? LogEmitted;
@@ -80,150 +105,102 @@ public sealed class InputController : IInputController
         }
     }
 
-    public async Task SetHostInputPermissionAsync(bool allowed, string reason = "Người dùng thay đổi quyền điều khiển")
+    /// <summary>
+    /// Phương thức UX-01 thống nhất cho Segmented Control trên Windows Host:
+    /// - Chọn <see cref="RemoteInputMode.ViewOnly"/>: Thu hồi hoàn toàn quyền điều khiển (<c>IsHostInputAllowed = false</c>), hủy mọi contact &amp; nhả mọi nút chuột.
+    /// - Chọn <see cref="RemoteInputMode.DirectTouch"/> hoặc <see cref="RemoteInputMode.Trackpad"/>: Hành động cấp quyền rõ ràng từ người dùng trên Host.
+    /// </summary>
+    public async Task SelectControlModeUnifiedAsync(RemoteInputMode mode, string reason = "Người dùng chọn chế độ điều khiển")
     {
         InputRuntimeSnapshot snap;
         ulong gen;
-        RemoteInputMode syncedMode;
+        bool allowed;
 
         lock (_gate)
         {
-            _session.IsHostInputAllowed = allowed;
-            if (!allowed)
+            ReleaseAllActiveInputsLocked($"Windows chọn chế độ {mode} ({reason})");
+            _tabletTemporarilyPausedWhileHostAuthorized = false;
+
+            if (mode == RemoteInputMode.ViewOnly)
             {
-                ReleaseAllActiveInputsLocked($"Thu hồi quyền điều khiển ({reason})");
+                _session.IsHostInputAllowed = false;
+                _session.ActiveMode = RemoteInputMode.ViewOnly;
             }
-            else if (_session.ActiveMode == RemoteInputMode.ViewOnly)
+            else
             {
-                // Khi người dùng vừa bật "Cho phép điều khiển từ tablet" lần đầu, chuyển sang Direct Touch làm chế độ điều khiển chính
-                _session.ActiveMode = RemoteInputMode.DirectTouch;
+                _session.IsHostInputAllowed = true;
+                _session.ActiveMode = mode;
+                _session.LastGrantedInteractiveMode = mode;
             }
 
+            allowed = _session.IsHostInputAllowed;
             gen = _session.ActiveGeometry?.DisplayGeneration ?? 0;
-            syncedMode = _session.EffectiveMode;
             snap = BuildSnapshotLocked();
         }
 
         EmitLog(allowed
-            ? $"[Input] Đã CHO PHÉP điều khiển từ tablet (Chế độ: {FormatModeVi(syncedMode)} | {reason})."
-            : $"[Input] Đã TẮT quyền điều khiển từ tablet — Mọi điểm chạm/nút chuột ảo đã được giải phóng ({reason}).");
+            ? $"[Input] Đã chọn chế độ '{FormatModeVi(mode)}' trên Windows (Đã cấp quyền điều khiển | {reason})."
+            : $"[Input] Đã chuyển về 'Chỉ xem' trên Windows — Thu hồi quyền điều khiển & giải phóng toàn bộ điểm chạm ({reason}).");
         StateChanged?.Invoke(this, snap);
 
-        await TrySendInputPermissionAndModeToClientAsync(allowed, syncedMode, gen, reason).ConfigureAwait(false);
+        await SyncFullInputStateToClientAsync(reason).ConfigureAwait(false);
+    }
+
+    public Task SetHostInputPermissionAsync(bool allowed, string reason = "Người dùng thay đổi quyền điều khiển")
+    {
+        RemoteInputMode targetMode;
+        lock (_gate)
+        {
+            targetMode = allowed
+                ? (_session.ActiveMode != RemoteInputMode.ViewOnly ? _session.ActiveMode : _session.LastGrantedInteractiveMode)
+                : RemoteInputMode.ViewOnly;
+        }
+
+        return SelectControlModeUnifiedAsync(targetMode, reason);
     }
 
     public async Task SetActiveModeFromHostAsync(RemoteInputMode mode, string reason = "Host cập nhật chế độ")
     {
         InputRuntimeSnapshot snap;
-        ulong gen;
-        bool allowed;
-
         lock (_gate)
         {
             if (_session.ActiveMode != mode)
             {
-                ReleaseAllActiveInputsLocked($"Đổi chế độ điều khiển sang {mode}");
+                ReleaseAllActiveInputsLocked($"Đổi chế độ sang {mode}");
                 _session.ActiveMode = mode;
+                if (mode != RemoteInputMode.ViewOnly)
+                {
+                    _session.LastGrantedInteractiveMode = mode;
+                }
             }
 
-            allowed = _session.IsHostInputAllowed;
-            gen = _session.ActiveGeometry?.DisplayGeneration ?? 0;
             snap = BuildSnapshotLocked();
         }
 
-        EmitLog($"[Input] Chế độ điều khiển đặt thành: {FormatModeVi(mode)} ({(allowed ? "Đã cấp quyền" : "Đang khóa quyền trên Host")}).");
+        EmitLog($"[Input] Chế độ điều khiển cập nhật thành: {FormatModeVi(mode)}.");
         StateChanged?.Invoke(this, snap);
-
-        if (_transport.IsClientAuthenticated)
-        {
-            try
-            {
-                var payload = new InputModeChangedPayload(
-                    SessionId: _transport.CurrentSessionId,
-                    DisplayGeneration: gen,
-                    RequestedByRole: "WindowsHost",
-                    Mode: mode.ToString(),
-                    HostInputAllowed: allowed);
-                await _transport.SendControlMessageAsync(WireMessageType.InputModeChanged, payload).ConfigureAwait(false);
-            }
-            catch
-            {
-            }
-        }
+        await SyncFullInputStateToClientAsync(reason).ConfigureAwait(false);
     }
 
     public async Task NotifyStreamStartedAsync(DisplayInputGeometry geometry, string controllingDeviceName)
     {
         InputRuntimeSnapshot snap;
-        bool allowed;
-        RemoteInputMode effectiveMode;
 
         lock (_gate)
         {
-            // Hủy mọi contact của màn hình/thế hệ trước khi gắn hình học màn hình mới
             ReleaseAllActiveInputsLocked("Chuyển đổi nguồn / thế hệ màn hình phát");
 
             _session.ActiveSessionId = _transport.CurrentSessionId;
             _session.ControllingDeviceName = string.IsNullOrWhiteSpace(controllingDeviceName) ? "Android Tablet (USB)" : controllingDeviceName;
             _session.ActiveGeometry = geometry;
-            _session.IsStreaming = true;
+            _session.IsHostStreamingActive = true;
             _lastTransportTrafficTicks = Stopwatch.GetTimestamp();
 
-            allowed = _session.IsHostInputAllowed;
-            effectiveMode = _session.EffectiveMode;
             snap = BuildSnapshotLocked();
         }
 
         StateChanged?.Invoke(this, snap);
-
-        if (_transport.IsClientAuthenticated)
-        {
-            ActiveVideoContentRect activeRect = CoordinateMapper.ComputeActiveStreamContentRect(
-                geometry.SourceWidth,
-                geometry.SourceHeight,
-                geometry.StreamWidth,
-                geometry.StreamHeight);
-
-            try
-            {
-                var hostCaps = new InputCapabilitiesPayload(
-                    SessionId: _transport.CurrentSessionId,
-                    Role: "WindowsHost",
-                    MaxTouchPoints: WireProtocolConstants.MaxTouchContactsPerFrame,
-                    SupportsNativeTouchInjection: _diagnostics.NativeTouchInjectionReady,
-                    SupportsStylusHoverAndPressure: true,
-                    SupportsTrackpadRelativeMouse: true,
-                    SupportedModes: [nameof(RemoteInputMode.ViewOnly), nameof(RemoteInputMode.DirectTouch), nameof(RemoteInputMode.Trackpad)]);
-                await _transport.SendControlMessageAsync(WireMessageType.InputCapabilities, hostCaps).ConfigureAwait(false);
-
-                var geomPayload = new DisplayGeometryPayload(
-                    SessionId: _transport.CurrentSessionId,
-                    DisplayGeneration: geometry.DisplayGeneration,
-                    SourceId: geometry.SourceId,
-                    SourceName: geometry.SourceName,
-                    SourceKind: geometry.SourceKind.ToString(),
-                    VirtualDesktopLeft: geometry.VirtualDesktopLeft,
-                    VirtualDesktopTop: geometry.VirtualDesktopTop,
-                    SourceWidth: geometry.SourceWidth,
-                    SourceHeight: geometry.SourceHeight,
-                    StreamWidth: geometry.StreamWidth,
-                    StreamHeight: geometry.StreamHeight,
-                    CodedWidth: geometry.CodedWidth,
-                    CodedHeight: geometry.CodedHeight,
-                    ActiveContentOffsetX: activeRect.OffsetX,
-                    ActiveContentOffsetY: activeRect.OffsetY,
-                    ActiveContentWidth: activeRect.Width,
-                    ActiveContentHeight: activeRect.Height,
-                    DpiScalePercent: geometry.DpiScalePercent,
-                    Orientation: geometry.Orientation.ToString());
-                await _transport.SendControlMessageAsync(WireMessageType.DisplayGeometry, geomPayload).ConfigureAwait(false);
-
-                await TrySendInputPermissionAndModeToClientAsync(allowed, effectiveMode, geometry.DisplayGeneration, "Stream started").ConfigureAwait(false);
-            }
-            catch
-            {
-            }
-        }
+        await SyncFullInputStateToClientAsync("Stream started").ConfigureAwait(false);
     }
 
     public async Task NotifyStreamStoppedAsync(string reason)
@@ -234,7 +211,7 @@ public sealed class InputController : IInputController
         {
             gen = _session.ActiveGeometry?.DisplayGeneration ?? 0;
             ReleaseAllActiveInputsLocked($"Dừng phát hình ({reason})");
-            _session.IsStreaming = false;
+            _session.IsHostStreamingActive = false;
             _session.ActiveGeometry = null;
             snap = BuildSnapshotLocked();
         }
@@ -257,7 +234,7 @@ public sealed class InputController : IInputController
 
     public Task EmergencyStopInputAsync(string reason)
     {
-        return SetHostInputPermissionAsync(allowed: false, reason: reason);
+        return SelectControlModeUnifiedAsync(RemoteInputMode.ViewOnly, reason);
     }
 
     private void OnTransportPingUpdated(object? sender, double rttMs)
@@ -272,24 +249,65 @@ public sealed class InputController : IInputController
         if (state is ConnectionState.Connected)
         {
             InputRuntimeSnapshot snap;
+            bool shouldResyncActiveStream;
             lock (_gate)
             {
-                // Phiên kết nối mới hoặc kết nối lại: reset sạch bộ đếm & contact cũ, KHÔNG tự phát lại input cũ
-                ReleaseAllActiveInputsLocked("Thiết lập phiên kết nối USB mới");
-                _session.ActiveSessionId = _transport.CurrentSessionId;
-                _diagnostics.ResetSessionCounters();
+                // Kết nối mới hoặc kết nối lại sau App Resume: giải phóng sạch mọi contact cũ, cập nhật SessionId mới đã xác thực HMAC!
+                ReleaseAllActiveInputsLocked("Thiết lập phiên kết nối USB đã xác thực");
+                string newSessionId = _transport.CurrentSessionId;
+                string prevAuthSessionId = _session.LastAuthenticatedSessionId;
+                _session.ActiveSessionId = newSessionId;
+                _session.LastAuthenticatedSessionId = newSessionId;
+
+                shouldResyncActiveStream = _session.IsHostStreamingActive && _session.ActiveGeometry is not null;
+                if (shouldResyncActiveStream && !string.IsNullOrEmpty(prevAuthSessionId) && prevAuthSessionId != newSessionId)
+                {
+                    _diagnostics.IncrementResumeRecovery();
+                }
+
+                snap = BuildSnapshotLocked();
+            }
+
+            StateChanged?.Invoke(this, snap);
+
+            if (shouldResyncActiveStream)
+            {
+                // BUG-03 FIX: Nếu Windows vẫn đang phát hình khi Android vừa quay lại foreground và xác thực lại thành công,
+                // đồng bộ lại ngay DISPLAY_GEOMETRY + quyền điều khiển hiện tại của Host!
+                _ = Task.Run(() => SyncFullInputStateToClientAsync("Resync after authenticated Android resume"));
+            }
+        }
+        else if (state is ConnectionState.Reconnecting)
+        {
+            // Android tạm vào background (Home / Recent Apps / khóa màn hình) hoặc cáp chập chờn:
+            // Giải phóng NGAY LẬP TỨC toàn bộ contact & nút chuột trên Windows để không bao giờ kẹt kéo thả,
+            // xóa ActiveSessionId cũ để không chấp nhận bất kỳ gói tồn đọng chưa xác thực lại nào,
+            // NHƯNG GIỮ NGUYÊN _session.IsHostStreamingActive và cấu hình quyền hiện tại của Host (nếu người dùng không thu hồi)!
+            InputRuntimeSnapshot snap;
+            lock (_gate)
+            {
+                ReleaseAllActiveInputsLocked("Android tạm ngắt kết nối / chuyển sang background");
+                _session.ActiveSessionId = string.Empty;
                 snap = BuildSnapshotLocked();
             }
 
             StateChanged?.Invoke(this, snap);
         }
-        else if (state is ConnectionState.Reconnecting or ConnectionState.Disconnected or ConnectionState.Error)
+        else if (state is ConnectionState.Disconnected or ConnectionState.Error)
         {
+            // Ngắt hẳn phiên kết nối trên Host -> khóa hoàn toàn quyền điều khiển về Chỉ xem cho phiên tiếp theo!
             InputRuntimeSnapshot snap;
             lock (_gate)
             {
-                ReleaseAllActiveInputsLocked($"Mất kết nối USB ({state})");
-                _session.IsStreaming = false;
+                ReleaseAllActiveInputsLocked($"Phiên kết nối kết thúc ({state})");
+                _session.ActiveSessionId = string.Empty;
+                _session.LastAuthenticatedSessionId = string.Empty;
+                _session.IsHostStreamingActive = false;
+                _session.ActiveGeometry = null;
+                _session.IsHostInputAllowed = false;
+                _session.ActiveMode = RemoteInputMode.ViewOnly;
+                _tabletTemporarilyPausedWhileHostAuthorized = false;
+                _diagnostics.ResetSessionCounters();
                 snap = BuildSnapshotLocked();
             }
 
@@ -300,7 +318,12 @@ public sealed class InputController : IInputController
     private void OnClientInputCapabilitiesReceived(object? sender, InputCapabilitiesPayload caps)
     {
         Interlocked.Exchange(ref _lastTransportTrafficTicks, Stopwatch.GetTimestamp());
-        EmitLog($"[Input] Năng lực cảm ứng Tablet: tối đa {caps.MaxTouchPoints} điểm chạm, S Pen/Stylus={caps.SupportsStylusHoverAndPressure}, Trackpad={caps.SupportsTrackpadRelativeMouse}.");
+        EmitLog($"[Input] Tablet kết nối năng lực cảm ứng: tối đa {caps.MaxTouchPoints} điểm chạm, S Pen={caps.SupportsStylusHoverAndPressure}, Trackpad={caps.SupportsTrackpadRelativeMouse}.");
+
+        // BUG-03 FIX (Điểm đồng bộ hai pha chắc chắn 100%):
+        // Ngay khi Android gửi INPUT_CAPABILITIES (lúc vừa mở lại app từ Home/Recent Apps hoặc vừa xác thực xong),
+        // phản hồi ngay trạng thái DISPLAY_GEOMETRY + quyền điều khiển thực tế hiện hành của Windows Host!
+        _ = Task.Run(() => SyncFullInputStateToClientAsync("Client capabilities handshake sync"));
     }
 
     private void OnClientInputModeChanged(object? sender, InputModeChangedPayload req)
@@ -313,35 +336,55 @@ public sealed class InputController : IInputController
         }
 
         InputRuntimeSnapshot snap;
-        bool allowed;
         ulong gen;
-        bool rejectedBecauseLocked = false;
+        bool rejectedBecauseHostLocked = false;
+        bool hostAllowedAfter;
+        RemoteInputMode activeModeAfter;
 
         lock (_gate)
         {
-            ReleaseAllActiveInputsLocked($"Android chuyển chế độ sang {requestedMode}");
-            allowed = _session.IsHostInputAllowed;
+            ReleaseAllActiveInputsLocked($"Tablet yêu cầu chuyển chế độ sang {requestedMode}");
             gen = _session.ActiveGeometry?.DisplayGeneration ?? req.DisplayGeneration;
 
-            if (!allowed && requestedMode != RemoteInputMode.ViewOnly)
+            if (requestedMode == RemoteInputMode.ViewOnly)
             {
-                // Host chưa cấp quyền -> lưu chế độ mong muốn nhưng từ chối kích hoạt, trả thông báo rõ ràng về Android!
-                _session.ActiveMode = requestedMode;
-                rejectedBecauseLocked = true;
+                // Tablet chủ động chọn "Tạm ngừng điều khiển / Chỉ xem" từ menu ẩn 3 ngón:
+                // Nếu trước đó Host đang cho phép điều khiển, ghi nhận trạng thái tạm dừng của tablet để tablet có thể tiếp tục lại trong cùng phiên,
+                // trừ khi người dùng trên Windows bấm chọn [Chỉ xem] thu hồi hẳn quyền!
+                if (_session.IsHostInputAllowed)
+                {
+                    _tabletTemporarilyPausedWhileHostAuthorized = true;
+                }
+
+                _session.ActiveMode = RemoteInputMode.ViewOnly;
             }
             else
             {
-                _session.ActiveMode = requestedMode;
+                // Tablet yêu cầu Cảm ứng trực tiếp hoặc Bàn di chuột:
+                // CHỈ CHẤP NHẬN khi Windows Host đã cấp quyền cho phiên này (_session.IsHostInputAllowed == true)!
+                if (!_session.IsHostInputAllowed)
+                {
+                    rejectedBecauseHostLocked = true;
+                    _session.ActiveMode = RemoteInputMode.ViewOnly;
+                }
+                else
+                {
+                    _tabletTemporarilyPausedWhileHostAuthorized = false;
+                    _session.ActiveMode = requestedMode;
+                    _session.LastGrantedInteractiveMode = requestedMode;
+                }
             }
 
+            hostAllowedAfter = _session.IsHostInputAllowed;
+            activeModeAfter = _session.ActiveMode;
             snap = BuildSnapshotLocked();
         }
 
         StateChanged?.Invoke(this, snap);
 
-        if (rejectedBecauseLocked)
+        if (rejectedBecauseHostLocked)
         {
-            EmitLog($"[Input Security] Tablet yêu cầu chế độ '{FormatModeVi(requestedMode)}' nhưng Windows Host chưa bật 'Cho phép điều khiển từ tablet'. Vẫn giữ Chỉ xem (View Only).");
+            EmitLog($"[Input Security] Từ chối yêu cầu '{FormatModeVi(requestedMode)}' từ tablet vì Windows Host đang đặt ở chế độ 'Chỉ xem'.");
             _ = Task.Run(async () =>
             {
                 try
@@ -353,7 +396,7 @@ public sealed class InputController : IInputController
                             gen,
                             Allowed: false,
                             ActiveMode: nameof(RemoteInputMode.ViewOnly),
-                            Reason: "Hãy tích bật 'Cho phép điều khiển từ tablet' trên ứng dụng Windows Host trước."));
+                            Reason: "Hãy chọn 'Cảm ứng trực tiếp' hoặc 'Bàn di chuột' trên ứng dụng Windows trước."));
                 }
                 catch
                 {
@@ -362,17 +405,27 @@ public sealed class InputController : IInputController
         }
         else
         {
-            EmitLog($"[Input] Tablet chuyển sang chế độ: {FormatModeVi(requestedMode)}.");
-            _ = Task.Run(() => TrySendInputPermissionAndModeToClientAsync(allowed, requestedMode, gen, "Mode accepted by Host"));
+            EmitLog($"[Input] Đồng bộ chế độ điều khiển với tablet: {FormatModeVi(activeModeAfter)}.");
+            _ = Task.Run(() => SyncFullInputStateToClientAsync("Mode accepted by Host"));
         }
     }
 
     private void OnClientTouchFrameReceived(object? sender, TouchFramePacket packet)
     {
+        long t0 = _diagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
         Interlocked.Exchange(ref _lastTransportTrafficTicks, Stopwatch.GetTimestamp());
+        _diagnostics.RecordTouchReceived(packet.Contacts.Length);
 
-        // Chặn tuyệt đối việc thao tác cảm ứng trên các nguồn thử nghiệm tổng hợp nếu nguồn là màn hình chính công việc chưa được phép,
-        // hoặc bất kỳ nguồn nào không được phép điều khiển (Test Pattern nội bộ không có tọa độ desktop thực để inject!)
+        bool hasCriticalLifecycle = false;
+        for (int i = 0; i < packet.Contacts.Length; i++)
+        {
+            if (packet.Contacts[i].Action is TouchContactAction.Down or TouchContactAction.Up or TouchContactAction.Cancel)
+            {
+                hasCriticalLifecycle = true;
+                break;
+            }
+        }
+
         ResolvedTouchInjectionItem[] batch;
         InputRuntimeSnapshot? changedSnap = null;
 
@@ -381,14 +434,15 @@ public sealed class InputController : IInputController
             if (!_session.CanAcceptTouchEvent(_transport.IsClientAuthenticated, _transport.CurrentSessionId, packet.DisplayGeneration, out _))
             {
                 _diagnostics.IncrementRejected();
+                if (hasCriticalLifecycle) _diagnostics.IncrementDroppedCritical();
                 return;
             }
 
             DisplayInputGeometry geom = _session.ActiveGeometry!;
             if (geom.SourceKind == DisplaySourceKind.SyntheticTestPattern)
             {
-                // Nguồn Test Pattern nội bộ không tương ứng với vùng desktop Windows thực tế -> không inject tránh chạm nhầm màn hình nền!
                 _diagnostics.IncrementRejected();
+                if (hasCriticalLifecycle) _diagnostics.IncrementDroppedCritical();
                 return;
             }
 
@@ -401,7 +455,7 @@ public sealed class InputController : IInputController
             }
 
             _diagnostics.IncrementTouchFrames();
-            if (_tracker.ActiveContactCount != prevCount || _diagnostics.StylusDetectedInSession != prevStylus)
+            if (_tracker.ActiveContactCount != prevCount || _diagnostics.StylusDetectedInSession != prevStylus || _diagnostics.Enabled)
             {
                 changedSnap = BuildSnapshotLocked();
             }
@@ -409,10 +463,24 @@ public sealed class InputController : IInputController
 
         if (batch.Length > 0)
         {
-            if (!_touchService.TryInjectContacts(batch, out int win32Err) && win32Err != 0)
+            if (_touchService.TryInjectContacts(batch, out int win32Err))
             {
-                EmitLog($"[Input Warning] InjectTouchInput trả về mã lỗi Win32={win32Err} (batch={batch.Length}, ptr0={batch[0].Win32PointerId}, phase0={batch[0].Phase}).");
+                _diagnostics.RecordTouchInjected(batch.Length);
             }
+            else
+            {
+                _diagnostics.IncrementFailedInjection();
+                if (hasCriticalLifecycle) _diagnostics.IncrementDroppedCritical();
+                if (win32Err != 0)
+                {
+                    EmitLog($"[Input Warning] InjectTouchInput trả về mã lỗi Win32={win32Err} (batch={batch.Length}, ptr0={batch[0].Win32PointerId}, phase0={batch[0].Phase}).");
+                }
+            }
+        }
+
+        if (t0 != 0)
+        {
+            _diagnostics.RecordProcessingDurationTicks(Stopwatch.GetTimestamp() - t0);
         }
 
         if (changedSnap is not null)
@@ -436,6 +504,7 @@ public sealed class InputController : IInputController
 
     private void OnClientMouseMoveReceived(object? sender, MouseMovePacket move)
     {
+        long t0 = _diagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
         Interlocked.Exchange(ref _lastTransportTrafficTicks, Stopwatch.GetTimestamp());
 
         DisplayInputGeometry geom;
@@ -471,6 +540,11 @@ public sealed class InputController : IInputController
         {
             _mouseService.MoveRelativeWithinDisplay(geom, moveX, moveY);
         }
+
+        if (t0 != 0)
+        {
+            _diagnostics.RecordProcessingDurationTicks(Stopwatch.GetTimestamp() - t0);
+        }
     }
 
     private void OnClientMouseButtonReceived(object? sender, MouseButtonPacket btn)
@@ -485,6 +559,7 @@ public sealed class InputController : IInputController
             if (!_session.CanAcceptMouseEvent(_transport.IsClientAuthenticated, _transport.CurrentSessionId, btn.DisplayGeneration, out _))
             {
                 _diagnostics.IncrementRejected();
+                _diagnostics.IncrementDroppedCritical();
                 return;
             }
 
@@ -492,6 +567,7 @@ public sealed class InputController : IInputController
             if (geom.SourceKind == DisplaySourceKind.SyntheticTestPattern)
             {
                 _diagnostics.IncrementRejected();
+                _diagnostics.IncrementDroppedCritical();
                 return;
             }
 
@@ -612,23 +688,95 @@ public sealed class InputController : IInputController
         }
     }
 
-    private async Task TrySendInputPermissionAndModeToClientAsync(bool allowed, RemoteInputMode effectiveMode, ulong gen, string reason)
+    private async Task SyncFullInputStateToClientAsync(string reason)
     {
         if (!_transport.IsClientAuthenticated)
         {
             return;
         }
 
+        string sessionId;
+        bool allowed;
+        RemoteInputMode activeMode;
+        bool isStreaming;
+        DisplayInputGeometry? geom;
+
+        lock (_gate)
+        {
+            sessionId = _transport.CurrentSessionId;
+            _session.ActiveSessionId = sessionId;
+            allowed = _session.IsHostInputAllowed;
+            activeMode = _session.ActiveMode;
+            isStreaming = _session.IsHostStreamingActive;
+            geom = _session.ActiveGeometry;
+        }
+
         try
         {
-            WireMessageType msgType = allowed ? WireMessageType.InputEnable : WireMessageType.InputDisable;
-            var payload = new InputPermissionPayload(
-                SessionId: _transport.CurrentSessionId,
-                DisplayGeneration: gen,
-                Allowed: allowed,
-                ActiveMode: effectiveMode.ToString(),
-                Reason: reason);
-            await _transport.SendControlMessageAsync(msgType, payload).ConfigureAwait(false);
+            var hostCaps = new InputCapabilitiesPayload(
+                SessionId: sessionId,
+                Role: "WindowsHost",
+                MaxTouchPoints: WireProtocolConstants.MaxTouchContactsPerFrame,
+                SupportsNativeTouchInjection: _diagnostics.NativeTouchInjectionReady,
+                SupportsStylusHoverAndPressure: true,
+                SupportsTrackpadRelativeMouse: true,
+                SupportedModes: [nameof(RemoteInputMode.ViewOnly), nameof(RemoteInputMode.DirectTouch), nameof(RemoteInputMode.Trackpad)]);
+            await _transport.SendControlMessageAsync(WireMessageType.InputCapabilities, hostCaps).ConfigureAwait(false);
+
+            if (isStreaming && geom is not null)
+            {
+                ActiveVideoContentRect activeRect = CoordinateMapper.ComputeActiveStreamContentRect(
+                    geom.SourceWidth,
+                    geom.SourceHeight,
+                    geom.StreamWidth,
+                    geom.StreamHeight);
+
+                var geomPayload = new DisplayGeometryPayload(
+                    SessionId: sessionId,
+                    DisplayGeneration: geom.DisplayGeneration,
+                    SourceId: geom.SourceId,
+                    SourceName: geom.SourceName,
+                    SourceKind: geom.SourceKind.ToString(),
+                    VirtualDesktopLeft: geom.VirtualDesktopLeft,
+                    VirtualDesktopTop: geom.VirtualDesktopTop,
+                    SourceWidth: geom.SourceWidth,
+                    SourceHeight: geom.SourceHeight,
+                    StreamWidth: geom.StreamWidth,
+                    StreamHeight: geom.StreamHeight,
+                    CodedWidth: geom.CodedWidth,
+                    CodedHeight: geom.CodedHeight,
+                    ActiveContentOffsetX: activeRect.OffsetX,
+                    ActiveContentOffsetY: activeRect.OffsetY,
+                    ActiveContentWidth: activeRect.Width,
+                    ActiveContentHeight: activeRect.Height,
+                    DpiScalePercent: geom.DpiScalePercent,
+                    Orientation: geom.Orientation.ToString());
+                await _transport.SendControlMessageAsync(WireMessageType.DisplayGeometry, geomPayload).ConfigureAwait(false);
+            }
+
+            ulong genId = geom?.DisplayGeneration ?? 0;
+            WireMessageType permMsgType = allowed ? WireMessageType.InputEnable : WireMessageType.InputDisable;
+            string clientHintReason = allowed
+                ? reason
+                : "Chọn 'Cảm ứng trực tiếp' hoặc 'Bàn di chuột' trên máy tính Windows để bật điều khiển.";
+
+            await _transport.SendControlMessageAsync(
+                permMsgType,
+                new InputPermissionPayload(
+                    SessionId: sessionId,
+                    DisplayGeneration: genId,
+                    Allowed: allowed,
+                    ActiveMode: activeMode.ToString(),
+                    Reason: clientHintReason)).ConfigureAwait(false);
+
+            await _transport.SendControlMessageAsync(
+                WireMessageType.InputModeChanged,
+                new InputModeChangedPayload(
+                    SessionId: sessionId,
+                    DisplayGeneration: genId,
+                    RequestedByRole: "WindowsHost",
+                    Mode: activeMode.ToString(),
+                    HostInputAllowed: allowed)).ConfigureAwait(false);
         }
         catch
         {
@@ -637,24 +785,33 @@ public sealed class InputController : IInputController
 
     private InputRuntimeSnapshot BuildSnapshotLocked()
     {
-        RemoteInputMode eff = _session.EffectiveMode;
+        bool auth = _transport.IsClientAuthenticated;
         string status;
-        if (!_transport.IsClientAuthenticated)
+        if (!auth)
         {
-            status = "Chưa kết nối USB (Khóa điều khiển)";
+            status = _session.IsHostStreamingActive
+                ? "Tạm chờ tablet kết nối lại — Đã giải phóng điểm chạm cũ"
+                : "Chưa kết nối thiết bị USB";
         }
-        else if (!_session.IsHostInputAllowed)
+        else if (!_session.IsHostInputAllowed || _session.ActiveMode == RemoteInputMode.ViewOnly)
         {
-            status = "Đang khóa trên Windows (Chỉ xem — Chưa tích cho phép điều khiển)";
+            status = _tabletTemporarilyPausedWhileHostAuthorized
+                ? "Tạm ngừng điều khiển từ tablet (Chỉ xem)"
+                : "Chế độ Chỉ xem (Tablet không điều khiển máy tính)";
         }
-        else if (!_session.IsStreaming)
+        else if (!_session.IsHostStreamingActive)
         {
-            status = $"Đã cấp quyền ({FormatModeVi(_session.ActiveMode)}) — Chờ Bắt đầu phát hình";
+            status = $"Sẵn sàng: {FormatModeVi(_session.ActiveMode)} — Sẽ kích hoạt ngay khi bắt đầu phát hình";
         }
         else
         {
-            string stylusNote = _diagnostics.StylusDetectedInSession ? " | Đã nhận S Pen" : string.Empty;
-            status = $"Đang hoạt động: {FormatModeVi(eff)} | Điểm chạm: {_tracker.ActiveContactCount} | Gói Touch/Mouse: {_diagnostics.TotalTouchFramesProcessed}/{_diagnostics.TotalMouseEventsProcessed}{stylusNote}";
+            string stylusNote = _diagnostics.StylusDetectedInSession ? " | S Pen" : string.Empty;
+            status = $"Đang điều khiển: {FormatModeVi(_session.ActiveMode)} | Điểm chạm đang giữ: {_tracker.ActiveContactCount}{stylusNote}";
+        }
+
+        if (_diagnostics.Enabled)
+        {
+            status += $" || [Chẩn đoán] Nhận={_diagnostics.TouchEventsReceived} Tiêm={_diagnostics.TouchEventsInjected} Lỗi={_diagnostics.FailedInjectionCount} Bỏ={_diagnostics.DroppedCriticalEvents} KhôiPhụcResume={_diagnostics.ResumeRecoveryCount} XửLý={_diagnostics.AverageProcessingMicroseconds:0.0}µs";
         }
 
         return new InputRuntimeSnapshot(
@@ -668,14 +825,23 @@ public sealed class InputController : IInputController
             TotalMouseEventsProcessed: _diagnostics.TotalMouseEventsProcessed,
             DroppedOrRejectedEvents: _diagnostics.DroppedOrRejectedEvents,
             NativeTouchInjectionReady: _diagnostics.NativeTouchInjectionReady,
-            StylusDetectedInSession: _diagnostics.StylusDetectedInSession);
+            StylusDetectedInSession: _diagnostics.StylusDetectedInSession,
+            DiagnosticsEnabled: _diagnostics.Enabled,
+            TouchEventsReceived: _diagnostics.TouchEventsReceived,
+            TouchEventsInjected: _diagnostics.TouchEventsInjected,
+            FailedInjectionCount: _diagnostics.FailedInjectionCount,
+            DroppedCriticalEvents: _diagnostics.DroppedCriticalEvents,
+            InputQueueDepth: 0,
+            ResumeRecoveryCount: _diagnostics.ResumeRecoveryCount,
+            InputSessionState: _session.DescribeSessionState(auth),
+            AverageHostProcessingUs: _diagnostics.AverageProcessingMicroseconds);
     }
 
     public static string FormatModeVi(RemoteInputMode mode) => mode switch
     {
-        RemoteInputMode.DirectTouch => "Cảm ứng trực tiếp (Direct Touch)",
-        RemoteInputMode.Trackpad => "Bàn di chuột (Trackpad)",
-        _ => "Chỉ xem (View Only)"
+        RemoteInputMode.DirectTouch => "Cảm ứng trực tiếp",
+        RemoteInputMode.Trackpad => "Bàn di chuột",
+        _ => "Chỉ xem"
     };
 
     private void EmitLog(string msg) => LogEmitted?.Invoke(this, msg);

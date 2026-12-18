@@ -1,6 +1,6 @@
 # Kiến trúc Cảm ứng Thời gian Thực & Điều khiển Đa điểm (TOUCH_INPUT)
 
-Tài liệu này mô tả chi tiết kiến trúc hệ thống truyền và tiêm thao tác cảm ứng / chuột độ trễ thấp từ máy tính bảng Android về máy tính Windows qua cáp USB trong phiên bản **WiredScreen `v0.6.0` (Task 06)**.
+Tài liệu này mô tả chi tiết kiến trúc hệ thống truyền và tiêm thao tác cảm ứng / chuột độ trễ thấp từ máy tính bảng Android về máy tính Windows qua cáp USB trong phiên bản **WiredScreen `v0.6.1` (Task 06 & Task 06A)**.
 
 ---
 
@@ -10,11 +10,11 @@ Tài liệu này mô tả chi tiết kiến trúc hệ thống truyền và tiê
 flowchart LR
     subgraph AndroidTab["Android Client (v0.6.0)"]
         View["Fullscreen FrameLayout (SurfaceView + CursorOverlayView)"]
-        Ctrl["TouchInputController (VIEW_ONLY / DIRECT_TOUCH / TRACKPAD)"]
-        GP["GestureProcessor (Multi-Touch 10 Points + S Pen Stylus/Hover)"]
+        Ctrl["TouchInputController (3-Finger Menu Detector + VIEW_ONLY / DIRECT_TOUCH / TRACKPAD)"]
+        GP["GestureProcessor (Multi-Touch 10 Points + Historical Trajectory + S Pen)"]
         TP["TrackpadController (Relative Move + 2-Finger Tap/Scroll + Drag)"]
         Norm["CoordinateMapper (Inverse Fit-Center / Letterbox -> 0..100,000)"]
-        Send["TouchInputSender (Reliable Lifecycle Queue + Move Coalescing)"]
+        Send["TouchInputSender (Bounded Trajectory Queue + Never-Drop Lifecycle)"]
         View --> Ctrl
         Ctrl --> GP
         Ctrl --> TP
@@ -64,7 +64,7 @@ Toàn bộ luồng Input đi trực tiếp từ sự kiện `MotionEvent` của 
 - **Ưu điểm của Native Touch Injection**: Vì chế độ `Direct Touch` tiêm trực tiếp `PT_TOUCH` mà không gọi `SetCursorPos`, con trỏ chuột vật lý trên màn hình chính không bị giật hay cưỡng bức dịch chuyển liên tục theo tay vuốt trên tablet.
 - **Giới hạn tự nhiên của hệ điều hành Windows (ghi nhận trung thực)**:
   - Windows chỉ duy trì **một cửa sổ Foreground (`Active Window` / Keyboard Focus)** cho toàn bộ phiên đăng nhập người dùng tại một thời điểm. Khi người dùng chạm vào một cửa sổ trên màn hình phụ/màn hình Dummy Plug (ví dụ Chrome/ChatGPT trên tablet), Windows sẽ chuyển keyboard focus sang cửa sổ đó theo hành vi chuẩn của màn hình cảm ứng gắn ngoài.
-  - Một số ứng dụng Win32 cổ điển không xử lý `WM_POINTER*` sẽ tự nhận thông điệp tương thích chuột của Windows tại điểm chạm; với các phần mềm chuyên biệt không thân thiện cảm ứng trực tiếp, người dùng có thể chuyển tức thì sang chế độ **Bàn di chuột (Trackpad)** ngay trong menu nổi `"≡"` mà không cần dừng video.
+  - Một số ứng dụng Win32 cổ điển không xử lý `WM_POINTER*` sẽ tự nhận thông điệp tương thích chuột của Windows tại điểm chạm; với các phần mềm chuyên biệt không thân thiện cảm ứng trực tiếp, người dùng có thể chuyển tức thì sang chế độ **Bàn di chuột** ngay trên Segmented Control của Windows hoặc trong Menu ẩn (chạm đồng thời 3 ngón tay trên tablet) mà không cần dừng video.
 
 ---
 

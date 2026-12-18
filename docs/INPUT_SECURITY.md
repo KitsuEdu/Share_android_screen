@@ -9,15 +9,15 @@ Windows Host là thành phần **duy nhất** nắm quyền cho phép hoặc t�
 1. **Mặc định An toàn Tuyệt đối (`View Only` + Khóa Quyền)**:
    - Mỗi khi mở `WiredScreen.App.exe` hoặc thiết lập phiên kết nối mới, cờ `IsHostInputAllowed` **luôn mặc định bằng `false`** và chế độ mặc định là **`Chỉ xem (View Only)`**.
    - Ứng dụng **không lưu ngầm quyền điều khiển vĩnh viễn** để tránh việc cắm nhầm thiết bị hoặc vô tình chạm màn hình làm tác động vào công việc trên PC.
-   - Android Client **không thể tự mở khóa quyền điều khiển**: nếu người dùng chọn *Cảm ứng trực tiếp* hoặc *Bàn di chuột* trên tablet khi ô *"Cho phép điều khiển từ tablet"* trên Windows chưa được tích, Host lập tức từ chối gói input, tăng bộ đếm `DroppedOrRejectedEvents` và gửi gói `INPUT_DISABLE` nhắc mở quyền trên PC.
+   - Android Client **không thể tự mở khóa quyền điều khiển**: nếu người dùng đang đặt **`Chỉ xem`** trên Segmented Control của Windows Host, mọi yêu cầu chuyển sang *Cảm ứng trực tiếp* hoặc *Bàn di chuột* từ tablet đều bị từ chối ở cả hai đầu và Host gửi gói `INPUT_DISABLE` giữ nguyên trạng thái *Chỉ xem*.
 2. **4 Điều kiện Bắt buộc Trước Khi Tiêm Bất kỳ Sự kiện Nào (`InputSessionManager`)**:
-   - Phiên TCP Loopback `127.0.0.1:38451` đã hoàn tất xác thực hai chiều `HMAC-SHA256` và khớp `SessionId` hiện hành.
-   - Đường ống phát hình đang hoạt động (`IsStreaming == true`) và nguồn phát **không phải** `SyntheticTestPattern` (ngăn chạm mù vào desktop nền khi chỉ đang xem bảng màu thử nghiệm).
-   - Ô **"Cho phép điều khiển từ tablet"** đang được người dùng chủ động bật trên Windows Host.
+   - Phiên TCP Loopback `127.0.0.1:38451` đã hoàn tất xác thực hai chiều `HMAC-SHA256` và khớp `ActiveSessionId` hiện hành.
+   - Đường ống phát hình đang hoạt động (`IsHostStreamingActive == true`) và nguồn phát **không phải** `SyntheticTestPattern` (ngăn chạm mù vào desktop nền khi chỉ đang xem bảng màu thử nghiệm).
+   - Người dùng đã chủ động chọn **`Cảm ứng trực tiếp`** hoặc **`Bàn di chuột`** trên Segmented Control `CHẾ ĐỘ ĐIỀU KHIỂN` của Windows Host (`IsHostInputAllowed == true`).
    - Trường `DisplayGeneration` (64-bit) trong từng gói nhị phân `TOUCH_FRAME` / `MOUSE_*` phải **khớp tuyệt đối** với thế hệ màn hình đang phát (mọi gói trễ trên đường truyền thuộc màn hình cũ bị loại bỏ ngay lập tức).
-3. **Nút Khẩn cấp `"Ngắt điều khiển ngay"` (trên PC) & Chip Thoát Nhanh `"✕"` (trên Tablet)**:
-   - Trên Windows Host: nhấn nút màu đỏ **"Ngắt điều khiển ngay"** sẽ thu hồi quyền điều khiển tức thì, hủy mọi touch contact, nhả mọi nút chuột ảo và thông báo khóa về Android.
-   - Trên Android: góc trên phải cạnh nút `"≡"` hiển thị chip chế độ đang chạy kèm dấu **`✕`** để chạm 1 lần thoát ngay về *Chỉ xem*; khi bảng menu `"≡"` mở ra, lớp chắn trong suốt nuốt toàn bộ thao tác chạm để **không bao giờ xuyên qua xuống Windows**.
+3. **Segmented Control Thống nhất trên PC & Menu Ẩn 3 Ngón Tự Ẩn sau 5 Giây trên Tablet (`UX-01` & `BUG-01`)**:
+   - Trên Windows Host: bấm chọn **`[ Chỉ xem ]`** sẽ thu hồi quyền điều khiển tức thì, hủy mọi touch contact, nhả mọi nút chuột ảo và đồng bộ khóa về Android.
+   - Trên Android: khi đang phát hình, 100% nút nổi và thanh hệ thống đều ẩn hoàn toàn; chạm đồng thời **3 ngón tay** sẽ hủy các điểm chạm đã gửi (`TOUCH_CANCEL_ALL`) và mở Menu điều khiển ẩn (có lớp chắn chống chạm xuyên xuống PC, cho phép tạm ngừng về *Chỉ xem* và tự ẩn sau **5 giây** không tương tác).
 
 ---
 
@@ -38,9 +38,9 @@ Windows Host là thành phần **duy nhất** nắm quyền cho phép hoặc t�
 3. Ứng dụng Android chuyển sang Background (`onPause` / `onStop`) hoặc khóa màn hình tablet.
 4. Android nhận `MotionEvent.ACTION_CANCEL` từ hệ điều hành.
 5. Android xoay hướng màn hình / thay đổi cấu hình (`onConfigurationChanged`).
-6. Người dùng mở bảng menu điều khiển nổi `"≡"` trên Android.
-7. Người dùng chuyển đổi giữa `Direct Touch`, `Trackpad` và `View Only`.
-8. Người dùng bỏ tích *"Cho phép điều khiển từ tablet"* hoặc bấm *"Ngắt điều khiển ngay"*.
+6. Người dùng chạm đồng thời 3 ngón tay mở Menu điều khiển ẩn trên Android.
+7. Người dùng chuyển đổi giữa `Cảm ứng trực tiếp`, `Bàn di chuột` và `Chỉ xem`.
+8. Người dùng chọn `[ Chỉ xem ]` trên Segmented Control của Windows Host.
 9. Người dùng đổi nguồn màn hình đang phát trên Windows (tăng `DisplayGeneration`).
 10. Windows phát sinh sự kiện `SystemEvents.DisplaySettingsChanged` (cắm/rút màn hình, đổi độ phân giải/DPI).
 11. Nhấn *Stop Streaming* hoặc đóng ứng dụng `WiredScreen.App.exe`.

@@ -25,6 +25,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -91,6 +93,7 @@ class UsbLoopbackClient(
 
     @Volatile
     private var activeSocket: Socket? = null
+    private val lifecycleMutex = Mutex()
     private var connectionJob: Job? = null
     private var statsReporterJob: Job? = null
     private var latestDeviceSnapshotProvider: (() -> DeviceDiagnosticsSnapshot)? = null
@@ -143,9 +146,35 @@ class UsbLoopbackClient(
 
     fun startAutoConnect(snapshotProvider: () -> DeviceDiagnosticsSnapshot) {
         latestDeviceSnapshotProvider = snapshotProvider
-        if (connectionJob?.isActive == true) return
+        scope.launch {
+            lifecycleMutex.withLock {
+                if (connectionJob?.isActive == true) return@withLock
+                connectionJob = launchAutoConnectWorker(snapshotProvider)
+            }
+        }
+    }
 
-        connectionJob = scope.launch {
+    /**
+     * Được gọi trong `Activity.onResume()` để đảm bảo sau mọi thao tác Home / Recent Apps / khóa màn hình / kéo bảng thông báo:
+     * - Nếu phiên kết nối đã dừng ở `onStop()`, khởi chạy lại vòng lặp kết nối ngay lập tức (sau khi `stopSession` hoàn tất).
+     * - Nếu socket vẫn đang giữ kết nối qua `onPause -> onResume`, yêu cầu `TouchInputController` đồng bộ lại quyền điều khiển và thế hệ màn hình từ Windows Host.
+     */
+    fun ensureConnectedAndResyncOnResume(snapshotProvider: () -> DeviceDiagnosticsSnapshot) {
+        latestDeviceSnapshotProvider = snapshotProvider
+        scope.launch {
+            lifecycleMutex.withLock {
+                val activeConn = connectionJob?.isActive == true
+                if (!activeConn) {
+                    connectionJob = launchAutoConnectWorker(snapshotProvider)
+                } else if (_telemetry.value.state == ClientConnectionState.CONNECTED) {
+                    touchInputController.onForegroundResumed()
+                }
+            }
+        }
+    }
+
+    private fun launchAutoConnectWorker(snapshotProvider: () -> DeviceDiagnosticsSnapshot): Job {
+        return scope.launch {
             val maxReconnectAttempts = 20
             var attempt = 0
 
@@ -177,7 +206,7 @@ class UsbLoopbackClient(
                     attempt = 0
                 }
 
-                val backoffMs = min(4000L, 750L * (1L shl min(attempt, 3)))
+                val backoffMs = min(4000L, 450L * (1L shl min(attempt, 3)))
                 delay(backoffMs)
             }
 
@@ -197,40 +226,42 @@ class UsbLoopbackClient(
 
     fun stopSession(userInitiated: Boolean = true) {
         scope.launch {
-            statsReporterJob?.cancel()
-            statsReporterJob = null
-            touchInputController.onSessionDisconnected()
-            videoDecoder.stopAll()
-            resetIndependentCursorState()
+            lifecycleMutex.withLock {
+                statsReporterJob?.cancel()
+                statsReporterJob = null
+                touchInputController.onSessionDisconnected()
+                videoDecoder.stopAll()
+                resetIndependentCursorState()
 
-            val sock = activeSocket
-            if (userInitiated && sock != null && sock.isConnected && !sock.isClosed) {
-                try {
-                    val discJson = JSONObject().put("reason", "Người dùng ngắt kết nối trên Android")
-                    synchronized(writeLock) {
-                        WireProtocol.writeJsonFrame(
-                            sock.getOutputStream(),
-                            WireMessageType.DISCONNECT,
-                            nextId(),
-                            discJson
-                        )
+                val sock = activeSocket
+                if (userInitiated && sock != null && sock.isConnected && !sock.isClosed) {
+                    try {
+                        val discJson = JSONObject().put("reason", "Người dùng ngắt kết nối trên Android")
+                        synchronized(writeLock) {
+                            WireProtocol.writeJsonFrame(
+                                sock.getOutputStream(),
+                                WireMessageType.DISCONNECT,
+                                nextId(),
+                                discJson
+                            )
+                        }
+                    } catch (_: Exception) {
                     }
-                } catch (_: Exception) {
                 }
-            }
-            closeSocketQuietly()
-            connectionJob?.cancelAndJoin()
-            connectionJob = null
+                closeSocketQuietly()
+                connectionJob?.cancelAndJoin()
+                connectionJob = null
 
-            updateTelemetry {
-                it.copy(
-                    state = ClientConnectionState.DISCONNECTED,
-                    isStreamingVideo = false,
-                    sessionId = "—",
-                    statusMessage = "Đã ngắt kết nối và giải phóng MediaCodec & Socket."
-                )
+                updateTelemetry {
+                    it.copy(
+                        state = ClientConnectionState.DISCONNECTED,
+                        isStreamingVideo = false,
+                        sessionId = "—",
+                        statusMessage = "Đã ngắt kết nối và giải phóng MediaCodec & Socket."
+                    )
+                }
+                appendLog("Đã dừng phiên kết nối USB Loopback.")
             }
-            appendLog("Đã dừng phiên kết nối USB Loopback.")
         }
     }
 
@@ -389,7 +420,7 @@ class UsbLoopbackClient(
             val authTag = WireProtocol.computeSessionProofHex(nonceHex, "AndroidClient", "CLIENT_HELLO")
             val helloJson = JSONObject()
                 .put("appName", "WiredScreen Android Client")
-                .put("appVersion", "0.6.0")
+                .put("appVersion", "0.6.1")
                 .put("role", "AndroidClient")
                 .put("protocolId", WireProtocol.PROTOCOL_IDENTIFIER)
                 .put("nonceHex", nonceHex)

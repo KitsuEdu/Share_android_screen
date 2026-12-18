@@ -315,4 +315,253 @@ public sealed class TouchInputAndCoordinateMappingTests
 
         await hostTransport.DisconnectAsync("Unit test finished");
     }
+
+    [Fact]
+    public async Task InputController_PreservesStreamingAndAutoResyncsPermission_Across20AndroidBackgroundResumeCycles_AndHonorsBackgroundRevocation()
+    {
+        await using var hostTransport = new AdbReverseLoopbackTransport(adbClient: null, remoteAndroidPort: 0, localWindowsPort: 0);
+        await hostTransport.StartSessionAsync(string.Empty, StreamProfile.TabA9Target);
+
+        using var controller = new InputController(hostTransport);
+        controller.IsDiagnosticsEnabled = true;
+
+        var safeGeom = new DisplayInputGeometry(
+            DisplayGeneration: 10,
+            SourceId: "SYNTHETIC:TEST_PATTERN",
+            SourceName: "Test Pattern",
+            SourceKind: DisplaySourceKind.SyntheticTestPattern,
+            VirtualDesktopLeft: 0,
+            VirtualDesktopTop: 0,
+            SourceWidth: 1340,
+            SourceHeight: 800,
+            StreamWidth: 1340,
+            StreamHeight: 800,
+            CodedWidth: 1344,
+            CodedHeight: 800,
+            DpiScalePercent: 100,
+            Orientation: DisplayOrientationKind.Landscape);
+
+        // Người dùng chọn "Cảm ứng trực tiếp" trên Segmented Control của Windows và đang phát hình liên tục
+        await controller.NotifyStreamStartedAsync(safeGeom, "SM-X510");
+        await controller.SelectControlModeUnifiedAsync(RemoteInputMode.DirectTouch, "Test grant DirectTouch");
+        Assert.True(controller.IsHostInputAllowed);
+        Assert.Equal(RemoteInputMode.DirectTouch, controller.ActiveMode);
+
+        // Mô phỏng 20 lần nhấn Home / Recent Apps -> Resume liên tiếp trên Android (mỗi chu kỳ đóng socket ở onStop và mở phiên xác thực mới ở onStart/onResume)
+        for (int cycle = 1; cycle <= 20; cycle++)
+        {
+            using var simAndroid = new TcpClient();
+            await simAndroid.ConnectAsync(IPAddress.Loopback, hostTransport.BoundLoopbackPort);
+            NetworkStream stream = simAndroid.GetStream();
+
+            string sessionId = await AuthenticateSimulatedAndroidAsync(stream, hostTransport);
+
+            // Android gửi INPUT_CAPABILITIES ngay sau khi xác thực phiên mới (giống hệt TouchInputController.onSessionAuthenticated)
+            await WireFraming.WriteJsonFrameAsync(
+                stream,
+                WireMessageType.InputCapabilities,
+                10,
+                new InputCapabilitiesPayload(sessionId, "AndroidClient", 10, false, true, true, ["ViewOnly", "DirectTouch", "Trackpad"]));
+
+            // Đọc các bản tin đồng bộ quyền tự động từ Windows Host gửi xuống -> PHẢI có DISPLAY_GEOMETRY và INPUT_ENABLE!
+            bool gotDisplayGeometry = false;
+            bool gotInputEnable = false;
+            using var readCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            while (!(gotDisplayGeometry && gotInputEnable) && !readCts.IsCancellationRequested)
+            {
+                WireFrame? frame = await WireFraming.ReadFrameAsync(stream, readCts.Token);
+                Assert.NotNull(frame);
+                if (frame!.Type == WireMessageType.DisplayGeometry)
+                {
+                    gotDisplayGeometry = true;
+                }
+                else if (frame.Type == WireMessageType.InputEnable)
+                {
+                    gotInputEnable = true;
+                }
+            }
+
+            Assert.True(gotDisplayGeometry, $"Chu kỳ {cycle}: thiếu DISPLAY_GEOMETRY khi resume");
+            Assert.True(gotInputEnable, $"Chu kỳ {cycle}: thiếu INPUT_ENABLE khi resume");
+
+            // Ngay khi Android chuyển sang background (đóng socket đột ngột), Windows phải giải phóng toàn bộ contact và sẵn sàng cho chu kỳ resume tiếp theo!
+            simAndroid.Close();
+
+            while (hostTransport.IsClientAuthenticated)
+            {
+                await Task.Delay(5);
+            }
+
+            Assert.Equal(0, controller.GetSnapshot().ActiveTouchContacts);
+        }
+
+        InputRuntimeSnapshot snapAfter20 = controller.GetSnapshot();
+        Assert.True(snapAfter20.ResumeRecoveryCount >= 19);
+
+        // Kịch bản bảo mật P0: khi Android đang ở background, người dùng trên PC chuyển Segmented Control về "Chỉ xem" (thu hồi quyền).
+        // Khi Android quay lại foreground (chu kỳ 21), Windows Host PHẢI gửi INPUT_DISABLE và từ chối mọi nỗ lực tự nâng quyền từ Android!
+        await controller.SelectControlModeUnifiedAsync(RemoteInputMode.ViewOnly, "Revoked while Android backgrounded");
+        Assert.False(controller.IsHostInputAllowed);
+        Assert.Equal(RemoteInputMode.ViewOnly, controller.ActiveMode);
+
+        using (var simResumedAfterRevoke = new TcpClient())
+        {
+            await simResumedAfterRevoke.ConnectAsync(IPAddress.Loopback, hostTransport.BoundLoopbackPort);
+            NetworkStream stream = simResumedAfterRevoke.GetStream();
+            string sid = await AuthenticateSimulatedAndroidAsync(stream, hostTransport);
+
+            await WireFraming.WriteJsonFrameAsync(
+                stream,
+                WireMessageType.InputCapabilities,
+                20,
+                new InputCapabilitiesPayload(sid, "AndroidClient", 10, false, true, true, ["ViewOnly", "DirectTouch", "Trackpad"]));
+
+            bool gotInputDisable = false;
+            using var readCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            while (!gotInputDisable && !readCts.IsCancellationRequested)
+            {
+                WireFrame? frame = await WireFraming.ReadFrameAsync(stream, readCts.Token);
+                Assert.NotNull(frame);
+                if (frame!.Type == WireMessageType.InputDisable)
+                {
+                    gotInputDisable = true;
+                }
+            }
+            Assert.True(gotInputDisable);
+
+            // Android cố tình gửi INPUT_MODE_CHANGED đòi tự bật DirectTouch -> Windows Host phải từ chối và giữ nguyên ViewOnly!
+            await WireFraming.WriteJsonFrameAsync(
+                stream,
+                WireMessageType.InputModeChanged,
+                21,
+                new InputModeChangedPayload(sid, 10, "AndroidClient", "DirectTouch", HostInputAllowed: true));
+
+            await Task.Delay(80);
+            Assert.False(controller.IsHostInputAllowed);
+            Assert.Equal(RemoteInputMode.ViewOnly, controller.ActiveMode);
+        }
+
+        await hostTransport.DisconnectAsync("Lifecycle test finished");
+    }
+
+    [Fact]
+    public void Controlled100ConsecutiveSwipes_PreserveStrictOrdering_ZeroDroppedCriticalEvents_AndZeroResidualContacts()
+    {
+        // Bài kiểm thử có kiểm soát 100 lượt vuốt liên tiếp (vuốt nhanh/ngắn kiểu TikTok, vuốt chậm/dài kiểu trang web, đổi hướng liên tục lên/xuống)
+        // qua InputStateTracker + CoordinateMapper nhằm xác minh tuyệt đối không mất DOWN/UP, không đảo thứ tự MOVE và không rò rỉ contact!
+        var tracker = new InputStateTracker();
+        var geom = new DisplayInputGeometry(
+            DisplayGeneration: 5,
+            SourceId: "SYNTHETIC:WINDOW",
+            SourceName: "Controlled Swipe Test Window",
+            SourceKind: DisplaySourceKind.SyntheticTestWindow,
+            VirtualDesktopLeft: 100,
+            VirtualDesktopTop: 100,
+            SourceWidth: 1340,
+            SourceHeight: 800,
+            StreamWidth: 1340,
+            StreamHeight: 800,
+            CodedWidth: 1344,
+            CodedHeight: 800,
+            DpiScalePercent: 100,
+            Orientation: DisplayOrientationKind.Landscape);
+
+        uint seq = 1;
+        int completedSwipes = 0;
+
+        for (int swipeIdx = 0; swipeIdx < 100; swipeIdx++)
+        {
+            bool swipeUp = (swipeIdx % 2) == 0;
+            bool fastFlick = (swipeIdx % 3) != 0;
+            int moveSteps = fastFlick ? 6 : 18;
+
+            int startY = swipeUp ? 78_000 : 22_000;
+            int endY = swipeUp ? 20_000 : 80_000;
+            int xNorm = 50_000 + ((swipeIdx % 5) - 2) * 3_000;
+
+            ushort pointerId = (ushort)(swipeIdx % 4);
+
+            // 1) DOWN
+            var downPkt = new TouchFramePacket(seq++, 5, swipeIdx * 10_000L, [
+                new TouchContactSample(pointerId, TouchContactAction.Down, TouchToolKind.Finger, xNorm, startY, 560, 80, 1)
+            ]);
+            ResolvedTouchInjectionItem[] downBatch = tracker.BuildTouchInjectionBatch(geom, downPkt, out _);
+            Assert.Single(downBatch);
+            Assert.Equal(TouchInjectionPhase.Down, downBatch[0].Phase);
+            Assert.Equal(1, tracker.ActiveContactCount);
+
+            int prevDesktopY = downBatch[0].DesktopY;
+
+            // 2) Chuỗi MOVE giữ nguyên hướng đơn điệu của lượt vuốt
+            for (int step = 1; step <= moveSteps; step++)
+            {
+                double t = step / (double)(moveSteps + 1);
+                int curY = (int)Math.Round(startY + (endY - startY) * t);
+
+                var movePkt = new TouchFramePacket(seq++, 5, swipeIdx * 10_000L + step * 400L, [
+                    new TouchContactSample(pointerId, TouchContactAction.Move, TouchToolKind.Finger, xNorm, curY, 580, 80, 1)
+                ]);
+                ResolvedTouchInjectionItem[] moveBatch = tracker.BuildTouchInjectionBatch(geom, movePkt, out _);
+                Assert.Single(moveBatch);
+                Assert.Equal(TouchInjectionPhase.UpdateInContact, moveBatch[0].Phase);
+
+                if (swipeUp)
+                {
+                    Assert.True(moveBatch[0].DesktopY <= prevDesktopY);
+                }
+                else
+                {
+                    Assert.True(moveBatch[0].DesktopY >= prevDesktopY);
+                }
+                prevDesktopY = moveBatch[0].DesktopY;
+            }
+
+            // 3) UP kết thúc lượt vuốt -> contact phải được giải phóng về 0 ngay lập tức
+            var upPkt = new TouchFramePacket(seq++, 5, swipeIdx * 10_000L + 9_500L, [
+                new TouchContactSample(pointerId, TouchContactAction.Up, TouchToolKind.Finger, xNorm, endY, 0, 80, 1)
+            ]);
+            ResolvedTouchInjectionItem[] upBatch = tracker.BuildTouchInjectionBatch(geom, upPkt, out _);
+            Assert.Single(upBatch);
+            Assert.Equal(TouchInjectionPhase.Up, upBatch[0].Phase);
+            Assert.Equal(0, tracker.ActiveContactCount);
+
+            // 4) Nếu lỡ có gói MOVE trễ đến sau UP -> tracker phải chặn đứng (trả về mảng rỗng, không phát sinh MOVE sau UP!)
+            var staleMoveAfterUp = new TouchFramePacket(seq++, 5, swipeIdx * 10_000L + 9_900L, [
+                new TouchContactSample(pointerId, TouchContactAction.Move, TouchToolKind.Finger, xNorm, endY, 500, 80, 1)
+            ]);
+            ResolvedTouchInjectionItem[] staleBatch = tracker.BuildTouchInjectionBatch(geom, staleMoveAfterUp, out _);
+            Assert.Empty(staleBatch);
+            Assert.Equal(0, tracker.ActiveContactCount);
+
+            completedSwipes++;
+        }
+
+        Assert.Equal(100, completedSwipes);
+        Assert.Equal(0, tracker.ActiveContactCount);
+    }
+
+    private static async Task<string> AuthenticateSimulatedAndroidAsync(NetworkStream clientStream, AdbReverseLoopbackTransport hostTransport)
+    {
+        string nonce = WireFraming.GenerateNonceHex();
+        string authTag = WireFraming.ComputeSessionProofHex(nonce, "AndroidClient", "CLIENT_HELLO");
+        await WireFraming.WriteJsonFrameAsync(
+            clientStream,
+            WireMessageType.Hello,
+            1,
+            new HelloPayload("WiredScreen Android", "0.6.1", "AndroidClient", WireProtocolConstants.ProtocolIdentifier, nonce, authTag));
+
+        WireFrame? ackFrame = await WireFraming.ReadFrameAsync(clientStream);
+        Assert.NotNull(ackFrame);
+        Assert.Equal(WireMessageType.HelloAck, ackFrame!.Type);
+        HelloAckPayload? ack = ackFrame.DeserializeJson<HelloAckPayload>();
+        Assert.NotNull(ack);
+        Assert.True(ack!.Accepted);
+
+        while (!hostTransport.IsClientAuthenticated)
+        {
+            await Task.Delay(5);
+        }
+
+        return ack.SessionId;
+    }
 }

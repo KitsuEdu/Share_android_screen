@@ -161,13 +161,13 @@ public sealed class TouchInjectionService : IDisposable
         return phase switch
         {
             TouchInjectionPhase.Down =>
-                POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
+                POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_CONFIDENCE,
 
             TouchInjectionPhase.UpdateInContact =>
-                POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT,
+                POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_CONFIDENCE,
 
             TouchInjectionPhase.Up =>
-                POINTER_FLAG_UP,
+                POINTER_FLAG_UP | POINTER_FLAG_CONFIDENCE,
 
             TouchInjectionPhase.Cancel =>
                 POINTER_FLAG_UP | POINTER_FLAG_CANCELED,

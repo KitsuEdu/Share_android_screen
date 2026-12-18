@@ -10,22 +10,41 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Bộ gửi sự kiện Input nhị phân bất đồng bộ độ trễ cực thấp (0% blocking UI thread, Bounded Queue + Move Coalescing):
- * - Gói sinh mệnh (`DOWN`, `UP`, `CANCEL`, `MOUSE_BUTTON`, `TOUCH_CANCEL_ALL`, `INPUT_MODE_CHANGED`) đi qua hàng đợi bảo toàn thứ tự giới hạn `64` gói (không bao giờ mất `UP` hoặc `CANCEL`).
- * - Gói di chuyển tần suất cao (`TOUCH_FRAME` chỉ chứa `MOVE`/`HOVER_MOVE`, `MOUSE_MOVE`, `MOUSE_SCROLL`) được gộp nguyên tử (`Coalescing`):
- *   nếu socket USB đang bận ghi, tọa độ `MOVE` mới nhất sẽ thay thế tọa độ `MOVE` cũ, còn `MOUSE_MOVE` / `MOUSE_SCROLL` cộng dồn delta chính xác mà không làm tràn hàng đợi!
+ * Bộ gửi sự kiện Input nhị phân bất đồng bộ độ trễ cực thấp (Task 06A — `v0.6.1`):
+ *
+ * Cải tiến sửa lỗi `BUG-02` (Intermittent Touch Scrolling):
+ * - Thay vì ghi đè toàn bộ các bước `MOVE` vào một biến đơn (`AtomicReference`) làm mất quỹ đạo vuốt nhanh và vận tốc fling
+ *   khi trình duyệt tính toán cuộn trang (TikTok / Chrome), hàng đợi tuần tự `orderedQueue` bảo toàn chính xác thứ tự:
+ *   `DOWN -> MOVE[1] -> MOVE[2] -> ... -> UP`!
+ * - Không bao giờ làm rơi các sự kiện sinh mệnh (`DOWN`, `UP`, `CANCEL`, `MOUSE_BUTTON`, `TOUCH_CANCEL_ALL`, Control JSON).
+ * - Giới hạn số lượng `TOUCH_FRAME (MOVE)` đang chờ trong hàng đợi tối đa `MAX_PENDING_TOUCH_MOVES = 16`:
+ *   trong điều kiện USB bình thường (< 1 ms), toàn bộ mẫu quỹ đạo vuốt được truyền nguyên vẹn; chỉ khi đường truyền bị nghẽn tạm thời
+ *   vượt 16 mẫu `MOVE` chưa kịp gửi thì mới tỉa bớt mẫu giữa để chống tích lũy trễ mà vẫn giữ được điểm bắt đầu vượt ngưỡng pan và các mẫu vận tốc cuối!
  */
 class TouchInputSender(
     private val rawFrameWriter: (WireMessageType, ByteArray) -> Unit,
     private val jsonFrameWriter: (WireMessageType, JSONObject) -> Unit
 ) {
-    private sealed interface ReliableInputJob {
-        data class Raw(val type: WireMessageType, val payload: ByteArray) : ReliableInputJob
-        data class Json(val type: WireMessageType, val payload: JSONObject) : ReliableInputJob
+    companion object {
+        const val MAX_PENDING_TOUCH_MOVES = 16
+        const val MAX_ORDERED_QUEUE_CAPACITY = 256
+    }
+
+    private sealed interface OrderedInputItem {
+        data class Raw(
+            val type: WireMessageType,
+            val payload: ByteArray,
+            val isPureTouchMove: Boolean = false
+        ) : OrderedInputItem
+
+        data class Json(
+            val type: WireMessageType,
+            val payload: JSONObject
+        ) : OrderedInputItem
     }
 
     private data class CoalescedMouseDelta(
@@ -44,34 +63,59 @@ class TouchInputSender(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val seqCounter = AtomicLong(1L)
-    private val reliableQueue = Channel<ReliableInputJob>(capacity = 64)
     private val wakeSignal = Channel<Unit>(capacity = Channel.CONFLATED)
 
-    private val latestCoalescedTouchMove = AtomicReference<ByteArray?>(null)
-    private val coalescedMouseLock = Any()
+    private val queueLock = Any()
+    private val orderedQueue = ArrayDeque<OrderedInputItem>(64)
+    private var pendingTouchMoveCount: Int = 0
+
     private var pendingMouseMove: CoalescedMouseDelta? = null
     private var pendingMouseWheel: CoalescedWheelDelta? = null
 
+    private val totalSentFrames = AtomicLong(0L)
+    private val droppedCriticalCount = AtomicLong(0L)
+    private val currentQueueDepth = AtomicInteger(0)
+
+    private val drainLock = Any()
     private val workerJob: Job = scope.launch {
         while (isActive) {
             wakeSignal.receiveCatching().getOrNull() ?: break
-            drainAllPending()
+            drainAllPendingSynchronously()
         }
     }
 
+    val eventsSentCount: Long get() = totalSentFrames.get()
+    val droppedCriticalEventsCount: Long get() = droppedCriticalCount.get()
+    val queueDepthSnapshot: Int get() = currentQueueDepth.get()
+
     fun resetSessionSequence() {
         seqCounter.set(1L)
-        clearPendingMovesOnly()
-        while (reliableQueue.tryReceive().isSuccess) {
-            // Xóa sự kiện cũ khi đổi phiên/reconnect để tuyệt đối không phát lại thao tác cũ
+        synchronized(queueLock) {
+            orderedQueue.clear()
+            pendingTouchMoveCount = 0
+            pendingMouseMove = null
+            pendingMouseWheel = null
+            currentQueueDepth.set(0)
         }
     }
 
     fun clearPendingMovesOnly() {
-        latestCoalescedTouchMove.set(null)
-        synchronized(coalescedMouseLock) {
+        synchronized(queueLock) {
+            if (pendingTouchMoveCount > 0) {
+                val kept = ArrayList<OrderedInputItem>(orderedQueue.size)
+                for (item in orderedQueue) {
+                    if (item is OrderedInputItem.Raw && item.isPureTouchMove) {
+                        continue
+                    }
+                    kept.add(item)
+                }
+                orderedQueue.clear()
+                orderedQueue.addAll(kept)
+                pendingTouchMoveCount = 0
+            }
             pendingMouseMove = null
             pendingMouseWheel = null
+            currentQueueDepth.set(orderedQueue.size)
         }
     }
 
@@ -90,28 +134,54 @@ class TouchInputSender(
             contacts = contacts
         )
 
-        if (isPureMoveOrHover) {
-            latestCoalescedTouchMove.set(payload)
-            wakeSignal.trySend(Unit)
-        } else {
-            // Trước khi đẩy sự kiện DOWN / UP / CANCEL quan trọng, xả ngay tọa độ MOVE gần nhất vào hàng đợi tuần tự để không đảo thứ tự!
-            flushCoalescedTouchIntoReliableIfPresent()
-            reliableQueue.trySend(ReliableInputJob.Raw(WireMessageType.TOUCH_FRAME, payload))
-            wakeSignal.trySend(Unit)
+        synchronized(queueLock) {
+            if (isPureMoveOrHover) {
+                if (pendingTouchMoveCount >= MAX_PENDING_TOUCH_MOVES) {
+                    // Tỉa 1 mẫu MOVE nằm ở giữa (giữ nguyên mẫu MOVE đầu tiên sau DOWN để bảo toàn ngưỡng khởi đầu pan,
+                    // và giữ các mẫu MOVE cuối cùng để bảo toàn hướng/vận tốc fling!)
+                    pruneOneMiddleTouchMoveLocked()
+                }
+                orderedQueue.addLast(OrderedInputItem.Raw(WireMessageType.TOUCH_FRAME, payload, isPureTouchMove = true))
+                pendingTouchMoveCount++
+            } else {
+                // Sự kiện sinh mệnh (DOWN / UP / CANCEL): KHÔNG BAO GIỜ LÀM MẤT và luôn đứng sau toàn bộ các MOVE trước nó!
+                if (orderedQueue.size >= MAX_ORDERED_QUEUE_CAPACITY) {
+                    if (!pruneOneMiddleTouchMoveLocked()) {
+                        droppedCriticalCount.incrementAndGet()
+                        return
+                    }
+                }
+                orderedQueue.addLast(OrderedInputItem.Raw(WireMessageType.TOUCH_FRAME, payload, isPureTouchMove = false))
+            }
+            currentQueueDepth.set(orderedQueue.size)
         }
+        wakeSignal.trySend(Unit)
     }
 
     fun enqueueTouchCancelAll(displayGeneration: Long, reasonCode: Byte = 1) {
-        clearPendingMovesOnly()
         val seq = seqCounter.getAndIncrement()
         val payload = WireProtocol.encodeTouchCancelAllPayload(seq, displayGeneration, reasonCode)
-        reliableQueue.trySend(ReliableInputJob.Raw(WireMessageType.TOUCH_CANCEL_ALL, payload))
+        synchronized(queueLock) {
+            // Hủy toàn bộ MOVE chưa gửi trước khi phát TOUCH_CANCEL_ALL
+            if (pendingTouchMoveCount > 0) {
+                val kept = ArrayList<OrderedInputItem>(orderedQueue.size)
+                for (item in orderedQueue) {
+                    if (item is OrderedInputItem.Raw && item.isPureTouchMove) continue
+                    kept.add(item)
+                }
+                orderedQueue.clear()
+                orderedQueue.addAll(kept)
+                pendingTouchMoveCount = 0
+            }
+            orderedQueue.addLast(OrderedInputItem.Raw(WireMessageType.TOUCH_CANCEL_ALL, payload, isPureTouchMove = false))
+            currentQueueDepth.set(orderedQueue.size)
+        }
         wakeSignal.trySend(Unit)
     }
 
     fun enqueueMouseMove(displayGeneration: Long, deltaXSubpixel256: Int, deltaYSubpixel256: Int, clientTimestampUs: Long) {
         if (deltaXSubpixel256 == 0 && deltaYSubpixel256 == 0) return
-        synchronized(coalescedMouseLock) {
+        synchronized(queueLock) {
             val prev = pendingMouseMove
             pendingMouseMove = if (prev != null && prev.generation == displayGeneration) {
                 CoalescedMouseDelta(
@@ -128,17 +198,19 @@ class TouchInputSender(
     }
 
     fun enqueueMouseButton(displayGeneration: Long, buttonCode: Byte, actionCode: Byte, clientTimestampUs: Long) {
-        // Đảm bảo con trỏ đã di chuyển tới đúng vị trí mới nhất trước khi thực hiện Click / Down / Up!
-        flushCoalescedMouseMoveIntoReliableIfPresent()
-        val seq = seqCounter.getAndIncrement()
-        val payload = WireProtocol.encodeMouseButtonPayload(seq, displayGeneration, buttonCode, actionCode, clientTimestampUs)
-        reliableQueue.trySend(ReliableInputJob.Raw(WireMessageType.MOUSE_BUTTON, payload))
+        synchronized(queueLock) {
+            flushCoalescedMouseMoveIntoOrderedLocked()
+            val seq = seqCounter.getAndIncrement()
+            val payload = WireProtocol.encodeMouseButtonPayload(seq, displayGeneration, buttonCode, actionCode, clientTimestampUs)
+            orderedQueue.addLast(OrderedInputItem.Raw(WireMessageType.MOUSE_BUTTON, payload, isPureTouchMove = false))
+            currentQueueDepth.set(orderedQueue.size)
+        }
         wakeSignal.trySend(Unit)
     }
 
     fun enqueueMouseScroll(displayGeneration: Long, wheelDeltaX: Int, wheelDeltaY: Int, clientTimestampUs: Long) {
         if (wheelDeltaX == 0 && wheelDeltaY == 0) return
-        synchronized(coalescedMouseLock) {
+        synchronized(queueLock) {
             val prev = pendingMouseWheel
             pendingMouseWheel = if (prev != null && prev.generation == displayGeneration) {
                 CoalescedWheelDelta(
@@ -155,83 +227,111 @@ class TouchInputSender(
     }
 
     fun enqueueControlJson(type: WireMessageType, json: JSONObject) {
-        reliableQueue.trySend(ReliableInputJob.Json(type, json))
+        synchronized(queueLock) {
+            orderedQueue.addLast(OrderedInputItem.Json(type, json))
+            currentQueueDepth.set(orderedQueue.size)
+        }
         wakeSignal.trySend(Unit)
     }
 
-    private fun flushCoalescedTouchIntoReliableIfPresent() {
-        val pendingMove = latestCoalescedTouchMove.getAndSet(null)
-        if (pendingMove != null) {
-            reliableQueue.trySend(ReliableInputJob.Raw(WireMessageType.TOUCH_FRAME, pendingMove))
-        }
-    }
-
-    private fun flushCoalescedMouseMoveIntoReliableIfPresent() {
-        val move = synchronized(coalescedMouseLock) {
-            val m = pendingMouseMove
-            pendingMouseMove = null
-            m
-        }
-        if (move != null) {
-            val seq = seqCounter.getAndIncrement()
-            val payload = WireProtocol.encodeMouseMovePayload(seq, move.generation, move.dx256, move.dy256, move.tsUs)
-            reliableQueue.trySend(ReliableInputJob.Raw(WireMessageType.MOUSE_MOVE, payload))
-        }
-    }
-
-    private fun drainAllPending() {
-        while (true) {
-            var didWork = false
-
-            while (true) {
-                val job = reliableQueue.tryReceive().getOrNull() ?: break
-                didWork = true
-                runCatching {
-                    when (job) {
-                        is ReliableInputJob.Raw -> rawFrameWriter(job.type, job.payload)
-                        is ReliableInputJob.Json -> jsonFrameWriter(job.type, job.payload)
-                    }
+    private fun pruneOneMiddleTouchMoveLocked(): Boolean {
+        if (pendingTouchMoveCount <= 0) return false
+        var seenTouchMoves = 0
+        var targetRemoveIndex = -1
+        for (idx in 0 until orderedQueue.size) {
+            val item = orderedQueue[idx]
+            if (item is OrderedInputItem.Raw && item.isPureTouchMove) {
+                seenTouchMoves++
+                // Bỏ qua mẫu MOVE đầu tiên (seenTouchMoves == 1) nếu có nhiều hơn 1 mẫu, xóa mẫu thứ 2 để bảo toàn cả đầu lẫn đuôi quỹ đạo!
+                if (seenTouchMoves == 2 || pendingTouchMoveCount == 1) {
+                    targetRemoveIndex = idx
+                    break
                 }
             }
+        }
+        if (targetRemoveIndex >= 0) {
+            orderedQueue.removeAt(targetRemoveIndex)
+            pendingTouchMoveCount--
+            return true
+        }
+        return false
+    }
 
-            val touchMove = latestCoalescedTouchMove.getAndSet(null)
-            if (touchMove != null) {
-                didWork = true
-                runCatching { rawFrameWriter(WireMessageType.TOUCH_FRAME, touchMove) }
+    private fun flushCoalescedMouseMoveIntoOrderedLocked() {
+        val m = pendingMouseMove ?: return
+        pendingMouseMove = null
+        val seq = seqCounter.getAndIncrement()
+        val payload = WireProtocol.encodeMouseMovePayload(seq, m.generation, m.dx256, m.dy256, m.tsUs)
+        orderedQueue.addLast(OrderedInputItem.Raw(WireMessageType.MOUSE_MOVE, payload, isPureTouchMove = false))
+    }
+
+    internal fun drainAllPendingSynchronously() {
+        synchronized(drainLock) {
+            while (true) {
+                var nextOrdered: OrderedInputItem? = null
+                var mouseMove: CoalescedMouseDelta? = null
+                var wheel: CoalescedWheelDelta? = null
+
+                synchronized(queueLock) {
+                    if (orderedQueue.isNotEmpty()) {
+                        nextOrdered = orderedQueue.removeFirst()
+                        if (nextOrdered is OrderedInputItem.Raw && (nextOrdered as OrderedInputItem.Raw).isPureTouchMove) {
+                            pendingTouchMoveCount = (pendingTouchMoveCount - 1).coerceAtLeast(0)
+                        }
+                    } else {
+                        mouseMove = pendingMouseMove
+                        pendingMouseMove = null
+                        wheel = pendingMouseWheel
+                        pendingMouseWheel = null
+                    }
+                    currentQueueDepth.set(orderedQueue.size)
+                }
+
+                if (nextOrdered != null) {
+                    runCatching {
+                        when (val item = nextOrdered!!) {
+                            is OrderedInputItem.Raw -> {
+                                rawFrameWriter(item.type, item.payload)
+                                totalSentFrames.incrementAndGet()
+                            }
+                            is OrderedInputItem.Json -> {
+                                jsonFrameWriter(item.type, item.payload)
+                            }
+                        }
+                    }
+                    continue
+                }
+
+                var didCoalescedWork = false
+                if (mouseMove != null) {
+                    didCoalescedWork = true
+                    val m = mouseMove!!
+                    val seq = seqCounter.getAndIncrement()
+                    val payload = WireProtocol.encodeMouseMovePayload(seq, m.generation, m.dx256, m.dy256, m.tsUs)
+                    runCatching {
+                        rawFrameWriter(WireMessageType.MOUSE_MOVE, payload)
+                        totalSentFrames.incrementAndGet()
+                    }
+                }
+
+                if (wheel != null) {
+                    didCoalescedWork = true
+                    val w = wheel!!
+                    val seq = seqCounter.getAndIncrement()
+                    val payload = WireProtocol.encodeMouseScrollPayload(seq, w.generation, w.wx, w.wy, w.tsUs)
+                    runCatching {
+                        rawFrameWriter(WireMessageType.MOUSE_SCROLL, payload)
+                        totalSentFrames.incrementAndGet()
+                    }
+                }
+
+                if (!didCoalescedWork) break
             }
-
-            var mouseMove: CoalescedMouseDelta?
-            var wheel: CoalescedWheelDelta?
-            synchronized(coalescedMouseLock) {
-                mouseMove = pendingMouseMove
-                pendingMouseMove = null
-                wheel = pendingMouseWheel
-                pendingMouseWheel = null
-            }
-
-            if (mouseMove != null) {
-                didWork = true
-                val m = mouseMove!!
-                val seq = seqCounter.getAndIncrement()
-                val payload = WireProtocol.encodeMouseMovePayload(seq, m.generation, m.dx256, m.dy256, m.tsUs)
-                runCatching { rawFrameWriter(WireMessageType.MOUSE_MOVE, payload) }
-            }
-
-            if (wheel != null) {
-                didWork = true
-                val w = wheel!!
-                val seq = seqCounter.getAndIncrement()
-                val payload = WireProtocol.encodeMouseScrollPayload(seq, w.generation, w.wx, w.wy, w.tsUs)
-                runCatching { rawFrameWriter(WireMessageType.MOUSE_SCROLL, payload) }
-            }
-
-            if (!didWork) break
         }
     }
 
     fun close() {
         workerJob.cancel()
-        reliableQueue.close()
         wakeSignal.close()
     }
 }

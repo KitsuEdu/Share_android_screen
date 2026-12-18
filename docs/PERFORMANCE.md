@@ -64,6 +64,17 @@
    - Kết quả đo trực tiếp qua cáp USB với **Samsung Galaxy Tab S9 FE (`SM-X510`, APK `v0.6.0`)** ở cấu hình `1920x1080 -> 1340x800 @ 60 FPS (15 Mbps)`:
      - Windows Host: **`Output FPS = 60.1 FPS`**, `Video Queue Depth = 1`, `CPU = 13.1%` (khi chạy nguồn Test Pattern tự vẽ 1080p) / `~1–6.5%` (DXGI Desktop), `0` crash.
      - Android Tab S9 FE: **`Received = 62.1 FPS` / `Decoded = 60.1 FPS` / `Rendered = 60.1 FPS`** (`c2.exynos.h264.decoder`, `RAM PSS = 151.1 MB`).
+5. **So sánh Hiệu năng Trước và Sau `Task 06A` (`v0.6.0` vs `v0.6.1` — Clean Fullscreen & Touch Stability Stress Test)**:
+   - Sau khi thực hiện liên tiếp **20 chu kỳ Home -> Resume + 20 chu kỳ Recent Apps -> Resume + 10 chu kỳ Stop/Start Streaming đổi độ phân giải** trên thiết bị thật **Samsung Galaxy Tab S9 FE (`SM-X510`, APK `v0.6.1`)** với nguồn tổng hợp `1340x800 @ 60 FPS`:
+
+| Chỉ số | Trước (`v0.6.0`) | Sau (`v0.6.1` sau 50 chu kỳ stress test) | Đánh giá |
+|---|---|---|---|
+| **Windows Encoded / Output FPS** | `60.1 FPS` | **`61.1 FPS`** | Giữ nguyên chuẩn 60 FPS, không hồi quy |
+| **Android Rendered FPS (`OnFrameRendered`)** | `60.1 FPS` | **`59.1 – 60.1 FPS`** | Mượt ổn định sau 50 lần chuyển trạng thái |
+| **CPU Windows Host (Test Pattern `1340x800 @ 60 FPS`)** | `~7.5 – 13.1%` | **`7.2%`** *(DXGI Desktop giữ nguyên ~`1–6.5%`)* | Không tăng tải CPU |
+| **RAM Working Set (Windows / Android PSS)** | `151 – 173.6 MB` / `151.1 MB` | **`127.1 MB` / `153.1 MB`** | Không rò rỉ bộ nhớ (Zero memory leak) |
+| **Khôi phục Cảm ứng sau App Resume (`Home` / `Recents`)** | `0/20` *(mất cảm ứng do `NOT_STREAMING`)* | **`20/20` Home + `20/20` Recents (`100%`)** | Khắc phục triệt để `BUG-03` |
+| **Sự kiện quan trọng bị rơi / Lỗi tiêm (`100` lượt vuốt)** | `MOVE` trung gian bị ghi đè đơn slot | **`DroppedCritical = 0` / `FailedInject = 0`** | Bảo toàn quỹ đạo vuốt & vận tốc fling (`BUG-02`) |
 
 ---
 

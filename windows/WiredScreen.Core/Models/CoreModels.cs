@@ -347,7 +347,16 @@ public sealed record InputRuntimeSnapshot(
     long TotalMouseEventsProcessed,
     long DroppedOrRejectedEvents,
     bool NativeTouchInjectionReady,
-    bool StylusDetectedInSession);
+    bool StylusDetectedInSession,
+    bool DiagnosticsEnabled = false,
+    long TouchEventsReceived = 0,
+    long TouchEventsInjected = 0,
+    long FailedInjectionCount = 0,
+    long DroppedCriticalEvents = 0,
+    int InputQueueDepth = 0,
+    long ResumeRecoveryCount = 0,
+    string InputSessionState = "Locked_ViewOnly",
+    double AverageHostProcessingUs = 0.0);
 
 public sealed record HostStreamStatistics(
     double CaptureFps,

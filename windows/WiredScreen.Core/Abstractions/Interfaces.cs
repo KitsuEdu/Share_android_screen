@@ -163,12 +163,14 @@ public interface IInputController : IDisposable
 {
     bool IsHostInputAllowed { get; }
     RemoteInputMode ActiveMode { get; }
+    bool IsDiagnosticsEnabled { get; set; }
     InputRuntimeSnapshot GetSnapshot();
     event EventHandler<string>? LogEmitted;
     event EventHandler<InputRuntimeSnapshot>? StateChanged;
 
     Task SetHostInputPermissionAsync(bool allowed, string reason = "Người dùng thay đổi quyền điều khiển");
     Task SetActiveModeFromHostAsync(RemoteInputMode mode, string reason = "Host cập nhật chế độ");
+    Task SelectControlModeUnifiedAsync(RemoteInputMode mode, string reason = "Người dùng chọn chế độ điều khiển");
     Task NotifyStreamStartedAsync(DisplayInputGeometry geometry, string controllingDeviceName);
     Task NotifyStreamStoppedAsync(string reason);
     Task EmergencyStopInputAsync(string reason);

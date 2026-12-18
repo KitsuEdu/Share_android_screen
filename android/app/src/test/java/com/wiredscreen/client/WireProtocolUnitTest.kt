@@ -156,6 +156,167 @@ class WireProtocolUnitTest {
         assertEquals(WireProtocol.TOUCH_FRAME_HEADER_SIZE + 2 * WireProtocol.TOUCH_CONTACT_RECORD_SIZE, bytes.size)
     }
 
+    @Test
+    fun simultaneousThreeFingerDetector_triggersOnlyOnTrueSimultaneous3Fingers_andNeverInterferesWithSwipeOrPinch() {
+        val detector = com.wiredscreen.client.input.SimultaneousThreeFingerDetector(
+            maxPreMoveDistancePx = 28f,
+            simultaneousWindowMs = 180L
+        )
+
+        // 1) Vuốt nhanh 1 ngón: đi qua 100%, không bao giờ kích hoạt menu
+        assertEquals(
+            com.wiredscreen.client.input.SimultaneousThreeFingerDetector.Decision.PASS_THROUGH,
+            detector.onMotionSample(0, 0, 1, 1000L, listOf(com.wiredscreen.client.input.SimultaneousThreeFingerDetector.PointerCoord(0, 500f, 800f)))
+        )
+        assertEquals(
+            com.wiredscreen.client.input.SimultaneousThreeFingerDetector.Decision.PASS_THROUGH,
+            detector.onMotionSample(2, 0, 1, 1020L, listOf(com.wiredscreen.client.input.SimultaneousThreeFingerDetector.PointerCoord(0, 500f, 400f)))
+        )
+        assertEquals(
+            com.wiredscreen.client.input.SimultaneousThreeFingerDetector.Decision.PASS_THROUGH,
+            detector.onMotionSample(1, 0, 1, 1060L, listOf(com.wiredscreen.client.input.SimultaneousThreeFingerDetector.PointerCoord(0, 500f, 200f)))
+        )
+
+        // 2) Pinch zoom 2 ngón (đã dịch chuyển > 28px) rồi ngón thứ 3 vô tình chạm vào -> KHÔNG kích hoạt nhầm menu!
+        detector.onMotionSample(0, 0, 1, 2000L, listOf(com.wiredscreen.client.input.SimultaneousThreeFingerDetector.PointerCoord(0, 400f, 400f)))
+        detector.onMotionSample(
+            5, 1, 2, 2015L,
+            listOf(
+                com.wiredscreen.client.input.SimultaneousThreeFingerDetector.PointerCoord(0, 400f, 400f),
+                com.wiredscreen.client.input.SimultaneousThreeFingerDetector.PointerCoord(1, 600f, 400f)
+            )
+        )
+        // Hai ngón kéo giãn pinch zoom
+        detector.onMotionSample(
+            2, 0, 2, 2050L,
+            listOf(
+                com.wiredscreen.client.input.SimultaneousThreeFingerDetector.PointerCoord(0, 320f, 400f),
+                com.wiredscreen.client.input.SimultaneousThreeFingerDetector.PointerCoord(1, 680f, 400f)
+            )
+        )
+        val accidentalThirdDecision = detector.onMotionSample(
+            5, 2, 3, 2080L,
+            listOf(
+                com.wiredscreen.client.input.SimultaneousThreeFingerDetector.PointerCoord(0, 320f, 400f),
+                com.wiredscreen.client.input.SimultaneousThreeFingerDetector.PointerCoord(1, 680f, 400f),
+                com.wiredscreen.client.input.SimultaneousThreeFingerDetector.PointerCoord(2, 500f, 500f)
+            )
+        )
+        assertEquals(com.wiredscreen.client.input.SimultaneousThreeFingerDetector.Decision.PASS_THROUGH, accidentalThirdDecision)
+        detector.onMotionSample(1, 0, 1, 2120L, emptyList())
+
+        // 3) Chạm đồng thời 3 ngón tay thực sự (trong vòng 45ms, độ rung < 10px) -> PHẢI kích hoạt TRIGGER_MENU_AND_CANCEL_CONTACTS
+        // và nuốt toàn bộ phần còn lại của cử chỉ cho đến khi ACTION_UP cuối cùng!
+        detector.onMotionSample(0, 0, 1, 3000L, listOf(com.wiredscreen.client.input.SimultaneousThreeFingerDetector.PointerCoord(0, 400f, 500f)))
+        detector.onMotionSample(
+            5, 1, 2, 3020L,
+            listOf(
+                com.wiredscreen.client.input.SimultaneousThreeFingerDetector.PointerCoord(0, 402f, 501f),
+                com.wiredscreen.client.input.SimultaneousThreeFingerDetector.PointerCoord(1, 550f, 480f)
+            )
+        )
+        val menuTrigger = detector.onMotionSample(
+            5, 2, 3, 3045L,
+            listOf(
+                com.wiredscreen.client.input.SimultaneousThreeFingerDetector.PointerCoord(0, 403f, 502f),
+                com.wiredscreen.client.input.SimultaneousThreeFingerDetector.PointerCoord(1, 551f, 481f),
+                com.wiredscreen.client.input.SimultaneousThreeFingerDetector.PointerCoord(2, 700f, 510f)
+            )
+        )
+        assertEquals(com.wiredscreen.client.input.SimultaneousThreeFingerDetector.Decision.TRIGGER_MENU_AND_CANCEL_CONTACTS, menuTrigger)
+        assertEquals(
+            com.wiredscreen.client.input.SimultaneousThreeFingerDetector.Decision.CONSUME_SUPPRESSED_GESTURE,
+            detector.onMotionSample(6, 2, 3, 3090L, emptyList())
+        )
+        assertEquals(
+            com.wiredscreen.client.input.SimultaneousThreeFingerDetector.Decision.CONSUME_SUPPRESSED_GESTURE,
+            detector.onMotionSample(1, 0, 1, 3110L, emptyList())
+        )
+        // Sau khi nhấc hết tay, cử chỉ 1 ngón kế tiếp lại hoạt động bình thường
+        assertEquals(
+            com.wiredscreen.client.input.SimultaneousThreeFingerDetector.Decision.PASS_THROUGH,
+            detector.onMotionSample(0, 0, 1, 3200L, listOf(com.wiredscreen.client.input.SimultaneousThreeFingerDetector.PointerCoord(0, 500f, 500f)))
+        )
+    }
+
+    @Test
+    fun touchInputSender_preservesStrictDownMovesUpOrdering_across100Swipes_andBoundsCongestedMoves() {
+        val capturedActions = ArrayList<Byte>()
+        val sender = com.wiredscreen.client.input.TouchInputSender(
+            rawFrameWriter = { type, payload ->
+                if (type == WireMessageType.TOUCH_FRAME && payload.size >= WireProtocol.TOUCH_FRAME_HEADER_SIZE + WireProtocol.TOUCH_CONTACT_RECORD_SIZE) {
+                    val actionByte = payload[WireProtocol.TOUCH_FRAME_HEADER_SIZE + 2]
+                    synchronized(capturedActions) {
+                        capturedActions.add(actionByte)
+                    }
+                }
+            },
+            jsonFrameWriter = { _, _ -> }
+        )
+
+        try {
+            // Mô phỏng 100 lượt vuốt liên tiếp (mỗi lượt: DOWN -> 8 MOVE -> UP)
+            for (swipe in 0 until 100) {
+                sender.enqueueTouchFrame(
+                    displayGeneration = 1L,
+                    clientTimestampUs = swipe * 10_000L,
+                    contacts = listOf(WireProtocol.BinaryTouchContact(0, com.wiredscreen.client.input.TouchActionCode.DOWN, 0, 50_000, 80_000, 512, 80, 1)),
+                    isPureMoveOrHover = false
+                )
+                for (step in 1..8) {
+                    sender.enqueueTouchFrame(
+                        displayGeneration = 1L,
+                        clientTimestampUs = swipe * 10_000L + step * 500L,
+                        contacts = listOf(WireProtocol.BinaryTouchContact(0, com.wiredscreen.client.input.TouchActionCode.MOVE, 0, 50_000, 80_000 - step * 7_000, 512, 80, 1)),
+                        isPureMoveOrHover = true
+                    )
+                }
+                sender.enqueueTouchFrame(
+                    displayGeneration = 1L,
+                    clientTimestampUs = swipe * 10_000L + 6_000L,
+                    contacts = listOf(WireProtocol.BinaryTouchContact(0, com.wiredscreen.client.input.TouchActionCode.UP, 0, 50_000, 20_000, 0, 80, 1)),
+                    isPureMoveOrHover = false
+                )
+                sender.drainAllPendingSynchronously()
+            }
+
+            assertEquals(0L, sender.droppedCriticalEventsCount)
+
+            val snapshot: List<Byte> = synchronized(capturedActions) { capturedActions.toList() }
+            var downCount = 0
+            var upCount = 0
+            var isDown = false
+            var movesInCurrentSwipe = 0
+
+            for (act in snapshot) {
+                when (act) {
+                    com.wiredscreen.client.input.TouchActionCode.DOWN -> {
+                        org.junit.Assert.assertFalse("DOWN received while already down", isDown)
+                        isDown = true
+                        movesInCurrentSwipe = 0
+                        downCount++
+                    }
+                    com.wiredscreen.client.input.TouchActionCode.MOVE -> {
+                        assertTrue("MOVE must never arrive before DOWN or after UP", isDown)
+                        movesInCurrentSwipe++
+                    }
+                    com.wiredscreen.client.input.TouchActionCode.UP -> {
+                        assertTrue("UP must match an active DOWN", isDown)
+                        assertTrue("Swipe trajectory must preserve intermediate MOVEs", movesInCurrentSwipe >= 2)
+                        isDown = false
+                        upCount++
+                    }
+                }
+            }
+
+            assertEquals(100, downCount)
+            assertEquals(100, upCount)
+            org.junit.Assert.assertFalse(isDown)
+        } finally {
+            sender.close()
+        }
+    }
+
     private class DripInputStream(inner: InputStream, private val maxChunk: Int) : FilterInputStream(inner) {
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             return super.read(b, off, minOf(len, maxChunk))

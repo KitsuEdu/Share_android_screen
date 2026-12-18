@@ -1,8 +1,8 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
 **Cập nhật lần cuối**: `2026-12-18`  
-**Phiên bản hiện tại**: `v0.6.0` (Xây dựng trên mốc `v0.5.1-stable-baseline` @ commit `ff143fa`)  
-**Task vừa hoàn thành**: **TASK 06 — Touch Input & Gesture Control (`v0.6.0`)** (**HOÀN TẤT 100% — `32/32` xUNIT + JUNIT + LIVE USB `TEST 01..06` PASS, GIỮ NGUYÊN CHUẨN `60.1 FPS` VIDEO & `165 Hz` CURSOR, MẶC ĐỊNH KHÓA ĐIỀU KHIỂN AN TOÀN `VIEW ONLY`**)
+**Phiên bản hiện tại**: `v0.6.1` (Xây dựng trên mốc `v0.5.1-stable-baseline` @ commit `ff143fa` và checkpoint `v0.6.0-pre-task06a-checkpoint` @ commit `f9462a1`)  
+**Task vừa hoàn thành**: **TASK 06A — Touch Input Stability & Clean Fullscreen Experience (`v0.6.1`)** (**HOÀN TẤT 100% — `34/34` xUNIT + `6/6` JUNIT + LIVE HARDWARE `20/20` HOME/RECENTS RESUME & `10/10` START/STOP PASS, GIỮ NGUYÊN CHUẨN `~60 FPS` VIDEO & `165 Hz` CURSOR, FULLSCREEN SẠCH 100% + MENU 3 NGÓN**)
 
 ---
 
@@ -46,14 +46,18 @@
     - **Trackpad**: Điều khiển con trỏ tương đối giống touchpad laptop qua Win32 `SendInput` (1 ngón di chuyển sub-pixel có gia tốc, chạm 1 ngón click trái, chạm đúp double-click, chạm đúp & giữ để kéo thả, chạm 2 ngón click phải, vuốt 2 ngón cuộn dọc/ngang, chỉnh độ nhạy & đảo chiều cuộn), kẹp chặt trong biên màn hình đang phát.
     - **View Only & Cổng Quyền Điều khiển An toàn**: Mặc định luôn ở *Chỉ xem* và tắt quyền điều khiển trên Host; chỉ nhận input khi người dùng chủ động bật *"Cho phép điều khiển từ tablet"*, kèm nút *"Ngắt điều khiển ngay"* trên PC và chip thoát nhanh `"✕"` + lớp chắn chống chạm xuyên menu `"≡"` trên Android.
     - **Ánh xạ 3 Không gian Tọa độ (`CoordinateMapper ≤ 1 px`) & Chống Kẹt Tuyệt đối**: Kiểm thử tự động trên 6 tổ hợp độ phân giải (`1920x1080`, `1920x1200`, `1340x800`, `1280x800`, `1280x720`), tọa độ âm, DPI `100%/125%/150%`, từ chối điểm chạm trên black bars và tự nhả 100% contact/nút chuột khi ngắt cáp USB.
+- [x] **Task 06A (`v0.6.1`) — Ổn định Cuộn Cảm ứng, Khôi phục Vòng đời App Resume & Toàn màn hình Sạch 100%**:
+  - **`BUG-01` (`BUG-015`) — Toàn màn hình Sạch 100% & Menu Ẩn 3 Ngón**: Xóa 100% nút nổi `"≡"`, badge chế độ và mọi vùng overlay trong suốt khi streaming; bật Immersive Fullscreen tự khôi phục trong `onResume` / `onWindowFocusChanged(true)`; triển khai `SimultaneousThreeFingerDetector` mở menu ẩn bằng chạm đồng thời 3 ngón (hủy sạch contact đã gửi bằng `TOUCH_CANCEL_ALL`, tự ẩn sau 5 giây, không ảnh hưởng vuốt 1 ngón hay pinch-zoom 2 ngón) kèm hướng dẫn trên màn hình chờ.
+  - **`BUG-02` (`BUG-016`) — Khắc phục Cuộn Cảm ứng Không Liên tục (TikTok / Web)**: Thay biến đơn ghi đè `MOVE` bằng hàng đợi tuần tự giới hạn `orderedQueue` (`MAX_PENDING_TOUCH_MOVES = 16`), trích xuất mẫu lịch sử `MotionEvent.historySize` khi vuốt nhanh và bật `POINTER_FLAG_CONFIDENCE` trong `TouchInjectionService.cs` (vượt qua **100/100 lượt vuốt liên tiếp** không rơi `DOWN/UP`, không đảo thứ tự).
+  - **`BUG-03` (`BUG-017`, P0) — Tự động Khôi phục Cảm ứng Sau App Resume**: Tách `IsHostStreamingActive` khỏi ngắt socket TCP tạm thời (`Reconnecting`), tự động đồng bộ lại `DISPLAY_GEOMETRY + INPUT_ENABLE/DISABLE + INPUT_MODE_CHANGED` ngay sau khi Android xác thực phiên mới và khóa tuần tự kết nối bằng `lifecycleMutex` (vượt qua **`20/20` chu kỳ Home -> Resume** và **`20/20` chu kỳ Recent Apps -> Resume** trực tiếp trên tablet `SM-X510` thật).
+  - **`UX-01` & `Diagnostics`**: Chuyển sang Segmented Control tiếng Việt duy nhất `[ Chỉ xem ] [ Cảm ứng trực tiếp ] [ Bàn di chuột ]` trên Windows Host và tích hợp bộ đếm chẩn đoán cảm ứng cục bộ tùy chọn (mặc định `OFF`).
 
 ---
 
 ## 2. Trạng thái Nghiệm thu & Hạng mục Chờ Kiểm chứng Tiếp theo
 
-- **Nghiệm thu Thao tác Ngón tay & S Pen Trực tiếp của Người dùng cho Task 06 (`v0.6.0`)**: **`PENDING USER VERIFICATION`** — Cả hai ứng dụng Windows Host `v0.6.0` và Android Client `v0.6.0` (trên Samsung Galaxy Tab S9 FE) đã được cài đặt, mở sẵn và kết nối USB ở trạng thái chờ an toàn (**chưa tự động chụp màn hình làm việc** và **chưa bật quyền điều khiển PC**) để người dùng chủ động bật và thử nghiệm.
+- **Nghiệm thu Trải nghiệm Ngón tay Thực tế của Người dùng cho Task 06A (`v0.6.1`)**: **`PENDING USER VERIFICATION`** — Cả hai ứng dụng Windows Host `v0.6.1` và Android Client `v0.6.1` (trên Samsung Galaxy Tab S9 FE) đã được cài đặt, mở sẵn và kết nối USB ở trạng thái chờ an toàn (**Chỉ xem** mặc định, **chưa tự động chụp màn hình làm việc**) để người dùng trực tiếp nghiệm thu cảm giác vuốt TikTok, chạm 3 ngón mở menu ẩn và nhấn Home quay lại.
 - **Environment B (Primary Target / Home — Intel Core i5-12400F + NVIDIA GeForce RTX 4060 + DisplayPort Dummy Plug + Samsung Galaxy Tab A9 USB 2.0)**: **`NOT YET VERIFIED / PENDING HOME TEST`**.
-- **Tối ưu `GPU Zero-Readback` (`ID3D11VideoProcessor` chia sẻ trực tiếp với Async Hardware MFT)**: **`PENDING FIX`** (đang tắt an toàn qua feature flag `EnableExperimentalGpuZeroReadback = false`; sẽ nghiên cứu cô lập 2 `ID3D11Device` riêng qua `D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX` ở giai đoạn tối ưu chuyên sâu sau).
-- **Đo Độ trễ Kính-tới-Kính Tuyệt đối (End-to-End Glass-to-Glass Camera Test)**: **`NOT MEASURED`** (chưa dùng camera tốc độ cao bên ngoài; tuyệt đối không lấy USB Ping RTT làm độ trễ hiển thị).
-- **Level 5 (Extend Display trên PC RTX 4060 + Galaxy Tab A9 ở nhà)**: **`PENDING HOME TEST`** theo [docs/HOME_PC_SETUP.md](HOME_PC_SETUP.md).
-- **Bước tiếp theo trong lộ trình**: **Task 06** — Điều khiển cảm ứng (`Touch Input`) từ tablet về màn hình Windows.
+- **Tối ưu `GPU Zero-Readback` (`ID3D11VideoProcessor` chia sẻ trực tiếp với Async Hardware MFT)**: **`PENDING FIX`** (đang tắt an toàn qua feature flag `EnableExperimentalGpuZeroReadback = false`).
+- **Đo Độ trễ Kính-tới-Kính Tuyệt đối (End-to-End Glass-to-Glass Camera Test)**: **`NOT MEASURED`**.
+- **Level 5 (Extend Display bằng DisplayPort Dummy Plug trên PC RTX 4060 + Galaxy Tab A9 ở nhà)**: **`PENDING HOME TEST`** theo [docs/HOME_PC_SETUP.md](HOME_PC_SETUP.md).

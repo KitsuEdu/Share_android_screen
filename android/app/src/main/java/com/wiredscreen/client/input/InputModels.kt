@@ -50,14 +50,26 @@ data class TrackpadSettings(
     val pointerAcceleration: Boolean = true
 )
 
+data class ClientTouchDiagnosticsSnapshot(
+    val enabled: Boolean = false,
+    val touchEventsReceived: Long = 0L,
+    val touchEventsSent: Long = 0L,
+    val droppedCriticalEvents: Long = 0L,
+    val inputQueueDepth: Int = 0,
+    val resumeRecoveryCount: Long = 0L,
+    val sessionState: String = "ViewOnly",
+    val averageProcessingUs: Double = 0.0
+)
+
 data class InputState(
     val selectedMode: InputMode = InputMode.VIEW_ONLY,
     val hostPermissionAllowed: Boolean = false,
     val displayGeneration: Long = 0L,
-    val statusNotice: String = "Chế độ Chỉ xem (Mặc định an toàn)",
+    val statusNotice: String = "Chỉ xem (Mặc định an toàn)",
     val activeContactCount: Int = 0,
     val stylusDetected: Boolean = false,
-    val trackpadSettings: TrackpadSettings = TrackpadSettings()
+    val trackpadSettings: TrackpadSettings = TrackpadSettings(),
+    val diagnostics: ClientTouchDiagnosticsSnapshot = ClientTouchDiagnosticsSnapshot()
 ) {
     val effectiveMode: InputMode
         get() = if (hostPermissionAllowed) selectedMode else InputMode.VIEW_ONLY

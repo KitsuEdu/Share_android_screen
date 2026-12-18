@@ -2,17 +2,19 @@ package com.wiredscreen.client.input
 
 import android.view.MotionEvent
 import com.wiredscreen.client.protocol.WireProtocol
+import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
  * Chuyển đổi sự kiện cảm ứng đa điểm (`MotionEvent`) và bút S Pen (`TOOL_TYPE_STYLUS` / `TOOL_TYPE_ERASER` + Hover)
- * sang khung nhị phân `TOUCH_FRAME` chuẩn của WiredScreen cho chế độ `DIRECT_TOUCH`:
- * - Quản lý danh sách `acceptedPointers`: nếu một ngón tay bắt đầu chạm (`ACTION_DOWN` / `ACTION_POINTER_DOWN`) ngoài vùng nội dung desktop
- *   (tức chạm vào dải viền đen letterbox/pillarbox), pointer đó bị từ chối ngay từ đầu và toàn bộ chuỗi `MOVE` / `UP` của riêng nó không gửi về Windows!
- * - Đối với các pointer đã bắt đầu hợp lệ bên trong vùng desktop: khi kéo sát hoặc trượt qua mép vùng hiển thị, tọa độ được kẹp mượt về `[0 .. 100_000]`
- *   để thao tác kéo cửa sổ tới rìa màn hình luôn liền mạch và không bao giờ bị mất sự kiện `Touch Up` / `Touch Cancel`.
- * - Hỗ trợ tối đa 10 ngón đồng thời (Pinch-to-Zoom, 2-finger pan, nhấn giữ mở context menu tự nhiên của Windows, S Pen pressure & hover).
+ * sang khung nhị phân `TOUCH_FRAME` chuẩn của WiredScreen cho chế độ `DIRECT_TOUCH` (Task 06A — `v0.6.1`):
+ *
+ * - Bảo toàn mẫu quỹ đạo lịch sử (`MotionEvent.historySize`) khi vuốt nhanh trên màn hình tần số quét cao (90–120 Hz):
+ *   Android gom nhiều mẫu cảm ứng vào một `ACTION_MOVE` duy nhất theo VSync. Nếu chỉ lấy mẫu cuối cùng, một cú vuốt nhanh trên TikTok
+ *   sẽ nhảy cóc qua ngưỡng khởi động pan của trình duyệt! `GestureProcessor` trích xuất thêm các điểm lịch sử khi độ dịch chuyển đủ lớn
+ *   (`>= 180` đơn vị chuẩn hóa ~ `2–3 px`), đồng thời lọc nhiễu rung vi mô (`< 25` đơn vị chuẩn hóa ~ `< 0.3 px`).
+ * - Duy trì nghiêm ngặt chu kỳ `acceptedPointers`: không bao giờ gửi `MOVE` trước `DOWN` hoặc sau `UP`, không bao giờ bỏ sót `UP`/`CANCEL`.
  */
 class GestureProcessor(
     private val sender: TouchInputSender,
@@ -20,6 +22,7 @@ class GestureProcessor(
     private val onActiveContactCountChanged: (Int) -> Unit
 ) {
     private val acceptedPointers = LinkedHashSet<Int>()
+    private val lastEmittedNormPos = HashMap<Int, NormalizedTouchPoint>(10)
     private var hoverActivePointerId: Int? = null
     private var displayGeneration: Long = 0L
 
@@ -33,6 +36,7 @@ class GestureProcessor(
     fun cancelAllActiveContacts(sendNetworkCancel: Boolean, reasonCode: Byte = 1) {
         val hadActive = acceptedPointers.isNotEmpty() || hoverActivePointerId != null
         acceptedPointers.clear()
+        lastEmittedNormPos.clear()
         hoverActivePointerId = null
         onActiveContactCountChanged(0)
 
@@ -55,13 +59,14 @@ class GestureProcessor(
         val gen = displayGeneration
         if (gen <= 0L) return false
 
-        val tsUs = System.nanoTime() / 1000L
+        val baseTsUs = System.nanoTime() / 1000L
         val minViewDim = min(viewWidth, viewHeight).coerceAtLeast(1f)
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                     acceptedPointers.clear()
+                    lastEmittedNormPos.clear()
                     hoverActivePointerId = null
                 }
 
@@ -84,6 +89,7 @@ class GestureProcessor(
                 ) ?: return true
 
                 acceptedPointers.add(pid)
+                lastEmittedNormPos[pid] = norm
                 onActiveContactCountChanged(acceptedPointers.size)
 
                 val sample = buildContactSample(
@@ -92,13 +98,15 @@ class GestureProcessor(
                     pointerId = pid,
                     actionCode = TouchActionCode.DOWN,
                     norm = norm,
+                    rawPressure = event.getPressure(idx),
+                    touchMajorPx = event.getTouchMajor(idx),
                     minViewDim = minViewDim,
                     isPrimary = acceptedPointers.firstOrNull() == pid
                 )
 
                 sender.enqueueTouchFrame(
                     displayGeneration = gen,
-                    clientTimestampUs = tsUs,
+                    clientTimestampUs = baseTsUs,
                     contacts = listOf(sample),
                     isPureMoveOrHover = false
                 )
@@ -107,9 +115,76 @@ class GestureProcessor(
 
             MotionEvent.ACTION_MOVE -> {
                 if (acceptedPointers.isEmpty()) return true
-
-                val moveContacts = ArrayList<WireProtocol.BinaryTouchContact>(acceptedPointers.size)
                 val primaryId = acceptedPointers.firstOrNull()
+                val historyCount = event.historySize
+                val currentEventTimeMs = event.eventTime
+
+                // 1) Trích xuất các mẫu lịch sử (historical samples) khi có bước vuốt nhanh để bảo toàn quỹ đạo mượt cho Direct Manipulation / TikTok
+                if (historyCount > 0) {
+                    for (h in 0 until historyCount) {
+                        var maxDeltaNorm = 0
+                        val histContacts = ArrayList<WireProtocol.BinaryTouchContact>(acceptedPointers.size)
+
+                        for (i in 0 until event.pointerCount) {
+                            val pid = event.getPointerId(i)
+                            if (!acceptedPointers.contains(pid)) continue
+
+                            val norm = CoordinateMapper.normalizeSurfaceTouchPoint(
+                                touchX = event.getHistoricalX(i, h),
+                                touchY = event.getHistoricalY(i, h),
+                                viewWidth = viewWidth,
+                                viewHeight = viewHeight,
+                                streamWidth = streamWidth,
+                                streamHeight = streamHeight,
+                                sourceWidth = sourceWidth,
+                                sourceHeight = sourceHeight,
+                                clampOutsideToEdge = true
+                            ) ?: continue
+
+                            val prev = lastEmittedNormPos[pid]
+                            if (prev != null) {
+                                val dx = abs(norm.normX100k - prev.normX100k)
+                                val dy = abs(norm.normY100k - prev.normY100k)
+                                val d = maxOf(dx, dy)
+                                if (d > maxDeltaNorm) maxDeltaNorm = d
+                            } else {
+                                maxDeltaNorm = 1000
+                            }
+
+                            histContacts.add(
+                                buildContactSample(
+                                    event = event,
+                                    pointerIndex = i,
+                                    pointerId = pid,
+                                    actionCode = TouchActionCode.MOVE,
+                                    norm = norm,
+                                    rawPressure = event.getHistoricalPressure(i, h),
+                                    touchMajorPx = event.getHistoricalTouchMajor(i, h),
+                                    minViewDim = minViewDim,
+                                    isPrimary = (pid == primaryId)
+                                )
+                            )
+                        }
+
+                        // Phát mẫu lịch sử khi dịch chuyển >= 180/100_000 (~3.4px trên màn 1920)
+                        if (histContacts.isNotEmpty() && maxDeltaNorm >= 180) {
+                            for (c in histContacts) {
+                                lastEmittedNormPos[c.pointerId] = NormalizedTouchPoint(c.normX100k, c.normY100k)
+                            }
+                            val histOffsetUs = ((event.getHistoricalEventTime(h) - currentEventTimeMs) * 1000L).coerceAtMost(0L)
+                            sender.enqueueTouchFrame(
+                                displayGeneration = gen,
+                                clientTimestampUs = (baseTsUs + histOffsetUs).coerceAtLeast(1L),
+                                contacts = histContacts,
+                                isPureMoveOrHover = true
+                            )
+                        }
+                    }
+                }
+
+                // 2) Phát mẫu hiện tại (bỏ qua nếu hoàn toàn đứng yên < 15/100_000 để tránh spam gói MOVE thừa khi giữ yên ngón tay)
+                var currentMaxDelta = 0
+                val moveContacts = ArrayList<WireProtocol.BinaryTouchContact>(acceptedPointers.size)
 
                 for (i in 0 until event.pointerCount) {
                     val pid = event.getPointerId(i)
@@ -127,6 +202,14 @@ class GestureProcessor(
                         clampOutsideToEdge = true
                     ) ?: continue
 
+                    val prev = lastEmittedNormPos[pid]
+                    if (prev != null) {
+                        val d = maxOf(abs(norm.normX100k - prev.normX100k), abs(norm.normY100k - prev.normY100k))
+                        if (d > currentMaxDelta) currentMaxDelta = d
+                    } else {
+                        currentMaxDelta = 1000
+                    }
+
                     moveContacts.add(
                         buildContactSample(
                             event = event,
@@ -134,16 +217,21 @@ class GestureProcessor(
                             pointerId = pid,
                             actionCode = TouchActionCode.MOVE,
                             norm = norm,
+                            rawPressure = event.getPressure(i),
+                            touchMajorPx = event.getTouchMajor(i),
                             minViewDim = minViewDim,
                             isPrimary = (pid == primaryId)
                         )
                     )
                 }
 
-                if (moveContacts.isNotEmpty()) {
+                if (moveContacts.isNotEmpty() && currentMaxDelta >= 15) {
+                    for (c in moveContacts) {
+                        lastEmittedNormPos[c.pointerId] = NormalizedTouchPoint(c.normX100k, c.normY100k)
+                    }
                     sender.enqueueTouchFrame(
                         displayGeneration = gen,
-                        clientTimestampUs = tsUs,
+                        clientTimestampUs = baseTsUs,
                         contacts = moveContacts,
                         isPureMoveOrHover = true
                     )
@@ -168,7 +256,7 @@ class GestureProcessor(
                         sourceWidth = sourceWidth,
                         sourceHeight = sourceHeight,
                         clampOutsideToEdge = true
-                    ) ?: NormalizedTouchPoint(0, 0)
+                    ) ?: lastEmittedNormPos[pid] ?: NormalizedTouchPoint(0, 0)
 
                     val upSample = buildContactSample(
                         event = event,
@@ -176,24 +264,29 @@ class GestureProcessor(
                         pointerId = pid,
                         actionCode = TouchActionCode.UP,
                         norm = norm,
+                        rawPressure = event.getPressure(idx),
+                        touchMajorPx = event.getTouchMajor(idx),
                         minViewDim = minViewDim,
                         isPrimary = (pid == primaryIdBeforeRemove)
                     )
 
                     acceptedPointers.remove(pid)
+                    lastEmittedNormPos.remove(pid)
                     if (event.actionMasked == MotionEvent.ACTION_UP) {
                         acceptedPointers.clear()
+                        lastEmittedNormPos.clear()
                     }
                     onActiveContactCountChanged(acceptedPointers.size)
 
                     sender.enqueueTouchFrame(
                         displayGeneration = gen,
-                        clientTimestampUs = tsUs,
+                        clientTimestampUs = baseTsUs,
                         contacts = listOf(upSample),
                         isPureMoveOrHover = false
                     )
                 } else if (event.actionMasked == MotionEvent.ACTION_UP) {
                     acceptedPointers.clear()
+                    lastEmittedNormPos.clear()
                     onActiveContactCountChanged(0)
                 }
                 return true
@@ -306,6 +399,8 @@ class GestureProcessor(
         pointerId: Int,
         actionCode: Byte,
         norm: NormalizedTouchPoint,
+        rawPressure: Float,
+        touchMajorPx: Float,
         minViewDim: Float,
         isPrimary: Boolean
     ): WireProtocol.BinaryTouchContact {
@@ -321,14 +416,12 @@ class GestureProcessor(
             else -> TouchToolCode.FINGER
         }
 
-        val rawPressure = event.getPressure(pointerIndex)
         val pressure1024 = if (rawPressure.isFinite() && rawPressure > 0f) {
             (rawPressure.coerceIn(0.05f, 1.0f) * 1024f).roundToInt().coerceIn(32, 1024)
         } else {
             512
         }
 
-        val touchMajorPx = event.getTouchMajor(pointerIndex)
         val radiusPermille10 = if (touchMajorPx.isFinite() && touchMajorPx > 1f) {
             (((touchMajorPx * 0.5f) / minViewDim) * 10_000f).roundToInt().coerceIn(20, 1500)
         } else {

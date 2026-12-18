@@ -97,6 +97,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private FramePacingOption _selectedFramePacingOption;
     private InputModeOption _selectedInputModeOption;
     private bool _isTabletInputAllowed;
+    private bool _isInputDiagnosticsEnabled;
     private bool _suppressInputControlFeedback;
 
     private string _adbStatusText = "Đang kiểm tra ADB...";
@@ -114,7 +115,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private string _level5ReadinessBadgeText = "Chưa có driver";
     private string _level5DetailsText = "Đang kiểm tra gói khóa phiên bản 26.12.3...";
     private string _inputControllingDeviceText = "Chưa cấp quyền";
-    private string _inputStatusText = "Đang khóa điều khiển (Chỉ xem — Tích 'Cho phép điều khiển từ tablet' khi cần thao tác)";
+    private string _inputStatusText = "Chế độ Chỉ xem (Tablet không điều khiển máy tính)";
     private string _logText = string.Empty;
     private bool _isBusy;
     private HardwareDiagnosticsReport? _lastHwReport;
@@ -174,10 +175,14 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
     public ObservableCollection<InputModeOption> InputModeOptions { get; } =
     [
-        new("Chỉ xem (View Only — Mặc định)", RemoteInputMode.ViewOnly),
-        new("Cảm ứng trực tiếp (Direct Touch)", RemoteInputMode.DirectTouch),
-        new("Bàn di chuột (Trackpad)", RemoteInputMode.Trackpad)
+        new("Chỉ xem", RemoteInputMode.ViewOnly),
+        new("Cảm ứng trực tiếp", RemoteInputMode.DirectTouch),
+        new("Bàn di chuột", RemoteInputMode.Trackpad)
     ];
+
+    public RelayCommand SelectViewOnlyModeCommand { get; }
+    public RelayCommand SelectDirectTouchModeCommand { get; }
+    public RelayCommand SelectTrackpadModeCommand { get; }
 
     public RelayCommand RefreshDevicesCommand { get; }
     public RelayCommand RefreshDisplaysCommand { get; }
@@ -331,8 +336,17 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         SaveDisplaySnapshotCommand = new RelayCommand(SaveBaselineDisplaySnapshotAsync, () => !IsBusy);
         DryRunDisplayRecoveryCommand = new RelayCommand(RunDryRunDisplayRecoveryAsync, () => !IsBusy);
         OpenLevel5SetupGuideCommand = new RelayCommand(OpenLevel5SetupGuideAsync, () => !IsBusy);
+        SelectViewOnlyModeCommand = new RelayCommand(
+            () => _inputController.SelectControlModeUnifiedAsync(RemoteInputMode.ViewOnly, "Người dùng chọn 'Chỉ xem' trên Windows"),
+            () => !IsBusy);
+        SelectDirectTouchModeCommand = new RelayCommand(
+            () => _inputController.SelectControlModeUnifiedAsync(RemoteInputMode.DirectTouch, "Người dùng chọn 'Cảm ứng trực tiếp' trên Windows"),
+            () => !IsBusy);
+        SelectTrackpadModeCommand = new RelayCommand(
+            () => _inputController.SelectControlModeUnifiedAsync(RemoteInputMode.Trackpad, "Người dùng chọn 'Bàn di chuột' trên Windows"),
+            () => !IsBusy);
         EmergencyStopInputCommand = new RelayCommand(
-            () => _inputController.EmergencyStopInputAsync("Người dùng nhấn 'Ngắt điều khiển ngay' trên Windows Host"),
+            () => _inputController.EmergencyStopInputAsync("Người dùng chuyển nhanh về 'Chỉ xem' trên Windows"),
             () => IsTabletInputAllowed || _inputController.GetSnapshot().ActiveTouchContacts > 0 || _inputController.GetSnapshot().HeldMouseButtonsMask != 0);
         ClearLogsCommand = new RelayCommand(() =>
         {
@@ -479,6 +493,24 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         set { _selectedFramePacingOption = value; OnPropertyChanged(); }
     }
 
+    public bool IsViewOnlySelected => !_isTabletInputAllowed || _selectedInputModeOption.Mode == RemoteInputMode.ViewOnly;
+    public bool IsDirectTouchSelected => _isTabletInputAllowed && _selectedInputModeOption.Mode == RemoteInputMode.DirectTouch;
+    public bool IsTrackpadSelected => _isTabletInputAllowed && _selectedInputModeOption.Mode == RemoteInputMode.Trackpad;
+
+    public bool IsInputDiagnosticsEnabled
+    {
+        get => _isInputDiagnosticsEnabled;
+        set
+        {
+            if (_isInputDiagnosticsEnabled != value)
+            {
+                _isInputDiagnosticsEnabled = value;
+                _inputController.IsDiagnosticsEnabled = value;
+                OnPropertyChanged();
+            }
+        }
+    }
+
     public bool IsTabletInputAllowed
     {
         get => _isTabletInputAllowed;
@@ -488,10 +520,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
             {
                 _isTabletInputAllowed = value;
                 OnPropertyChanged();
+                RaiseSegmentedModePropertiesChanged();
                 RefreshCommandStates();
                 if (!_suppressInputControlFeedback)
                 {
-                    _ = _inputController.SetHostInputPermissionAsync(value, "Người dùng gạt ô 'Cho phép điều khiển từ tablet'");
+                    _ = _inputController.SetHostInputPermissionAsync(value, "Thay đổi quyền điều khiển");
                 }
             }
         }
@@ -506,12 +539,20 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
             {
                 _selectedInputModeOption = value;
                 OnPropertyChanged();
+                RaiseSegmentedModePropertiesChanged();
                 if (!_suppressInputControlFeedback)
                 {
-                    _ = _inputController.SetActiveModeFromHostAsync(value.Mode, "Người dùng chọn chế độ trên Windows Host");
+                    _ = _inputController.SelectControlModeUnifiedAsync(value.Mode, "Người dùng chọn chế độ trên Windows");
                 }
             }
         }
+    }
+
+    private void RaiseSegmentedModePropertiesChanged()
+    {
+        OnPropertyChanged(nameof(IsViewOnlySelected));
+        OnPropertyChanged(nameof(IsDirectTouchSelected));
+        OnPropertyChanged(nameof(IsTrackpadSelected));
     }
 
     public string InputControllingDeviceText { get => _inputControllingDeviceText; private set { _inputControllingDeviceText = value; OnPropertyChanged(); } }
@@ -551,7 +592,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     {
         IsBusy = true;
         CurrentState = ConnectionState.Initializing;
-        AppendLog("Khởi động WiredScreen Host v0.6.0 (Touch Input & Gesture Control + 60 FPS Hardware H.264 + 165 Hz Independent Cursor)...");
+        AppendLog("Khởi động WiredScreen Host v0.6.1 (Touch Input Stability & Clean Fullscreen Experience)...");
         if (CrashDiagnosticsService.WasPreviousSessionAbortedDuringStreamInit)
         {
             AppendLog($"[KHÔI PHỤC AN TOÀN] Phát hiện phiên trước dừng đột ngột tại [{CrashDiagnosticsService.PreviousAbortedStageSummary}]. Đã kích hoạt Safe Pipeline (CPU Bilinear + Hardware H.264).");
@@ -1129,6 +1170,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         SaveDisplaySnapshotCommand.RaiseCanExecuteChanged();
         DryRunDisplayRecoveryCommand.RaiseCanExecuteChanged();
         OpenLevel5SetupGuideCommand.RaiseCanExecuteChanged();
+        SelectViewOnlyModeCommand.RaiseCanExecuteChanged();
+        SelectDirectTouchModeCommand.RaiseCanExecuteChanged();
+        SelectTrackpadModeCommand.RaiseCanExecuteChanged();
         EmergencyStopInputCommand.RaiseCanExecuteChanged();
     }
 
@@ -1143,19 +1187,30 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                 OnPropertyChanged(nameof(IsTabletInputAllowed));
             }
 
-            InputModeOption? matchMode = InputModeOptions.FirstOrDefault(m => m.Mode == snap.ActiveMode);
+            RemoteInputMode uiMode = snap.IsHostInputAllowed ? snap.ActiveMode : RemoteInputMode.ViewOnly;
+            InputModeOption? matchMode = InputModeOptions.FirstOrDefault(m => m.Mode == uiMode);
             if (matchMode is not null && !Equals(_selectedInputModeOption, matchMode))
             {
                 _selectedInputModeOption = matchMode;
                 OnPropertyChanged(nameof(SelectedInputModeOption));
             }
+
+            if (_isInputDiagnosticsEnabled != snap.DiagnosticsEnabled)
+            {
+                _isInputDiagnosticsEnabled = snap.DiagnosticsEnabled;
+                OnPropertyChanged(nameof(IsInputDiagnosticsEnabled));
+            }
+
+            RaiseSegmentedModePropertiesChanged();
         }
         finally
         {
             _suppressInputControlFeedback = false;
         }
 
-        InputControllingDeviceText = snap.IsHostInputAllowed ? TabletNameText : "Đang khóa điều khiển";
+        InputControllingDeviceText = (snap.IsHostInputAllowed && snap.ActiveMode != RemoteInputMode.ViewOnly)
+            ? TabletNameText
+            : "Không điều khiển";
         InputStatusText = snap.StatusSummary;
         RefreshCommandStates();
     }

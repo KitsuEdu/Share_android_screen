@@ -4,6 +4,26 @@ Mọi thay đổi đáng chú ý của dự án **WiredScreen** được ghi nh�
 
 ---
 
+## [0.6.1] — 2026-12-18 (Task 06A — Touch Input Stability & Clean Fullscreen Experience)
+
+### Đã sửa lỗi (Fixed)
+- **`BUG-03` (`BUG-017`, P0 Critical) — Mất điều khiển cảm ứng sau khi chuyển ứng dụng / nhấn Home trên Android rồi quay lại**:
+  - Tách rạch ròi trạng thái phát hình của Windows Host (`IsHostStreamingActive`) khỏi trạng thái ngắt socket TCP tạm thời (`ConnectionState.Reconnecting`) trong `InputSessionManager` và `InputController`.
+  - Khi Android chuyển sang background (`onPause` / `onStop`), cả hai đầu lập tức giải phóng 100% điểm chạm đang giữ và các nút chuột kéo thả, đồng thời xóa `ActiveSessionId` cũ để không nhận gói tồn đọng; ngay khi Android quay lại foreground, hoàn tất xác thực HMAC phiên mới và gửi `INPUT_CAPABILITIES`, Windows Host tự động đồng bộ lại `DISPLAY_GEOMETRY` + quyền điều khiển hiện hành (`INPUT_ENABLE` / `INPUT_DISABLE` + `INPUT_MODE_CHANGED`), khôi phục cảm ứng tức thì mà không cần người dùng bật/tắt lại (đã kiểm chứng **`20/20` chu kỳ Home -> Resume** và **`20/20` chu kỳ Recent Apps -> Resume** trên tablet thật `SM-X510`).
+  - Khóa tuần tự vòng đời `startAutoConnect` / `stopSession` / `ensureConnectedAndResyncOnResume` bằng `Mutex` trong `UsbLoopbackClient.kt` để triệt tiêu race condition khi chuyển ứng dụng nhanh.
+- **`BUG-02` (`BUG-016`) — Cuộn trang cảm ứng không liên tục trên TikTok Web / trình duyệt**:
+  - Thay thế cơ chế ghi đè 1 biến `MOVE` đơn lẻ trong `TouchInputSender.kt` bằng hàng đợi tuần tự giới hạn bảo toàn quỹ đạo (`orderedQueue`, `MAX_PENDING_TOUCH_MOVES = 16`), đảm bảo thứ tự nghiêm ngặt `DOWN -> MOVE[1..k] -> UP`, không bao giờ mất `DOWN/UP/CANCEL` và giữ trọn vận tốc vuốt (fling velocity).
+  - Khai thác mẫu lịch sử `MotionEvent.historySize` trong `GestureProcessor.kt` cho các cú vuốt nhanh trên màn hình tần số quét cao và bổ sung cờ `POINTER_FLAG_CONFIDENCE` trong `TouchInjectionService.cs` trên Windows mà vẫn bảo toàn Native Touch Injection (không ép sang `MouseWheel`).
+- **`BUG-01` (`BUG-015`) — Trải nghiệm Toàn màn hình Sạch 100% & Menu Điều khiển Ẩn 3 Ngón trên Android**:
+  - Ẩn mặc định 100% mọi thành phần nổi khi đang phát hình (loại bỏ hoàn toàn nút `"≡"`, badge `"Cảm ứng trực tiếp ✕"`, badge quyền, FPS/debug overlay và mọi vùng overlay trong suốt có thể chặn cảm ứng), đồng thời kích hoạt Immersive Fullscreen tràn viền tự khôi phục trong `onResume()` và `onWindowFocusChanged(true)`.
+  - Bổ sung bộ nhận diện **chạm đồng thời 3 ngón tay** (`SimultaneousThreeFingerDetector`) để mở Menu điều khiển ẩn (không gây trễ thao tác 1 ngón, không ảnh hưởng pinch-zoom 2 ngón, tự hủy các điểm chạm đã gửi bằng `TOUCH_CANCEL_ALL` để không gây click nhầm trên Windows, tự động ẩn sau **5 giây** không tương tác, chạm ra ngoài để đóng) và thêm hướng dẫn mở menu tại màn hình chờ.
+
+### Cải tiến Giao diện & Chẩn đoán (Changed & Added)
+- **`UX-01` — Đơn giản hóa Điều khiển Input trên Windows Host**: Thay thế tổ hợp Checkbox + Dropdown cũ bằng một **Segmented Control** tiếng Việt duy nhất `CHẾ ĐỘ ĐIỀU KHIỂN: [ Chỉ xem ] [ Cảm ứng trực tiếp ] [ Bàn di chuột ]` (mặc định *Chỉ xem*; chọn *Cảm ứng trực tiếp* hoặc *Bàn di chuột* là hành động cấp quyền trực tiếp từ người dùng trên PC; Android tuyệt đối không thể tự nâng quyền khi PC đang chọn *Chỉ xem*).
+- **Chế độ Chẩn đoán Cảm ứng Cục bộ Tùy chọn (`Diagnostics`)**: Mặc định tắt hoàn toàn (`OFF`), có thể bật/tắt khi cần kiểm tra kỹ thuật để theo dõi số sự kiện nhận/gửi/tiêm, lỗi tiêm, sự kiện quan trọng bị rơi, độ sâu hàng đợi, số điểm chạm active, số lần phục hồi Resume và thời gian xử lý trung bình (`µs`) mà không lưu nội dung màn hình hay lịch sử tọa độ cá nhân.
+
+---
+
 ## [0.6.0] — 2026-12-18 (Task 06 — Touch Input & Gesture Control)
 
 ### Đã thêm (Added)
