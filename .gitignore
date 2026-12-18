@@ -94,10 +94,15 @@ device-config.local.json
 appsettings.Local.json
 .tools/
 
-# Releases / Binary Outputs
-releases/*.exe
-releases/*.msi
-releases/*.zip
+# Releases / Binary Outputs (keep lightweight metadata/README, ignore all local binaries & archives)
+releases/**/*.exe
+releases/**/*.dll
+releases/**/*.pdb
+releases/**/*.msi
+releases/**/*.zip
+releases/**/*.apk
+releases/**/windows-host/
+releases/**/android-client/
 
 # Local Untracked Vendor Snapshots, Driver Packages & Display Topology Backups
 .local/

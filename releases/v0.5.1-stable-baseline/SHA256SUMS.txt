@@ -1,0 +1,4 @@
+﻿5e88db323448daa744557afec043f119efc6a0a2800d2c74f258e2821675fb9e  windows-host/WiredScreen.App.exe
+05b44b61468420c37351431dc1586c64cfe7914208a1104a3d3e5f036f520419  WiredScreen-WindowsHost-v0.5.1-Release-win-x64.zip
+7a14d27d4768ae1f7d6c3ab08800d88b5c43cc39cbd552417863a7376aa5d0a7  android-client/WiredScreen-AndroidClient-v0.5.0-release-unsigned.apk
+bb386944589c3b7d76479811749f69e03c783d33c4e65b9408fa082970e18c9f  android-client/WiredScreen-AndroidClient-v0.5.0-installable-debug.apk

@@ -4,7 +4,16 @@ Mọi thay đổi đáng chú ý của dự án **WiredScreen** được ghi nh�
 
 ---
 
-## [0.5.1] — 2026-12-18 (Task 05A.1 — Critical Regression Fix: Windows Host Crash on Start Streaming)
+## [0.5.1] — 2026-12-18 (Task 05A.1 & Checkpoint `v0.5.1-stable-baseline` — Critical Regression Fix & User-Verified Stable Baseline)
+
+### Điểm mốc Nghiệm thu Ổn định (`v0.5.1-stable-baseline`)
+- **Annotated Git Tag**: `v0.5.1-stable-baseline` tại commit nguồn `ff143fa8a403f960cc7d3b88e58651bbc7df389e` (`ff143fa`), giữ nguyên `CrashDiagnosticsService.EnableExperimentalGpuZeroReadback = false` và không thay đổi bất kỳ logic streaming nào sau khi người dùng nghiệm thu.
+- **Trạng thái Nghiệm thu theo Phần cứng**:
+  - **Đã nghiệm thu trực tiếp (`USER VERIFIED`)**: **AMD Ryzen 7 5700G + AMD Radeon Graphics + Samsung Galaxy Tab S9 FE** (độ mượt thực tế đạt **~99% so với màn hình vật lý**).
+  - **Chưa nghiệm thu (`NOT YET VERIFIED / PENDING HOME TEST`)**: **Intel Core i5-12400F + NVIDIA GeForce RTX 4060 + Samsung Galaxy Tab A9 (`1340 x 800 @ 60 Hz`, USB 2.0)**.
+- **Lưu trữ Artifact Cục bộ (`releases/v0.5.1-stable-baseline/`)**:
+  - Windows Host `v0.5.1` (`windows-host/WiredScreen.App.exe`: SHA-256 `5e88db323448daa744557afec043f119efc6a0a2800d2c74f258e2821675fb9e`; gói nén `WiredScreen-WindowsHost-v0.5.1-Release-win-x64.zip`: SHA-256 `05b44b61468420c37351431dc1586c64cfe7914208a1104a3d3e5f036f520419`).
+  - Android Client `v0.5.0` (`WiredScreen-AndroidClient-v0.5.0-release-unsigned.apk`: SHA-256 `7a14d27d4768ae1f7d6c3ab08800d88b5c43cc39cbd552417863a7376aa5d0a7`; bản cài trực tiếp đã ký debug khớp thiết bị `WiredScreen-AndroidClient-v0.5.0-installable-debug.apk`: SHA-256 `bb386944589c3b7d76479811749f69e03c783d33c4e65b9408fa082970e18c9f`).
 
 ### Đã sửa lỗi Nghiêm trọng & Gia cố Độ ổn định (Fixed & Hardened)
 - **Khắc phục triệt để lỗi P0 Native Crash (`0xC0000005` / `0xC0000374`) khi nhấn Bắt đầu phát hình Desktop (`BUG-012`)**:

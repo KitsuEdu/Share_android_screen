@@ -1,0 +1,43 @@
+{
+  "baselineTag": "v0.5.1-stable-baseline",
+  "checkpointDate": "2026-12-18",
+  "gitCommit": "ff143fa8a403f960cc7d3b88e58651bbc7df389e",
+  "gitCommitShort": "ff143fa",
+  "windowsHostVersion": "0.5.1",
+  "androidClientProtocolVersion": "0.5.0",
+  "androidGradleVersionName": "0.3.0",
+  "androidGradleVersionCode": 3,
+  "featureFlags": {
+    "EnableExperimentalGpuZeroReadback": false
+  },
+  "verificationStatus": {
+    "environmentA_Office_AMD_Ryzen7_5700G_Radeon_GalaxyTabS9FE": "USER_VERIFIED (~99% physical-monitor smoothness, 60 FPS High-Res Pacing + Hardware AMDh264Encoder + 165 Hz Independent Cursor, 0 crashes)",
+    "environmentB_Home_Intel_i5_12400F_RTX4060_GalaxyTabA9": "NOT_YET_VERIFIED (Pending Home Test)"
+  },
+  "artifacts": [
+    {
+      "name": "WiredScreen Windows Host Release Executable",
+      "relativePath": "windows-host/WiredScreen.App.exe",
+      "sizeBytes": 151552,
+      "sha256": "5e88db323448daa744557afec043f119efc6a0a2800d2c74f258e2821675fb9e"
+    },
+    {
+      "name": "WiredScreen Windows Host Release Bundle (Framework-Dependent .NET 8 win-x64)",
+      "relativePath": "WiredScreen-WindowsHost-v0.5.1-Release-win-x64.zip",
+      "sizeBytes": 374960,
+      "sha256": "05b44b61468420c37351431dc1586c64cfe7914208a1104a3d3e5f036f520419"
+    },
+    {
+      "name": "WiredScreen Android Client Release APK (Unsigned)",
+      "relativePath": "android-client/WiredScreen-AndroidClient-v0.5.0-release-unsigned.apk",
+      "sizeBytes": 6534080,
+      "sha256": "7a14d27d4768ae1f7d6c3ab08800d88b5c43cc39cbd552417863a7376aa5d0a7"
+    },
+    {
+      "name": "WiredScreen Android Client Installable Debug-Signed APK (Exact Verified Build on Tab S9 FE)",
+      "relativePath": "android-client/WiredScreen-AndroidClient-v0.5.0-installable-debug.apk",
+      "sizeBytes": 8884313,
+      "sha256": "bb386944589c3b7d76479811749f69e03c783d33c4e65b9408fa082970e18c9f"
+    }
+  ]
+}

@@ -1,8 +1,8 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
 **Cập nhật lần cuối**: `2026-12-18`  
-**Phiên bản hiện tại**: `v0.5.1`  
-**Task vừa hoàn thành**: **TASK 05A.1 — Critical Regression Fix: Windows Host Crash on Start Streaming** (**KHẮC PHỤC TRIỆT ĐỂ CRASH P0 `0xC0000005` / `0xC0000374` — DUY TRÌ CHUẨN `60.1–61.1 FPS` HARDWARE H.264 + `165 Hz` INDEPENDENT CURSOR, `23/23` xUNIT PASS & 3 CHU KỲ USB START/STOP THỰC TẾ 0 CRASH**)
+**Phiên bản hiện tại**: `v0.5.1` (`v0.5.1-stable-baseline` @ commit `ff143fa`)  
+**Task vừa hoàn thành**: **CHECKPOINT `v0.5.1-stable-baseline` (Sau khi Người dùng Nghiệm thu Trực tiếp ~99% Độ mượt Màn hình Vật lý trên AMD Ryzen 7 5700G + Galaxy Tab S9 FE)**
 
 ---
 
@@ -33,12 +33,17 @@
   - **Chẩn đoán Crash 16 Giai đoạn & Kiểm thử Nghiệm thu 3 Chu kỳ USB Thực tế**:
     - Bổ sung `CrashDiagnosticsService` ghi nhật ký xoay vòng `256 KB` cho đủ 16 giai đoạn (`STAGE-01` .. `STAGE-16`), bắt toàn bộ `AppDomain`/`Dispatcher`/`TaskScheduler`/Worker exceptions và tự động phục hồi qua `stream-init.sentinel`.
     - Vượt qua **`23/23` xUnit tests** (Debug & Release, `0 Warning, 0 Error`) và **3 chu kỳ Start/Stop + đổi nguồn & độ phân giải (`1920x1080` Auto Fit, `1340x800` Tab A9 Target, `1920x1080` Moving Counter)** trực tiếp qua USB sang **Samsung Galaxy Tab S9 FE (`SM-X510`)** đạt **`60.1 – 61.1 FPS`**, `0` crash.
+- [x] **Checkpoint `v0.5.1-stable-baseline` (Điểm mốc Ổn định Phục vụ Rollback An toàn)**:
+  - **Kết quả Nghiệm thu Trực tiếp của Người dùng**: Đã nghiệm thu thành công phiên bản `v0.5.1` (commit nguồn `ff143fa8a403f960cc7d3b88e58651bbc7df389e`) trên **AMD Ryzen 7 5700G + AMD Radeon Graphics + Samsung Galaxy Tab S9 FE**, đánh giá độ mượt đạt **~99% so với màn hình vật lý** (`EnableExperimentalGpuZeroReadback = false`).
+  - **Chưa nghiệm thu trên môi trường mục tiêu ở nhà**: **Intel Core i5-12400F + NVIDIA GeForce RTX 4060 + Samsung Galaxy Tab A9 (`1340 x 800 @ 60 Hz`, USB 2.0)** — ghi nhận trung thực là **`NOT YET VERIFIED / PENDING HOME TEST`**.
+  - **Khóa Tag & Lưu trữ Bản Build Cục bộ**: Đã gắn annotated Git tag **`v0.5.1-stable-baseline`** tại commit `ff143fa` và đóng gói đầy đủ bản Release Windows Host (`v0.5.1`) + Android Client APK (`v0.5.0`) kèm bảng mã băm `SHA256SUMS.txt` & `MANIFEST.json` vào `releases/v0.5.1-stable-baseline/`.
 
 ---
 
 ## 2. Trạng thái Nghiệm thu & Hạng mục Chờ Kiểm chứng Tiếp theo
 
-- **Nghiệm thu Trực tiếp Desktop Thực tế của Người dùng cho Task 05A.1**: **`PENDING USER VERIFICATION`** — Hai ứng dụng Windows (`v0.5.1`) và Android (`v0.5.0` trên Galaxy Tab S9 FE) đã mở sẵn và kết nối USB với nguồn mặc định `Màn hình chính Windows (Level 3)` để người dùng trực tiếp nhấn **Bắt đầu phát hình** kiểm chứng truyền màn hình thực tế ổn định ở `60 FPS` + con trỏ độc lập `165 Hz`.
+- **Environment A (Office — AMD Ryzen 7 5700G + AMD Radeon Graphics + Samsung Galaxy Tab S9 FE)**: **`USER VERIFIED (v0.5.1-stable-baseline)`** — Đã nghiệm thu trực tiếp truyền màn hình thực tế Level 3 & Level 4 mượt ~99% so với màn hình vật lý (`60 FPS` Hardware H.264 + `165 Hz` Independent Cursor, `EnableExperimentalGpuZeroReadback = false`).
+- **Environment B (Primary Target / Home — Intel Core i5-12400F + NVIDIA GeForce RTX 4060 + Samsung Galaxy Tab A9 USB 2.0)**: **`NOT YET VERIFIED / PENDING HOME TEST`** (cả kiểm chứng pipeline `v0.5.1` trên NVENC/Tab A9 lẫn Level 5 Extend Display theo [docs/HOME_PC_SETUP.md](HOME_PC_SETUP.md)).
 - **Tối ưu `GPU Zero-Readback` (`ID3D11VideoProcessor` chia sẻ trực tiếp với Async Hardware MFT)**: **`PENDING FIX`** (đang tắt an toàn qua feature flag `EnableExperimentalGpuZeroReadback = false`; sẽ nghiên cứu cô lập 2 `ID3D11Device` riêng qua `D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX` ở giai đoạn tối ưu chuyên sâu sau).
 - **Đo Độ trễ Kính-tới-Kính Tuyệt đối (End-to-End Glass-to-Glass Camera Test)**: **`NOT MEASURED`** (chưa dùng camera tốc độ cao bên ngoài; tuyệt đối không lấy USB Ping RTT làm độ trễ hiển thị).
 - **Level 5 (Extend Display trên PC RTX 4060 + Galaxy Tab A9 ở nhà)**: **`PENDING HOME TEST`** theo [docs/HOME_PC_SETUP.md](HOME_PC_SETUP.md).
