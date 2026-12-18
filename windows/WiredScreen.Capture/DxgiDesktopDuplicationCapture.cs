@@ -82,8 +82,8 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
     private int _rotation = 1; // 1=Identity, 2=Rotate90, 3=Rotate180, 4=Rotate270
     private ulong _frameIndex;
     private bool _hasCapturedAtLeastOneFrame;
-    private int _initialBlackFrameRetries;
-    private int _initialTimeoutWaitMs;
+    private bool _loggedFirstAcquireCall;
+    private readonly Stopwatch _duplicationInitStopwatch = new();
     private bool _attemptedOneShotGdiFallback;
     private int _consecutiveAccessLostRecoveries;
     private bool _disposed;
@@ -514,6 +514,10 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
             }
 
             _consecutiveAccessLostRecoveries = 0;
+            _hasCapturedAtLeastOneFrame = false;
+            _attemptedOneShotGdiFallback = false;
+            _loggedFirstAcquireCall = false;
+            _duplicationInitStopwatch.Restart();
         }
         finally
         {
@@ -630,33 +634,25 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
         }
 
         var sw = Stopwatch.StartNew();
-        uint waitMs = !_hasCapturedAtLeastOneFrame ? (uint)Math.Max(100, timeoutMs) : (uint)Math.Max(0, timeoutMs);
+        uint waitMs = !_hasCapturedAtLeastOneFrame ? (uint)Math.Max(60, Math.Min(120, timeoutMs <= 0 ? 60 : timeoutMs)) : (uint)Math.Max(0, timeoutMs);
         int hr = _duplication!.AcquireNextFrame(waitMs, out DXGI_OUTDUPL_FRAME_INFO frameInfo, out IDXGIResource? desktopResource);
+        if (!_loggedFirstAcquireCall)
+        {
+            _loggedFirstAcquireCall = true;
+            CrashDiagnosticsService.RecordStage(
+                11,
+                "FirstAcquireNextFrameResult",
+                $"HR=0x{hr:X8}, LastPresentTime={frameInfo.LastPresentTime}, LastMouseTime={frameInfo.LastMouseUpdateTime}");
+        }
 
         if (hr == DXGI_ERROR_WAIT_TIMEOUT)
         {
-            if (!_hasCapturedAtLeastOneFrame)
+            if (!_hasCapturedAtLeastOneFrame && TryEmitInitialGdiFallbackIfDue(sw, out frame))
             {
-                _initialTimeoutWaitMs += (int)waitMs;
-                if (!_attemptedOneShotGdiFallback && _initialTimeoutWaitMs >= 220 && _width > 0 && _height > 0)
-                {
-                    _attemptedOneShotGdiFallback = true;
-                    if (TryCaptureOneShotGdiFallback())
-                    {
-                        _hasCapturedAtLeastOneFrame = true;
-                        byte[] gdiOut = IsIndependentCursorActive ? _desktopBuffer : ComposeOutputBufferWithCursor();
-                        sw.Stop();
-                        CrashDiagnosticsService.RecordStage(
-                            11,
-                            "FirstFrameAcquiredOneShotGdiFallback",
-                            $"Size={_width}x{_height}, Origin=({_desktopLeft},{_desktopTop}), CaptureMs={sw.Elapsed.TotalMilliseconds:0.00}");
-                        frame = BuildCapturedFrame(gdiOut, sw.Elapsed.TotalMilliseconds, isDuplicate: false, gpuTexPtr: 0, hasDesktopUpdate: true);
-                        return true;
-                    }
-                }
+                return true;
             }
 
-            // Ở chế độ Embedded Cursor cũ: vẫn cập nhật lại nếu con trỏ nhích trước sự kiện DXGI đầu tiên
+            // Ở chế độ Embedded Cursor cũ: chỉ cập nhật con trỏ SAU KHI đã có ít nhất 1 khung hình nền desktop thật!
             if (!IsIndependentCursorActive && _hasCapturedAtLeastOneFrame && !_hasDxgiMouseState && TryPollFallbackWin32CursorChanged())
             {
                 byte[] outBuf = ComposeOutputBufferWithCursor();
@@ -687,7 +683,12 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
 
         try
         {
-            bool desktopChanged = (frameInfo.LastPresentTime != 0) || !_hasCapturedAtLeastOneFrame;
+            // QUAN TRỌNG (Task 06C — Microsoft DXGI AcquireNextFrame Specification):
+            // Khi frameInfo.LastPresentTime == 0, DXGI CHỈ cập nhật metadata con trỏ chuột (pointer-only frame)
+            // và ppDesktopResource KHÔNG chứa hình ảnh desktop hợp lệ (toàn pixel 0x00000000 đen)!
+            // Tuyệt đối không bao giờ coi LastPresentTime == 0 là khung hình desktop hợp lệ — đặc biệt khi người dùng
+            // vừa rê chuột trên màn hình chính để bấm "Bắt đầu phát hình" sinh ra hàng loạt gói pointer-only!
+            bool desktopChanged = frameInfo.LastPresentTime != 0;
             bool cursorShapeChanged = frameInfo.PointerShapeBufferSize > 0;
             bool cursorPosChanged = frameInfo.LastMouseUpdateTime != 0;
 
@@ -707,17 +708,17 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
                 }
             }
 
-            // KHI BẬT INDEPENDENT CURSOR:
-            // Nếu chỉ có chuột di chuyển mà màn hình desktop hoàn toàn đứng yên (!desktopChanged),
-            // KHÔNG cần encode lại cả khung hình video 1920x1080! Con trỏ đã đi riêng qua kênh Cursor tốc độ cao.
-            if (IsIndependentCursorActive && !desktopChanged)
+            if (!desktopChanged)
             {
-                return false;
-            }
+                if (!_hasCapturedAtLeastOneFrame && TryEmitInitialGdiFallbackIfDue(sw, out frame))
+                {
+                    return true;
+                }
 
-            if (!desktopChanged && !cursorShapeChanged && !cursorPosChanged)
-            {
-                return false;
+                if (IsIndependentCursorActive || !_hasCapturedAtLeastOneFrame || (!cursorShapeChanged && !cursorPosChanged))
+                {
+                    return false;
+                }
             }
 
             // NHÁNH 1: GPU-RESIDENT ZERO-READBACK (Không Map/Unmap CPU, không copy 8.3 MB qua PCIe/RAM!)
@@ -769,14 +770,13 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
                     _d3dContext.Unmap(_stagingTexture!, 0);
                 }
 
-                // Trên một số GPU/Dummy Plug, khung đầu tiên từ DuplicateOutput có LastPresentTime == 0 và toàn bộ pixel bằng 0 (màn hình đen chưa present).
-                // Bỏ qua tối đa 2 khung đen khởi tạo này để lấy đúng khung hình desktop thật ở lần AcquireNextFrame kế tiếp (~7 ms sau).
-                if (!_hasCapturedAtLeastOneFrame && frameInfo.LastPresentTime == 0 && _initialBlackFrameRetries < 2 && IsBufferCompletelyBlack(_desktopBuffer))
+                if (!_hasCapturedAtLeastOneFrame)
                 {
-                    _initialBlackFrameRetries++;
-                    return false;
+                    CrashDiagnosticsService.RecordStage(
+                        11,
+                        "FirstValidDxgiDesktopTexture",
+                        $"Size={_width}x{_height}, LastPresentTime={frameInfo.LastPresentTime}, ElapsedInitMs={_duplicationInitStopwatch.ElapsedMilliseconds}");
                 }
-
                 _hasCapturedAtLeastOneFrame = true;
             }
 
@@ -792,25 +792,33 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
         }
     }
 
-    private static bool IsBufferCompletelyBlack(byte[] bgraBuffer)
+    private bool TryEmitInitialGdiFallbackIfDue(Stopwatch captureCallSw, out CapturedBgraFrame? fallbackFrame)
     {
-        if (bgraBuffer.Length < 4)
+        fallbackFrame = null;
+        if (_hasCapturedAtLeastOneFrame || _attemptedOneShotGdiFallback || _width <= 0 || _height <= 0)
         {
-            return true;
+            return false;
         }
 
-        // Lấy mẫu đều ~512 điểm ảnh trên toàn khung hình (< 0.02 ms) để phát hiện khung đen chưa khởi tạo
-        int totalPixels = bgraBuffer.Length / 4;
-        int stepPixels = Math.Max(1, totalPixels / 512);
-        for (int p = 0; p < totalPixels; p += stepPixels)
+        if (_duplicationInitStopwatch.ElapsedMilliseconds < 180)
         {
-            int idx = p * 4;
-            if (bgraBuffer[idx] != 0 || bgraBuffer[idx + 1] != 0 || bgraBuffer[idx + 2] != 0)
-            {
-                return false;
-            }
+            return false;
         }
 
+        _attemptedOneShotGdiFallback = true;
+        if (!TryCaptureOneShotGdiFallback())
+        {
+            return false;
+        }
+
+        _hasCapturedAtLeastOneFrame = true;
+        byte[] gdiOut = IsIndependentCursorActive ? _desktopBuffer : ComposeOutputBufferWithCursor();
+        captureCallSw.Stop();
+        CrashDiagnosticsService.RecordStage(
+            11,
+            "FirstFrameAcquiredOneShotGdiFallback",
+            $"Size={_width}x{_height}, Origin=({_desktopLeft},{_desktopTop}), ElapsedInitMs={_duplicationInitStopwatch.ElapsedMilliseconds}, CaptureMs={captureCallSw.Elapsed.TotalMilliseconds:0.00}");
+        fallbackFrame = BuildCapturedFrame(gdiOut, captureCallSw.Elapsed.TotalMilliseconds, isDuplicate: false, gpuTexPtr: 0, hasDesktopUpdate: true);
         return true;
     }
 

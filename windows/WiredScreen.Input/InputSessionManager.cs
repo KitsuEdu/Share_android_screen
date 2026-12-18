@@ -123,6 +123,8 @@ public sealed class InputDiagnostics
     private long _resumeRecoveryCount;
     private long _processingSamples;
     private long _processingNanosecondsSum;
+    private int _lastNativeWin32Error;
+    private int _consecutiveNativeFailures;
     private volatile bool _enabled;
     private volatile bool _nativeTouchReady;
     private volatile bool _stylusDetected;
@@ -136,6 +138,8 @@ public sealed class InputDiagnostics
     public long FailedInjectionCount => Interlocked.Read(ref _failedInjectionCount);
     public long DroppedCriticalEvents => Interlocked.Read(ref _droppedCriticalEvents);
     public long ResumeRecoveryCount => Interlocked.Read(ref _resumeRecoveryCount);
+    public int LastNativeWin32Error => Volatile.Read(ref _lastNativeWin32Error);
+    public int ConsecutiveNativeFailures => Volatile.Read(ref _consecutiveNativeFailures);
     public bool NativeTouchInjectionReady { get => _nativeTouchReady; set => _nativeTouchReady = value; }
     public bool StylusDetectedInSession { get => _stylusDetected; set => _stylusDetected = value; }
 
@@ -151,8 +155,21 @@ public sealed class InputDiagnostics
     }
 
     public void RecordTouchReceived(int contactCount) => Interlocked.Add(ref _touchEventsReceived, Math.Max(1, contactCount));
-    public void RecordTouchInjected(int contactCount) => Interlocked.Add(ref _touchEventsInjected, Math.Max(1, contactCount));
-    public void IncrementFailedInjection() => Interlocked.Increment(ref _failedInjectionCount);
+    public void RecordTouchInjected(int contactCount)
+    {
+        Interlocked.Add(ref _touchEventsInjected, Math.Max(1, contactCount));
+        Volatile.Write(ref _lastNativeWin32Error, 0);
+        Volatile.Write(ref _consecutiveNativeFailures, 0);
+    }
+
+    public void RecordFailedInjection(int win32Error)
+    {
+        Interlocked.Increment(ref _failedInjectionCount);
+        Volatile.Write(ref _lastNativeWin32Error, win32Error);
+        Interlocked.Increment(ref _consecutiveNativeFailures);
+    }
+
+    public void IncrementFailedInjection() => RecordFailedInjection(0);
     public void IncrementDroppedCritical() => Interlocked.Increment(ref _droppedCriticalEvents);
     public void IncrementResumeRecovery() => Interlocked.Increment(ref _resumeRecoveryCount);
     public void IncrementTouchFrames() => Interlocked.Increment(ref _totalTouchFramesProcessed);
@@ -178,6 +195,8 @@ public sealed class InputDiagnostics
         Interlocked.Exchange(ref _droppedCriticalEvents, 0);
         Interlocked.Exchange(ref _processingSamples, 0);
         Interlocked.Exchange(ref _processingNanosecondsSum, 0);
+        Volatile.Write(ref _lastNativeWin32Error, 0);
+        Volatile.Write(ref _consecutiveNativeFailures, 0);
         _stylusDetected = false;
     }
 }

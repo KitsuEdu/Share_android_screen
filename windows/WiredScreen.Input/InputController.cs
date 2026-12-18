@@ -486,9 +486,22 @@ public sealed class InputController : IInputController
             if (plan.Batch.Length > 0)
             {
                 injectedOk = _touchService.TryInjectContacts(plan.Batch, out win32Err);
+
+                // Phân biệt ERROR_NOT_READY (21) với ERROR_INVALID_PARAMETER (87):
+                // - Lỗi 21 (tạm chưa sẵn sàng sau đổi desktop/display): cho phép tái khởi tạo và thử lại tối đa 1 lần.
+                // - Lỗi 87 (tham số không hợp lệ): TUYỆT ĐỐI không retry để tránh vòng lặp lỗi!
+                if (!injectedOk && win32Err == 21 /* ERROR_NOT_READY */)
+                {
+                    if (_touchService.TryReinitialize(out _))
+                    {
+                        injectedOk = _touchService.TryInjectContacts(plan.Batch, out win32Err);
+                    }
+                }
+
                 _tracker.CommitTouchInjectionResult(plan, injectedOk);
             }
 
+            int prevConsecutiveFailures = _diagnostics.ConsecutiveNativeFailures;
             _diagnostics.IncrementTouchFrames();
             if (plan.Batch.Length > 0)
             {
@@ -498,12 +511,13 @@ public sealed class InputController : IInputController
                 }
                 else
                 {
-                    _diagnostics.IncrementFailedInjection();
-                    if (hasCriticalLifecycle) _diagnostics.IncrementDroppedCritical();
+                    // Phase D: Không cộng trùng lỗi native vào DroppedCriticalEvents (Dropped chỉ đếm gói bị cổng phiên/quyền/generation loại bỏ)
+                    _diagnostics.RecordFailedInjection(win32Err);
                     if (win32Err != 0)
                     {
                         uint flagsHex = TouchInjectionService.BuildPointerFlags(plan.Batch[0].Phase);
-                        EmitLog($"[Input Warning] InjectTouchInput trả về mã lỗi Win32={win32Err} (batch={plan.Batch.Length}, ptr0={plan.Batch[0].Win32PointerId}, phase0={plan.Batch[0].Phase}, flags=0x{flagsHex:X8}).");
+                        string errKind = win32Err == 87 ? "ERROR_INVALID_PARAMETER" : (win32Err == 21 ? "ERROR_NOT_READY" : "WIN32_ERR");
+                        EmitLog($"[Input Warning] InjectTouchInput thất bại: Win32={win32Err} ({errKind}) | batch={plan.Batch.Length}, ptr0={plan.Batch[0].Win32PointerId}, phase0={plan.Batch[0].Phase}, flags=0x{flagsHex:X8}.");
                     }
                 }
             }
@@ -522,7 +536,10 @@ public sealed class InputController : IInputController
                     $"{_touchService.GetNativeStructDiagnostics()}");
             }
 
-            if (_tracker.ActiveContactCount != prevCount || _diagnostics.StylusDetectedInSession != prevStylus || _diagnostics.Enabled)
+            if (_tracker.ActiveContactCount != prevCount ||
+                _diagnostics.StylusDetectedInSession != prevStylus ||
+                _diagnostics.ConsecutiveNativeFailures != prevConsecutiveFailures ||
+                _diagnostics.Enabled)
             {
                 changedSnap = BuildSnapshotLocked();
             }
@@ -853,6 +870,10 @@ public sealed class InputController : IInputController
         {
             status = $"Sẵn sàng: {FormatModeVi(_session.ActiveMode)} — Sẽ kích hoạt ngay khi bắt đầu phát hình";
         }
+        else if (_session.ActiveMode == RemoteInputMode.DirectTouch && _diagnostics.ConsecutiveNativeFailures > 0)
+        {
+            status = $"CẢNH BÁO: Lỗi tiêm cảm ứng Windows (Win32={_diagnostics.LastNativeWin32Error}) — Từ chối {_diagnostics.ConsecutiveNativeFailures} lô liên tiếp";
+        }
         else
         {
             string stylusNote = _diagnostics.StylusDetectedInSession ? " | S Pen" : string.Empty;
@@ -861,7 +882,7 @@ public sealed class InputController : IInputController
 
         if (_diagnostics.Enabled)
         {
-            status += $" || [Chẩn đoán] Nhận={_diagnostics.TouchEventsReceived} Tiêm={_diagnostics.TouchEventsInjected} Lỗi={_diagnostics.FailedInjectionCount} Bỏ={_diagnostics.DroppedCriticalEvents} KhôiPhụcResume={_diagnostics.ResumeRecoveryCount} XửLý={_diagnostics.AverageProcessingMicroseconds:0.0}µs";
+            status += $" || [Chẩn đoán] Nhận={_diagnostics.TouchEventsReceived} Tiêm={_diagnostics.TouchEventsInjected} LỗiNative={_diagnostics.FailedInjectionCount}(Win32={_diagnostics.LastNativeWin32Error}) TừChối={_diagnostics.DroppedCriticalEvents} KhôiPhụcResume={_diagnostics.ResumeRecoveryCount} XửLý={_diagnostics.AverageProcessingMicroseconds:0.0}µs";
         }
 
         return new InputRuntimeSnapshot(
@@ -884,7 +905,9 @@ public sealed class InputController : IInputController
             InputQueueDepth: 0,
             ResumeRecoveryCount: _diagnostics.ResumeRecoveryCount,
             InputSessionState: _session.DescribeSessionState(auth),
-            AverageHostProcessingUs: _diagnostics.AverageProcessingMicroseconds);
+            AverageHostProcessingUs: _diagnostics.AverageProcessingMicroseconds,
+            LastNativeWin32Error: _diagnostics.LastNativeWin32Error,
+            ConsecutiveNativeFailures: _diagnostics.ConsecutiveNativeFailures);
     }
 
     public static string FormatModeVi(RemoteInputMode mode) => mode switch

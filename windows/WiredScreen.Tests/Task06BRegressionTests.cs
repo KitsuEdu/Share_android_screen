@@ -355,4 +355,39 @@ public sealed class Task06BRegressionTests
         Assert.NotNull(encoder.GetCachedSpsPpsAnnexB());
         foreach (var u in u3) u.ReturnBufferCallback?.Invoke();
     }
+
+    [Fact]
+    public async Task DuplicateLoopbackListener_ThrowsClearVietnamesePortConflictError()
+    {
+        await using var first = new AdbReverseLoopbackTransport(null, remoteAndroidPort: 0, localWindowsPort: 0);
+        await first.StartSessionAsync(string.Empty, StreamProfile.TabS9FeRecommended);
+        int occupiedPort = first.BoundLoopbackPort;
+        Assert.True(occupiedPort > 0);
+
+        await using var second = new AdbReverseLoopbackTransport(null, remoteAndroidPort: occupiedPort, localWindowsPort: occupiedPort);
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            second.StartSessionAsync(string.Empty, StreamProfile.TabS9FeRecommended));
+        Assert.Contains("đang bị chiếm bởi một tiến trình WiredScreen Host khác", ex.Message);
+    }
+
+    [Fact]
+    public void InputDiagnostics_TracksLastNativeError_WithoutDoubleCountingDropped()
+    {
+        var diag = new InputDiagnostics();
+        diag.RecordTouchReceived(1);
+        diag.RecordFailedInjection(87);
+        Assert.Equal(1, diag.TouchEventsReceived);
+        Assert.Equal(0, diag.TouchEventsInjected);
+        Assert.Equal(1, diag.FailedInjectionCount);
+        Assert.Equal(87, diag.LastNativeWin32Error);
+        Assert.Equal(1, diag.ConsecutiveNativeFailures);
+        Assert.Equal(0, diag.DroppedCriticalEvents);
+
+        // Next injection succeeds -> resets ConsecutiveNativeFailures and LastNativeWin32Error to 0
+        diag.RecordTouchReceived(1);
+        diag.RecordTouchInjected(1);
+        Assert.Equal(1, diag.TouchEventsInjected);
+        Assert.Equal(0, diag.LastNativeWin32Error);
+        Assert.Equal(0, diag.ConsecutiveNativeFailures);
+    }
 }

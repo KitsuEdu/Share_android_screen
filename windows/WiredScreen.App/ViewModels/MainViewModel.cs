@@ -426,9 +426,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     {
         ConnectionState.Initializing => "Đang khởi tạo (Initializing)",
         ConnectionState.WaitingForDevice => "Đang chờ thiết bị USB (Waiting for device)",
-        ConnectionState.DeviceUnauthorized => "Chưa cấp quyền USB Debugging (Unauthorized)",
+        ConnectionState.DeviceUnauthorized => "Chưa cấp quyền USB Debugging (Waiting for authorization)",
         ConnectionState.DeviceDetected => "Đã nhận diện thiết bị (Device detected)",
+        ConnectionState.PreparingTunnel => "Đang thiết lập đường hầm USB (Preparing tunnel)",
+        ConnectionState.WaitingForClient => "Đang chờ ứng dụng Android tự kết nối (Waiting for client)",
         ConnectionState.Connecting => "Đang mở kết nối USB (Connecting)",
+        ConnectionState.Authenticating => "Đang xác thực phiên HMAC (Authenticating)",
         ConnectionState.Connected => "Đã kết nối — Sẵn sàng phát hình (Connected)",
         ConnectionState.PreparingStream => "Đang chuẩn bị luồng video (Preparing stream)",
         ConnectionState.Streaming => "Đang truyền hình ảnh trực tiếp (Streaming)",
@@ -661,7 +664,28 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     {
         IsBusy = true;
         CurrentState = ConnectionState.Initializing;
-        AppendLog("Khởi động WiredScreen Host v0.6.2 (Task 06B — Direct Touch Win32=87 Fix, Reliable First-Frame & Multi-Monitor)...");
+        string exePath = Environment.ProcessPath ?? AppContext.BaseDirectory;
+        string buildStamp = File.Exists(exePath)
+            ? File.GetLastWriteTime(exePath).ToString("yyyy-MM-dd HH:mm:ss")
+            : "N/A";
+        string asmVer = typeof(MainViewModel).Assembly.GetName().Version?.ToString() ?? "0.6.3.0";
+        AppendLog($"Khởi động WiredScreen Host v0.6.3 (Asm={asmVer}, Built={buildStamp}, PID={Environment.ProcessId}, Exe='{Path.GetFileName(exePath)}' tại '{Path.GetDirectoryName(exePath)}')...");
+
+        try
+        {
+            var otherInstances = Process.GetProcessesByName("WiredScreen.App")
+                .Where(p => p.Id != Environment.ProcessId)
+                .ToList();
+            if (otherInstances.Count > 0)
+            {
+                string otherPids = string.Join(", ", otherInstances.Select(p => $"PID={p.Id}"));
+                AppendLog($"[CẢNH BÁO TIẾN TRÌNH TRÙNG] Phát hiện {otherInstances.Count} tiến trình WiredScreen.App khác đang chạy ({otherPids})! Hãy đóng bản cũ để tránh xung đột cổng 127.0.0.1:38451 hoặc chạy nhầm binary cũ.");
+            }
+            foreach (var p in otherInstances) p.Dispose();
+        }
+        catch
+        {
+        }
         if (CrashDiagnosticsService.WasPreviousSessionAbortedDuringStreamInit)
         {
             AppendLog($"[KHÔI PHỤC AN TOÀN] Phát hiện phiên trước dừng đột ngột tại [{CrashDiagnosticsService.PreviousAbortedStageSummary}]. Đã kích hoạt Safe Pipeline (CPU Bilinear + Hardware H.264).");
@@ -1101,6 +1125,14 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         if (state == ConnectionState.Connected)
         {
             UsbTransportStatusText = $"Đã kết nối bảo mật (127.0.0.1:{_transport.BoundLoopbackPort} | Reconnect: {_transport.ReconnectCount})";
+        }
+        else if (state == ConnectionState.WaitingForClient)
+        {
+            UsbTransportStatusText = $"Tunnel sẵn sàng tại 127.0.0.1:{_transport.BoundLoopbackPort} — Đang tự động kết nối Android...";
+        }
+        else if (state == ConnectionState.Authenticating)
+        {
+            UsbTransportStatusText = $"Đang xác thực HMAC với Android tại 127.0.0.1:{_transport.BoundLoopbackPort}...";
         }
         else if (state == ConnectionState.Reconnecting)
         {

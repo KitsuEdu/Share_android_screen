@@ -60,7 +60,8 @@ data class DecoderMetricsSnapshot(
 class H264SurfaceDecoder(
     private val onRequestKeyframe: (reason: String, lastDecodedFrameId: Long) -> Unit,
     private val onDecoderError: (code: String, message: String) -> Unit,
-    private val onLog: (String) -> Unit
+    private val onLog: (String) -> Unit,
+    private val onFirstFrameRendered: ((elapsedMs: Long, decoderName: String) -> Unit)? = null
 ) {
     private data class QueuedAccessUnit(
         val frameId: Long,
@@ -521,6 +522,7 @@ class H264SurfaceDecoder(
                             firstFrameRenderedLogged = true
                             val elapsedMs = if (lastStreamStartWallMs > 0L) (System.currentTimeMillis() - lastStreamStartWallMs) else 0L
                             onLog("[FirstFrame] Khung hình đầu tiên đã giải mã & xuất ra Surface sau ${elapsedMs} ms (${activeDecoderName}).")
+                            onFirstFrameRendered?.invoke(elapsedMs, activeDecoderName)
                         }
                         if (!frameRenderedCallbackActive) {
                             recordFramePresentedTimestamp(nowNs)

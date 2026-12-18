@@ -44,6 +44,7 @@ public sealed class AdbReverseLoopbackTransport : ITransport
     private NetworkStream? _activeStream;
     private CancellationTokenSource? _sessionCts;
     private Task? _acceptLoopTask;
+    private Task? _usbWatchdogTask;
     private string? _activeDeviceSerial;
     private StreamProfile _activeProfile = StreamProfile.TabA9Target;
     private uint _nextMessageId;
@@ -100,23 +101,70 @@ public sealed class AdbReverseLoopbackTransport : ITransport
         _authenticatedSessionsCount = 0;
         _sessionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
-        EmitState(ConnectionState.Connecting);
+        EmitState(ConnectionState.PreparingTunnel);
 
-        _listener = new TcpListener(IPAddress.Loopback, _requestedLocalPort);
-        _listener.Server.NoDelay = true;
-        _listener.Start(backlog: 2);
+        if (_adbClient is not null && !string.IsNullOrWhiteSpace(deviceSerial))
+        {
+            string devState = await _adbClient.GetDeviceStateAsync(deviceSerial, _sessionCts.Token).ConfigureAwait(false);
+            if (string.Equals(devState, "unauthorized", StringComparison.OrdinalIgnoreCase))
+            {
+                EmitState(ConnectionState.DeviceUnauthorized);
+                throw new InvalidOperationException("Thiết bị Android chưa cấp quyền USB Debugging (Unauthorized). Hãy mở màn hình tablet và nhấn 'Cho phép'.");
+            }
+
+            if (!string.Equals(devState, "device", StringComparison.OrdinalIgnoreCase))
+            {
+                EmitState(ConnectionState.WaitingForDevice);
+                throw new InvalidOperationException($"Thiết bị USB {AndroidDeviceInfo.MaskSerial(deviceSerial)} chưa sẵn sàng (trạng thái: '{(string.IsNullOrEmpty(devState) ? "disconnected" : devState)}').");
+            }
+        }
+
+        try
+        {
+            _listener = new TcpListener(IPAddress.Loopback, _requestedLocalPort);
+            _listener.Server.NoDelay = true;
+            _listener.Start(backlog: 2);
+        }
+        catch (SocketException sx) when (sx.SocketErrorCode == SocketError.AddressAlreadyInUse)
+        {
+            _listener = null;
+            EmitState(ConnectionState.Error);
+            throw new InvalidOperationException(
+                $"Cổng nội bộ 127.0.0.1:{_requestedLocalPort} đang bị chiếm bởi một tiến trình WiredScreen Host khác đang chạy nền. Hãy đóng bản WiredScreen cũ rồi nhấn Kết nối USB lại.");
+        }
 
         BoundLoopbackPort = ((IPEndPoint)_listener.LocalEndpoint).Port;
         EmitLog($"Đã mở TCP Loopback Server tại 127.0.0.1:{BoundLoopbackPort} (chỉ nội bộ máy).");
 
+        // Khởi chạy vòng lặp Accept TRƯỚC KHI mở ADB Reverse để listener sẵn sàng 100% ngay khoảnh khắc Android kết nối tới!
+        _acceptLoopTask = Task.Run(() => AcceptClientsLoopAsync(_sessionCts.Token));
+
         if (_adbClient is not null && !string.IsNullOrWhiteSpace(deviceSerial))
         {
             await _adbClient.SetupReverseTunnelAsync(deviceSerial, _remoteAndroidPort, BoundLoopbackPort, _sessionCts.Token).ConfigureAwait(false);
-            _tunnelEstablished = true;
-            EmitLog($"Đã thiết lập ADB Reverse Tunnel (tcp:{_remoteAndroidPort} -> 127.0.0.1:{BoundLoopbackPort}) cho thiết bị {AndroidDeviceInfo.MaskSerial(deviceSerial)}.");
-        }
+            bool verified = await _adbClient.VerifyReverseTunnelActiveAsync(deviceSerial, _remoteAndroidPort, _sessionCts.Token).ConfigureAwait(false);
+            if (!verified)
+            {
+                throw new InvalidOperationException($"Không xác nhận được ánh xạ ADB Reverse tcp:{_remoteAndroidPort} trên thiết bị {AndroidDeviceInfo.MaskSerial(deviceSerial)}.");
+            }
 
-        _acceptLoopTask = Task.Run(() => AcceptClientsLoopAsync(_sessionCts.Token));
+            _tunnelEstablished = true;
+            EmitLog($"Đã thiết lập và xác minh ADB Reverse Tunnel (tcp:{_remoteAndroidPort} -> 127.0.0.1:{BoundLoopbackPort}) cho thiết bị {AndroidDeviceInfo.MaskSerial(deviceSerial)}.");
+            EmitState(ConnectionState.WaitingForClient);
+
+            // Đánh thức nhẹ MainActivity (singleTop) trên đúng thiết bị đã chọn để Android tự kết nối tức thì mà không cần người dùng bấm nút trên tablet
+            _ = Task.Run(async () =>
+            {
+                try { await _adbClient.WakeClientForAutoConnectAsync(deviceSerial, _sessionCts.Token).ConfigureAwait(false); }
+                catch { }
+            });
+
+            _usbWatchdogTask = Task.Run(() => MonitorUsbTunnelAndReplugLoopAsync(_sessionCts.Token));
+        }
+        else
+        {
+            EmitState(ConnectionState.WaitingForClient);
+        }
     }
 
     private async Task AcceptClientsLoopAsync(CancellationToken ct)
@@ -139,7 +187,8 @@ public sealed class AdbReverseLoopbackTransport : ITransport
                     continue;
                 }
 
-                EmitLog($"Nhận kết nối TCP từ loopback {remoteEp}. Bắt đầu xác thực HELLO...");
+                EmitLog($"Nhận kết nối TCP từ loopback {remoteEp}. Bắt đầu xác thực HMAC HELLO...");
+                EmitState(ConnectionState.Authenticating);
                 await HandleClientSessionAsync(incoming, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -158,7 +207,7 @@ public sealed class AdbReverseLoopbackTransport : ITransport
                 EmitLog($"Lỗi phiên kết nối USB: {ex.Message}");
                 if (!ct.IsCancellationRequested)
                 {
-                    EmitState(_authenticatedSessionsCount > 0 ? ConnectionState.Reconnecting : ConnectionState.Connecting);
+                    EmitState(_authenticatedSessionsCount > 0 ? ConnectionState.Reconnecting : ConnectionState.WaitingForClient);
                 }
             }
         }
@@ -207,7 +256,7 @@ public sealed class AdbReverseLoopbackTransport : ITransport
         var ack = new HelloAckPayload(
             Accepted: true,
             SessionId: sessionId,
-            HostAppVersion: "0.6.1",
+            HostAppVersion: "0.6.3",
             ClientNonceEchoHex: hello.NonceHex,
             AuthProofHex: hostProof,
             SelectedProfileId: _activeProfile.Id,
@@ -977,24 +1026,20 @@ public sealed class AdbReverseLoopbackTransport : ITransport
     public async Task DisconnectAsync(string reason = "Host requested disconnect", CancellationToken cancellationToken = default)
     {
         ClearVideoQueue();
+        _videoChannel?.Writer.TryComplete();
 
         if (IsClientAuthenticated && _activeStream is not null)
         {
             try
             {
-                await SendJsonInternalAsync(WireMessageType.Disconnect, NextId(), new DisconnectPayload(reason), cancellationToken).ConfigureAwait(false);
+                using var byeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                byeCts.CancelAfter(TimeSpan.FromMilliseconds(500));
+                await SendJsonInternalAsync(WireMessageType.Disconnect, NextId(), new DisconnectPayload(reason), byeCts.Token).ConfigureAwait(false);
             }
             catch
             {
             }
         }
-
-        if (_sessionCts is not null)
-        {
-            await _sessionCts.CancelAsync().ConfigureAwait(false);
-        }
-
-        CloseActiveClientOnly();
 
         if (_listener is not null)
         {
@@ -1002,17 +1047,31 @@ public sealed class AdbReverseLoopbackTransport : ITransport
             _listener = null;
         }
 
+        CloseActiveClientOnly();
+
+        if (_sessionCts is not null)
+        {
+            try { await _sessionCts.CancelAsync().ConfigureAwait(false); } catch { }
+        }
+
         if (_acceptLoopTask is not null)
         {
-            try { await _acceptLoopTask.ConfigureAwait(false); } catch { }
+            try { await _acceptLoopTask.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch { }
             _acceptLoopTask = null;
+        }
+
+        if (_usbWatchdogTask is not null)
+        {
+            try { await _usbWatchdogTask.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch { }
+            _usbWatchdogTask = null;
         }
 
         if (_tunnelEstablished && _adbClient is not null && !string.IsNullOrWhiteSpace(_activeDeviceSerial))
         {
             try
             {
-                await _adbClient.RemoveReverseTunnelAsync(_activeDeviceSerial, _remoteAndroidPort, CancellationToken.None).ConfigureAwait(false);
+                using var rmCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                await _adbClient.RemoveReverseTunnelAsync(_activeDeviceSerial, _remoteAndroidPort, rmCts.Token).ConfigureAwait(false);
                 EmitLog($"Đã dọn dẹp riêng ADB reverse tunnel tcp:{_remoteAndroidPort} trên {AndroidDeviceInfo.MaskSerial(_activeDeviceSerial)}.");
             }
             catch (Exception ex)
@@ -1116,6 +1175,56 @@ public sealed class AdbReverseLoopbackTransport : ITransport
         if (!IsClientAuthenticated || _activeStream is null)
         {
             throw new InvalidOperationException("Chưa có thiết bị Android nào hoàn tất xác thực kết nối.");
+        }
+    }
+
+    private async Task MonitorUsbTunnelAndReplugLoopAsync(CancellationToken ct)
+    {
+        bool wasCableMissing = false;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await Task.Delay(1500, ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested || IsClientAuthenticated || _adbClient is null || string.IsNullOrWhiteSpace(_activeDeviceSerial) || BoundLoopbackPort <= 0)
+                {
+                    continue;
+                }
+
+                string state = await _adbClient.GetDeviceStateAsync(_activeDeviceSerial, ct).ConfigureAwait(false);
+                if (string.Equals(state, "device", StringComparison.OrdinalIgnoreCase))
+                {
+                    bool tunnelAlive = await _adbClient.VerifyReverseTunnelActiveAsync(_activeDeviceSerial, _remoteAndroidPort, ct).ConfigureAwait(false);
+                    if (!tunnelAlive)
+                    {
+                        await _adbClient.SetupReverseTunnelAsync(_activeDeviceSerial, _remoteAndroidPort, BoundLoopbackPort, ct).ConfigureAwait(false);
+                        _tunnelEstablished = true;
+                        EmitLog($"[USB Auto-Recovery] Đã tự động khôi phục ADB Reverse Tunnel (tcp:{_remoteAndroidPort} -> 127.0.0.1:{BoundLoopbackPort}) sau khi cắm lại cáp USB.");
+                        _ = _adbClient.WakeClientForAutoConnectAsync(_activeDeviceSerial, ct);
+                    }
+                    else if (wasCableMissing)
+                    {
+                        _ = _adbClient.WakeClientForAutoConnectAsync(_activeDeviceSerial, ct);
+                    }
+                    wasCableMissing = false;
+                }
+                else if (string.Equals(state, "unauthorized", StringComparison.OrdinalIgnoreCase))
+                {
+                    wasCableMissing = true;
+                    EmitState(ConnectionState.DeviceUnauthorized);
+                }
+                else
+                {
+                    wasCableMissing = true;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch
+            {
+            }
         }
     }
 

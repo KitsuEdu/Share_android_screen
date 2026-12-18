@@ -4,6 +4,25 @@ Mọi thay đổi đáng chú ý của dự án **WiredScreen** được ghi nh�
 
 ---
 
+## [0.6.3] — 2026-12-19 (Task 06C — Critical Regression Investigation: Binary Audit, DXGI Pointer-Only Black Frame Fix & Zero-Touch USB Auto-Connect)
+
+### Đã điều tra & Khắc phục Triệt để (Fixed)
+- **Kiểm toán Binary & Chống Xung đột Tiến trình (`Binary Mismatch & Port Conflict`)**:
+  - Phát hiện tại thời điểm người dùng kiểm thử sau Task 06B, tiến trình Windows Host đang giữ cổng `127.0.0.1:38451` là bản binary cũ `v0.6.1` (`Modified: 2026-12-18 21:53:01`, `FileVersion=1.0.0.0`) chạy từ một thư mục bản sao khác trên ổ đĩa, chưa chứa bản sửa Task 06B.
+  - Gắn tường minh `<Version>0.6.3</Version>`, `<AssemblyVersion>0.6.3.0</AssemblyVersion>`, `<FileVersion>0.6.3.0</FileVersion>` vào `WiredScreen.App.csproj`, tự động in đường dẫn `.exe`, thời gian build và PID ngay khi khởi động, cảnh báo tiến trình trùng và báo lỗi tiếng Việt rõ ràng nếu cổng `127.0.0.1:38451` bị tiến trình cũ chiếm giữ.
+- **`BUG-01` (`BUG-022`, Phase A/B/D) — Xác minh Native Touch C++/C# Byte-for-Byte & Chuẩn hóa Chẩn đoán / Cảnh báo UI**:
+  - Kiểm toán trình biên dịch C++ native x64 (`<windows.h>`) đối chiếu trực tiếp với C# `Marshal`: khớp tuyệt đối từng byte trên cả 23 trường (`sizeof(POINTER_INFO) = 96`, `sizeof(POINTER_TOUCH_INFO) = 144`).
+  - Vượt qua **100% 4 bài Phase A Isolated Touch Diagnostic** (`TEST A1` Primary Tap, `TEST A2` Primary Swipe, `TEST A3` Dummy Plug Tap & Swipe, `TEST A4` `TouchInjectionService`) và **bài E2E thực tế Android -> USB -> Windows `SafeWindow` trên Dummy Plug `DISPLAY2`**: **`Received = 44, Injected = 44, FailedNative = 0, LastWin32Err = 0`** (`WM_POINTERDOWN / UPDATE / UP` đúng tâm `(952, 1480)`).
+  - Phân biệt `ERROR_NOT_READY (21)` (tái khởi tạo 1 lần) với `ERROR_INVALID_PARAMETER (87)` (không retry), tách bạch bộ đếm chẩn đoán không cộng trùng (`LỗiNative` vs `TừChối`), hiển thị `LastWin32Err` và hiển thị cảnh báo đỏ trung thực trên UI nếu tiêm native thất bại liên tiếp thay vì báo *"Đang điều khiển"*.
+- **`BUG-02` (`BUG-023`, P0) — Chặn Khung Đen Pointer-Only (`LastPresentTime == 0`) Khi Rê Chuột Bấm Start & Xác nhận Khung Đầu Tức thì**:
+  - Phát hiện nguyên nhân sâu hơn trong `DxgiDesktopDuplicationCapture.cs`: khi người dùng rê chuột trên màn hình chính để nhấn *"Bắt đầu phát hình"*, DXGI bắn liên tiếp >2 gói cập nhật chuột thuần túy (`frameInfo.LastPresentTime == 0, LastMouseUpdateTime != 0`) trong vài ms; điều kiện cũ làm cạn bộ đếm thử lại và chấp nhận `ppDesktopResource` rỗng (toàn pixel đen) làm Frame #1.
+  - Sửa nghiêm ngặt theo chuẩn DXGI: `bool desktopChanged = frameInfo.LastPresentTime != 0;` (tuyệt đối không bao giờ coi `LastPresentTime == 0` là hình ảnh desktop!), kết hợp đồng hồ thời gian thực `_duplicationInitStopwatch >= 180 ms` kích hoạt fallback GDI một lần duy nhất cho đúng màn hình nguồn và bổ sung phản hồi `STREAM_STATS` tức thì ngay khi Android giải mã khung đầu tiên (`onFirstFrameRendered`) -> **12/12 chu kỳ Start/Stop desktop tĩnh PASS** (`Adaptive Avg = 544.3 ms`, chu kỳ 2–10 đạt **`389.4 – 468.8 ms`**, **`Drop = 0`**).
+- **`BUG-03` (`BUG-024`) — Tự động Kết nối USB Hoàn toàn Chỉ Bằng Nút Windows (Không Cần Bấm Nút Trên Android)**:
+  - Xác định nguyên nhân: `UsbLoopbackClient.kt` trước đây dừng hẳn vòng lặp tự dò sau 20 lần thử (`maxReconnectAttempts = 20`) và `AdbReverseLoopbackTransport` chưa đánh thức client khi mở tunnel.
+  - Hoàn thiện Connection State Machine (`PreparingTunnel -> WaitingForClient -> Authenticating -> Connected`), mở `AcceptClientsLoopAsync` trước `adb reverse`, xác minh `adb -s <serial> reverse --list`, gửi tín hiệu nhẹ `--activity-single-top` đánh thức `MainActivity.onNewIntent`, duy trì vòng lặp chờ backoff nhẹ ở foreground trên Android (tự dừng ở `onStop`), tự khôi phục `adb reverse` khi rút/cắm lại cáp USB và giới hạn timeout an toàn cho `DisconnectAsync` / `RunAdbAsync` -> kiểm chứng thực tế kết nối tự động hoàn tất trong **`264 – 767 ms`** cho cả 3 kịch bản (Android mở trước, Windows mở trước, Disconnect/Reconnect) mà không chạm bất kỳ nút nào trên Android!
+
+---
+
 ## [0.6.2] — 2026-12-18 (Task 06B — Critical Bugfix: NVIDIA RTX 4060 + Dummy Plug + Triple Monitor)
 
 ### Đã sửa lỗi Nghiêm trọng (Fixed)

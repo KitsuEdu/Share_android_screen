@@ -9,7 +9,10 @@ public enum ConnectionState
     WaitingForDevice,
     DeviceUnauthorized,
     DeviceDetected,
+    PreparingTunnel,
+    WaitingForClient,
     Connecting,
+    Authenticating,
     Connected,
     PreparingStream,
     Streaming,
@@ -356,7 +359,9 @@ public sealed record InputRuntimeSnapshot(
     int InputQueueDepth = 0,
     long ResumeRecoveryCount = 0,
     string InputSessionState = "Locked_ViewOnly",
-    double AverageHostProcessingUs = 0.0);
+    double AverageHostProcessingUs = 0.0,
+    int LastNativeWin32Error = 0,
+    int ConsecutiveNativeFailures = 0);
 
 public sealed record HostStreamStatistics(
     double CaptureFps,

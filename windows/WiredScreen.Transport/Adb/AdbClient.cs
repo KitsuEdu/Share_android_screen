@@ -229,6 +229,70 @@ public sealed class AdbClient : IDeviceDiscovery
         };
     }
 
+    /// <summary>
+    /// Kiểm tra trạng thái thiết bị USB đã chọn (<c>device</c>, <c>unauthorized</c>, <c>offline</c>, hoặc rỗng nếu đã rút cáp).
+    /// Luôn truyền <c>-s &lt;serial&gt;</c> để không ảnh hưởng thiết bị khác.
+    /// </summary>
+    public async Task<string> GetDeviceStateAsync(string serial, CancellationToken cancellationToken = default)
+    {
+        ValidateSerial(serial);
+        (int code, string stdout, string stderr) = await RunAdbAsync(["-s", serial, "get-state"], cancellationToken).ConfigureAwait(false);
+        if (code == 0 && !string.IsNullOrWhiteSpace(stdout))
+        {
+            return stdout.Trim();
+        }
+
+        string combined = $"{stdout} {stderr}";
+        if (combined.Contains("unauthorized", StringComparison.OrdinalIgnoreCase))
+        {
+            return "unauthorized";
+        }
+
+        if (combined.Contains("offline", StringComparison.OrdinalIgnoreCase))
+        {
+            return "offline";
+        }
+
+        return string.Empty;
+    }
+
+    /// <summary>
+    /// Xác minh thực tế bảng <c>adb -s &lt;serial&gt; reverse --list</c> trên thiết bị đang có đúng ánh xạ <c>tcp:&lt;remoteAndroidPort&gt;</c>.
+    /// Khi rút/cắm lại cáp USB vật lý, <c>adbd</c> trên Android tự xóa toàn bộ reverse mapping nên cần hàm này để phát hiện và khôi phục tự động.
+    /// </summary>
+    public async Task<bool> VerifyReverseTunnelActiveAsync(string serial, int remoteAndroidPort, CancellationToken cancellationToken = default)
+    {
+        ValidateSerial(serial);
+        (int code, string stdout, _) = await RunAdbAsync(["-s", serial, "reverse", "--list"], cancellationToken).ConfigureAwait(false);
+        if (code != 0 || string.IsNullOrWhiteSpace(stdout))
+        {
+            return false;
+        }
+
+        string needle = $"tcp:{remoteAndroidPort}";
+        return stdout.Contains(needle, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Gửi Intent nhẹ <c>--activity-single-top</c> tới <c>com.wiredscreen.client/.MainActivity</c> trên đúng serial đã chọn
+    /// để đánh thức vòng lặp tự kết nối ngay tức thì (&lt; 100 ms) khi người dùng bấm "Kết nối USB" trên Windows mà không cần chạm nút trên Android.
+    /// Không phát nội dung màn hình và không tự cấp quyền cảm ứng.
+    /// </summary>
+    public async Task<bool> WakeClientForAutoConnectAsync(string serial, CancellationToken cancellationToken = default)
+    {
+        ValidateSerial(serial);
+        (int code, _, _) = await RunAdbAsync(
+            [
+                "-s", serial,
+                "shell", "am", "start",
+                "--activity-single-top",
+                "-n", "com.wiredscreen.client/.MainActivity",
+                "--ez", "wiredscreen_connect_poke", "true"
+            ],
+            cancellationToken).ConfigureAwait(false);
+        return code == 0;
+    }
+
     public async Task SetupReverseTunnelAsync(string serial, int remoteAndroidPort, int localWindowsPort, CancellationToken cancellationToken = default)
     {
         ValidateSerial(serial);
@@ -330,13 +394,40 @@ public sealed class AdbClient : IDeviceDiscovery
             psi.ArgumentList.Add(arg);
         }
 
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(8));
+        CancellationToken effectiveCt = timeoutCts.Token;
+
         using var proc = new Process { StartInfo = psi };
         proc.Start();
 
-        Task<string> outTask = proc.StandardOutput.ReadToEndAsync(cancellationToken);
-        Task<string> errTask = proc.StandardError.ReadToEndAsync(cancellationToken);
+        try
+        {
+            Task<string> outTask = proc.StandardOutput.ReadToEndAsync(effectiveCt);
+            Task<string> errTask = proc.StandardError.ReadToEndAsync(effectiveCt);
 
-        await proc.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-        return (proc.ExitCode, await outTask.ConfigureAwait(false), await errTask.ConfigureAwait(false));
+            await proc.WaitForExitAsync(effectiveCt).ConfigureAwait(false);
+            return (proc.ExitCode, await outTask.ConfigureAwait(false), await errTask.ConfigureAwait(false));
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                if (!proc.HasExited)
+                {
+                    proc.Kill(entireProcessTree: true);
+                }
+            }
+            catch
+            {
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+
+            return (-2, string.Empty, "Lệnh ADB quá thời gian chờ (timeout 8s).");
+        }
     }
 }

@@ -1,5 +1,6 @@
 package com.wiredscreen.client
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.os.Build
@@ -173,6 +174,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // Khi Windows Host nhấn "Kết nối USB" và gửi tín hiệu singleTop poke qua ADB, kết nối tức thì mà không cần bấm nút trên Android!
+        usbClient.triggerImmediateConnectAttempt { DeviceDiagnosticsCollector.collect(applicationContext) }
+    }
+
     override fun onStart() {
         super.onStart()
         usbClient.startAutoConnect { DeviceDiagnosticsCollector.collect(applicationContext) }
@@ -304,7 +312,7 @@ private fun WiredScreenRoot(
                                 logs = logs,
                                 onReconnect = {
                                     snapshot = snapshotProvider()
-                                    usbClient.startAutoConnect(snapshotProvider)
+                                    usbClient.triggerImmediateConnectAttempt(snapshotProvider)
                                 },
                                 onDisconnect = { usbClient.stopSession(userInitiated = true) },
                                 onPing = { usbClient.sendManualPing() }
@@ -793,7 +801,7 @@ private fun SplashView() {
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Màn hình mở rộng H.264 & cảm ứng độ trễ thấp qua cáp USB (v0.6.1)",
+                text = "Màn hình mở rộng H.264 & cảm ứng độ trễ thấp qua cáp USB (v0.6.3)",
                 fontSize = 13.sp,
                 color = Color(0xFF9AA4B2)
             )
@@ -835,7 +843,7 @@ private fun TopHeaderBar(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = "WiredScreen Client v0.6.1",
+                text = "WiredScreen Client v0.6.3",
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color(0xFFE6EAF0)

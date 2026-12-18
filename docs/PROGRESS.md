@@ -1,8 +1,8 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
-**Cập nhật lần cuối**: `2026-12-18`  
-**Phiên bản hiện tại**: `v0.6.2` (Xây dựng trên mốc `v0.5.1-stable-baseline` @ commit `ff143fa` và checkpoint `v0.6.1-pre-task06b-checkpoint` @ commit `0c9a7cb`)  
-**Task vừa hoàn thành**: **TASK 06B — Critical Bugfix: NVIDIA RTX 4060 + Dummy Plug + Triple Monitor (`v0.6.2`)** (**HOÀN TẤT — `46/46` xUNIT PASS + ANDROID JUNIT/APK PASS + LIVE RTX 4060 & DUMMY PLUG `10/10` STATIC FIRST-FRAME PASS (`Drop = 0`), `5/5` DIRECT TOUCH TAPS & `10/10` SWIPE MOVES `0` WIN32=87**)
+**Cập nhật lần cuối**: `2026-12-19`  
+**Phiên bản hiện tại**: `v0.6.3` (Xây dựng trên mốc `v0.5.1-stable-baseline` @ commit `ff143fa` và checkpoint `v0.6.2-pre-task06c-checkpoint` @ commit `f48c82e`)  
+**Task vừa hoàn thành**: **TASK 06C — Critical Regression Investigation: Touch Injection, Black Screen & Zero-Touch USB Auto-Connect (`v0.6.3`)** (**HOÀN TẤT — `48/48` xUNIT PASS + C++/C# STRUCT 100% MATCH + PHASE A `A1..A4` PASS + LIVE E2E TOUCH `44/44` INJECTED (`0` ERROR) + `12/12` STATIC FIRST-FRAME PASS (`Avg 544.3 ms`) + `3/3` ZERO-BUTTON USB AUTO-CONNECT PASS (`264–767 ms`)**)
 
 ---
 
@@ -57,11 +57,17 @@
   - **`BUG-02` (`BUG-019`, P0) — Sửa triệt để màn hình đen khi Start Streaming trên desktop tĩnh**: Chứng minh 3 nguyên nhân cộng hưởng (khung đen khởi tạo `LastPresentTime == 0`, Android vứt IDR đến trước khi `Surface` tạo xong, và `NVIDIA H.264 Encoder MFT` trả `E_NOTIMPL`/`E_INVALIDARG` cho `CODECAPI_AVEncVideoForceKeyFrame`). Đã triển khai lọc khung đen + fallback GDI một lần, tái kích hoạt MFT tại chỗ đảm bảo 100% IDR trên NVIDIA, cửa sổ giao khung đầu tiên hữu hạn và bộ đệm `pendingInitialKeyframe` trên Android -> **10/10 chu kỳ Start/Stop desktop tĩnh PASS** (trung bình `838.2 ms`, không chạm chuột) + **Home -> Resume PASS**, **`Android Drop = 0`**.
   - **`BUG-03` (`BUG-020`) & `Android Drop 433` (`BUG-021`)**: Bổ sung `StreamProfile.TabS9FeRecommended` (`1920x1200 @ 60Hz`) với tự động đề xuất đúng theo model thiết bị và reset bộ đếm drop theo phiên.
 
+- [x] **Task 06C (`v0.6.3`) — Điều tra Hồi quy Chuyên sâu: Kiểm toán Binary, Native Touch E2E, Chặn Khung Đen Pointer-Only & Tự động Kết nối USB Không Cần Chạm Android**:
+  - **Phát hiện Binary Cũ Trùng Cổng & Chống Xung đột**: Xác định tiến trình giữ cổng `38451` lúc kiểm thử trước là bản `v0.6.1` (`21:53:01`) từ thư mục khác; đã gắn `FileVersion=0.6.3.0`, log đường dẫn/timestamp/PID và bắt lỗi xung đột cổng `38451` rõ ràng.
+  - **BUG-01 (`Phase A/B/D`)**: Đối chiếu C++ `<windows.h>` với C# khớp 100% (`96B`/`144B`), vượt qua `TEST A1..A4` độc lập và kiểm thử E2E thật từ màn hình tablet `SM-X510` qua USB sang `SafeWindow` trên Dummy Plug `DISPLAY2` đạt **`Received = 44, Injected = 44, FailedNative = 0, LastWin32Err = 0`**; bổ sung cảnh báo UI trung thực khi tiêm lỗi.
+  - **BUG-02**: Loại bỏ hoàn toàn khả năng nhận nhầm gói DXGI pointer-only (`LastPresentTime == 0`) làm khung đen khởi tạo khi chuột di chuyển trên màn hình chính + phản hồi `STREAM_STATS` ngay khi Android render khung đầu -> **`12/12` chu kỳ tĩnh PASS** (`Adaptive Avg = 544.3 ms`, chu kỳ 2–10 đạt `389.4 – 468.8 ms`, `Drop = 0`).
+  - **BUG-03**: Bỏ giới hạn dừng dò 20 lần trên Android, thêm tín hiệu đánh thức `singleTop` từ Windows, tự khôi phục `adb reverse` khi cắm lại cáp và giới hạn timeout `DisconnectAsync` -> tự kết nối hoàn tất chỉ bằng nút trên Windows trong **`264 – 767 ms`**.
+
 ---
 
 ## 2. Trạng thái Nghiệm thu & Hạng mục Chờ Kiểm chứng Tiếp theo
 
-- **Nghiệm thu Trải nghiệm Ngón tay Thực tế của Người dùng cho Task 06B (`v0.6.2`) trên PC RTX 4060 + 3 Màn hình + Dummy Plug + Galaxy Tab S9 FE**: **`PENDING USER VERIFICATION`** (chạm/vuốt/kéo thả bằng ngón tay thật, chuyển đổi Direct Touch <-> Trackpad, kiểm tra bằng mắt không ảnh hưởng 2 màn hình vật lý).
+- **Nghiệm thu Trải nghiệm Ngón tay Thực tế của Người dùng cho Task 06C (`v0.6.3`)** (lưu ý mở đúng bản `v0.6.3` đang chạy sẵn từ workspace hiện tại, không mở shortcut trỏ về bản cũ `v0.6.1`): **`PENDING USER VERIFICATION`**.
 - **Samsung Galaxy Tab A9 (`1340 x 800 @ 60 Hz`, USB 2.0)**: **`NOT YET VERIFIED / PENDING HARDWARE`** (hiện đang cắm Galaxy Tab S9 FE `SM-X510`).
 - **Tối ưu `GPU Zero-Readback` (`ID3D11VideoProcessor` chia sẻ trực tiếp với Async Hardware MFT)**: **`PENDING FIX`** (đang tắt an toàn qua feature flag `EnableExperimentalGpuZeroReadback = false`).
 - **Đo Độ trễ Kính-tới-Kính Tuyệt đối (End-to-End Glass-to-Glass Camera Test)**: **`NOT MEASURED`**.

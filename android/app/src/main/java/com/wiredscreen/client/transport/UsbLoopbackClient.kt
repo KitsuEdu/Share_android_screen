@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,6 +28,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -94,6 +96,9 @@ class UsbLoopbackClient(
     @Volatile
     private var activeSocket: Socket? = null
     private val lifecycleMutex = Mutex()
+    private val connectWakeSignal = Channel<Unit>(Channel.CONFLATED)
+    @Volatile
+    private var userManuallyPausedPolling = false
     private var connectionJob: Job? = null
     private var statsReporterJob: Job? = null
     private var latestDeviceSnapshotProvider: (() -> DeviceDiagnosticsSnapshot)? = null
@@ -129,6 +134,9 @@ class UsbLoopbackClient(
         },
         onLog = { msg ->
             appendLog(msg)
+        },
+        onFirstFrameRendered = { _, _ ->
+            sendImmediateStatsSnapshot()
         }
     )
 
@@ -144,12 +152,39 @@ class UsbLoopbackClient(
         requestKeyframeFromHost("User requested resync", 0L, throttle = false)
     }
 
-    fun startAutoConnect(snapshotProvider: () -> DeviceDiagnosticsSnapshot) {
+    fun startAutoConnect(userRequested: Boolean = false, snapshotProvider: () -> DeviceDiagnosticsSnapshot) {
         latestDeviceSnapshotProvider = snapshotProvider
+        if (userRequested) {
+            userManuallyPausedPolling = false
+        }
+        connectWakeSignal.trySend(Unit)
         scope.launch {
             lifecycleMutex.withLock {
-                if (connectionJob?.isActive == true) return@withLock
+                if (userManuallyPausedPolling) return@withLock
+                if (connectionJob?.isActive == true) {
+                    connectWakeSignal.trySend(Unit)
+                    return@withLock
+                }
                 connectionJob = launchAutoConnectWorker(snapshotProvider)
+            }
+        }
+    }
+
+    /**
+     * Đánh thức tức thì vòng lặp kết nối (0 ms delay) khi Windows Host vừa mở tunnel USB và gửi singleTop poke
+     * hoặc khi người dùng bấm "Kiểm tra lại kết nối". Không tạo coroutine trùng lặp.
+     */
+    fun triggerImmediateConnectAttempt(snapshotProvider: () -> DeviceDiagnosticsSnapshot) {
+        userManuallyPausedPolling = false
+        latestDeviceSnapshotProvider = snapshotProvider
+        connectWakeSignal.trySend(Unit)
+        scope.launch {
+            lifecycleMutex.withLock {
+                if (connectionJob?.isActive != true) {
+                    connectionJob = launchAutoConnectWorker(snapshotProvider)
+                } else {
+                    connectWakeSignal.trySend(Unit)
+                }
             }
         }
     }
@@ -161,13 +196,17 @@ class UsbLoopbackClient(
      */
     fun ensureConnectedAndResyncOnResume(snapshotProvider: () -> DeviceDiagnosticsSnapshot) {
         latestDeviceSnapshotProvider = snapshotProvider
+        connectWakeSignal.trySend(Unit)
         scope.launch {
             lifecycleMutex.withLock {
+                if (userManuallyPausedPolling) return@withLock
                 val activeConn = connectionJob?.isActive == true
                 if (!activeConn) {
                     connectionJob = launchAutoConnectWorker(snapshotProvider)
                 } else if (_telemetry.value.state == ClientConnectionState.CONNECTED) {
                     touchInputController.onForegroundResumed()
+                } else {
+                    connectWakeSignal.trySend(Unit)
                 }
             }
         }
@@ -175,49 +214,65 @@ class UsbLoopbackClient(
 
     private fun launchAutoConnectWorker(snapshotProvider: () -> DeviceDiagnosticsSnapshot): Job {
         return scope.launch {
-            val maxReconnectAttempts = 20
+            val backoffScheduleMs = longArrayOf(250L, 500L, 1000L, 2000L, 4000L)
             var attempt = 0
 
-            while (isActive && attempt < maxReconnectAttempts) {
+            // Task 06C (BUG-03): Duy trì tự động dò có backoff mượt (tối đa 4s/lần, 0% busy-wait, 0% spam log)
+            // suốt thời gian ứng dụng đang ở foreground để bất cứ lúc nào người dùng bấm "Kết nối USB" trên Windows
+            // (dù mở Android trước hay sau), hai thiết bị đều tự kết nối hoàn tất mà KHÔNG cần chạm nút trên tablet!
+            while (isActive && !userManuallyPausedPolling) {
+                // Xả tín hiệu wake tồn đọng trước khi bắt đầu lượt kết nối mới
+                while (connectWakeSignal.tryReceive().isSuccess) { /* drain */ }
+
                 attempt++
                 updateTelemetry {
                     it.copy(
                         state = ClientConnectionState.WAITING_FOR_USB_TUNNEL,
                         isStreamingVideo = false,
                         reconnectAttempt = attempt,
-                        statusMessage = "Đang dò ADB Reverse Tunnel tại 127.0.0.1:$port (Lần thử $attempt/$maxReconnectAttempts)..."
+                        statusMessage = "Đang tự động chờ kết nối USB từ Windows Host (127.0.0.1:$port)..."
                     )
                 }
 
                 val connectedOnce = runSingleSession(snapshotProvider())
-                if (!isActive) break
+                if (!isActive || userManuallyPausedPolling) break
 
                 // Đảm bảo xóa sạch decoder & ẩn frame cũ ngay khi phiên vừa rớt
                 videoDecoder.stopAll()
                 resetIndependentCursorState()
-                updateTelemetry {
-                    it.copy(
-                        isStreamingVideo = false,
-                        statusMessage = "Mất kết nối USB — Đang tự động kết nối lại..."
-                    )
-                }
 
                 if (connectedOnce) {
                     attempt = 0
+                    updateTelemetry {
+                        it.copy(
+                            state = ClientConnectionState.WAITING_FOR_USB_TUNNEL,
+                            isStreamingVideo = false,
+                            statusMessage = "Phiên USB vừa kết thúc — Đang tự động chờ kết nối lại..."
+                        )
+                    }
                 }
 
-                val backoffMs = min(4000L, 450L * (1L shl min(attempt, 3)))
-                delay(backoffMs)
+                val backoffIdx = (attempt - 1).coerceIn(0, backoffScheduleMs.lastIndex)
+                val backoffMs = backoffScheduleMs[backoffIdx]
+                // Chờ theo backoff nhưng thức dậy TỨC THÌ (0 ms) nếu nhận tín hiệu poke từ Windows Host hoặc onResume!
+                withTimeoutOrNull(backoffMs) {
+                    connectWakeSignal.receive()
+                }
+                if (connectWakeSignal.isEmpty) {
+                    // Nếu vừa được đánh thức bởi poke, reset nhịp backoff về nhanh (250ms) cho vài lượt kế tiếp
+                } else {
+                    attempt = 0
+                }
             }
 
-            if (isActive) {
+            if (isActive && userManuallyPausedPolling) {
                 videoDecoder.stopAll()
                 resetIndependentCursorState()
                 updateTelemetry {
                     it.copy(
                         state = ClientConnectionState.DISCONNECTED,
                         isStreamingVideo = false,
-                        statusMessage = "Đã tạm dừng tự động dò. Bấm 'Kiểm tra lại kết nối' sau khi mở Host trên PC."
+                        statusMessage = "Đã ngắt kết nối theo yêu cầu. Bấm 'Kết nối USB' trên PC hoặc 'Kiểm tra lại kết nối' để nối lại."
                     )
                 }
             }
@@ -225,6 +280,12 @@ class UsbLoopbackClient(
     }
 
     fun stopSession(userInitiated: Boolean = true) {
+        if (userInitiated) {
+            userManuallyPausedPolling = true
+        } else {
+            // Khi Activity.onStop() (tắt màn hình / sang background), dừng socket tiết kiệm pin nhưng giữ cờ để onStart/onResume tự nối lại ngay!
+            userManuallyPausedPolling = false
+        }
         scope.launch {
             lifecycleMutex.withLock {
                 statsReporterJob?.cancel()
@@ -345,6 +406,38 @@ class UsbLoopbackClient(
         }
     }
 
+    private fun sendImmediateStatsSnapshot() {
+        scope.launch {
+            val sock = activeSocket ?: return@launch
+            if (sock.isClosed || _telemetry.value.state != ClientConnectionState.CONNECTED || !_telemetry.value.isStreamingVideo) return@launch
+            val sessionId = _telemetry.value.sessionId
+            val metrics = videoDecoder.sampleMetrics()
+            val pssMb = (Debug.getPss() / 1024.0)
+            val devSnap = latestDeviceSnapshotProvider?.invoke()
+            try {
+                val statsJson = JSONObject()
+                    .put("sessionId", sessionId)
+                    .put("receivedFps", metrics.receivedFps.coerceAtLeast(1.0))
+                    .put("decodedFps", metrics.decodedFps.coerceAtLeast(1.0))
+                    .put("renderedFps", metrics.renderedFps.coerceAtLeast(1.0))
+                    .put("decoderName", metrics.decoderName)
+                    .put("isHardwareDecoder", metrics.isHardwareDecoder)
+                    .put("averageDecodeMs", metrics.averageDecodeMs)
+                    .put("queueDepth", metrics.queueDepth)
+                    .put("droppedFrames", metrics.droppedFrames)
+                    .put("appMemoryMb", pssMb)
+                    .put("batteryPercent", devSnap?.batteryPercent ?: -1)
+                    .put("batteryTempCelsius", devSnap?.batteryTempCelsius?.toDouble() ?: 0.0)
+                    .put("frameIntervalP95Ms", metrics.frameIntervalP95Ms)
+                    .put("displayRefreshHz", devSnap?.refreshRateHz?.toDouble() ?: 60.0)
+                synchronized(writeLock) {
+                    WireProtocol.writeJsonFrame(sock.getOutputStream(), WireMessageType.STREAM_STATS, nextId(), statsJson)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun startPeriodicStatsReporter(sessionId: String) {
         statsReporterJob?.cancel()
         statsReporterJob = scope.launch {
@@ -420,7 +513,7 @@ class UsbLoopbackClient(
             val authTag = WireProtocol.computeSessionProofHex(nonceHex, "AndroidClient", "CLIENT_HELLO")
             val helloJson = JSONObject()
                 .put("appName", "WiredScreen Android Client")
-                .put("appVersion", "0.6.1")
+                .put("appVersion", "0.6.3")
                 .put("role", "AndroidClient")
                 .put("protocolId", WireProtocol.PROTOCOL_IDENTIFIER)
                 .put("nonceHex", nonceHex)
