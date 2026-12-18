@@ -1,0 +1,33 @@
+{
+  "profiles": [
+    {
+      "id": "TAB_A9_TARGET",
+      "displayName": "Samsung Galaxy Tab A9 (Mục tiêu chính)",
+      "width": 1340,
+      "height": 800,
+      "fps": 60,
+      "codec": "H.264",
+      "initialBitrateBps": 15000000,
+      "hardwareEncodingPreferred": true,
+      "hardwareDecodingPreferred": true,
+      "adaptiveFps": true,
+      "lowLatency": true
+    },
+    {
+      "id": "AUTO_NATIVE",
+      "displayName": "Tự động theo thiết bị (Auto Native)",
+      "width": 0,
+      "height": 0,
+      "fps": 60,
+      "codec": "H.264",
+      "initialBitrateBps": 15000000,
+      "hardwareEncodingPreferred": true,
+      "hardwareDecodingPreferred": true,
+      "adaptiveFps": true,
+      "lowLatency": true,
+      "autoDetectResolution": true,
+      "autoDetectRefreshRate": true,
+      "safeFallbackEnabled": true
+    }
+  ]
+}

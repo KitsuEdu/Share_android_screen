@@ -1,0 +1,103 @@
+# ==================================================
+# WiredScreen — Cross-Platform .gitignore
+# ==================================================
+
+# OS & Editor / IDE Cache
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+.vs/
+.vscode/
+.idea/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+# .NET / Visual Studio / MSBuild
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+[Aa][Rr][Mm]/
+[Aa][Rr][Mm]64/
+TestResults/
+[Bb]uild[Ll]og.*
+*.VisualState.xml
+TestResult.xml
+nunit-*.xml
+*.nupkg
+*.snupkg
+project.lock.json
+project.fragment.lock.json
+artifacts/
+publish/
+
+# C++ / CMake / Native Modules
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+compile_commands.json
+.ninja_deps
+.ninja_log
+build.ninja
+cmake-build-*/
+out/
+
+# Android / Gradle / Kotlin
+.gradle/
+android/.gradle/
+android/build/
+android/app/build/
+android/captures/
+android/.externalNativeBuild/
+android/.cxx/
+android/local.properties
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Keep Gradle Wrapper JAR (explicit exception!)
+!android/gradle/wrapper/gradle-wrapper.jar
+!android/gradle/wrapper/gradle-wrapper.properties
+
+# Signing Credentials & Secrets
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+*.pfx
+*.p12
+*.pem
+*.key
+.env
+.env.*
+
+# Environment, Device-Specific, Diagnostics & Benchmarks
+*.log
+diagnostics-*.json
+diagnostics-*.txt
+benchmark-*.json
+benchmark-*.csv
+raw-benchmark/
+device-config.local.json
+appsettings.Local.json
+.tools/
+
+# Releases / Binary Outputs
+releases/*.exe
+releases/*.msi
+releases/*.zip
+releases/*.apk
+releases/.gitkeep
+!releases/README.md
