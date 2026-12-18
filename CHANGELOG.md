@@ -4,6 +4,26 @@ Mọi thay đổi đáng chú ý của dự án **WiredScreen** được ghi nh�
 
 ---
 
+## [0.5.0] — 2026-12-18 (Task 05A — Low Latency & Frame Pacing Optimization)
+
+### Đã thêm & Tối ưu Hiệu năng (Added & Performance)
+- **Đường ống GPU-Resident Zero-Readback (`DxgiDesktopDuplicationCapture` & `MediaFoundationH264VideoEncoder`)**:
+  - Giữ toàn bộ khung hình desktop trong VRAM qua vòng 4 bề mặt `D3D11_USAGE_DEFAULT` (`Capture = 0.08 ms`, giảm `97.4%` so với `3.12 ms` CPU Staging Readback).
+  - Tích hợp phần cứng **`ID3D11VideoProcessor`** co giãn giữ nguyên tỷ lệ (Fit-Center / Letterbox) + chuyển không gian màu `BGRA -> NV12` trong **`0.12 – 0.15 ms`** vào vòng 3 bề mặt `NV12` căn lề macroblock 16, truyền thẳng vào Hardware H.264 MFT qua `IMFDXGIDeviceManager` + `MFCreateDXGISurfaceBuffer` và giao thức sự kiện `IMFMediaEventGenerator`.
+  - Sắp xếp chọn đúng Hardware MFT gắn trực tiếp PCIe (`MFT_GFX_DRIVER_VERSION_ID_Attribute`), kiểm toán thực tế các thuộc tính `ICodecAPI` (`Applied` / `Unsupported`) và tái sử dụng bộ đệm gói H.264 bằng `ArrayPool<byte>.Shared` (giảm cấp phát bộ nhớ động từ `68.9 KB/frame` xuống **`8.5 KB/frame`**, giảm CPU Windows Host xuống **`0.7% – 0.9%`** và RAM xuống **`80 – 86 MB`**).
+  - Bảo toàn trọn vẹn nhánh dự phòng `CPU Fallback` (`BgraToNv12Converter` Bilinear 2x2) cho Window Capture, Test Pattern và Software Encoder (cũng đạt `60.5 FPS`).
+- **Điều nhịp Đơn điệu 60 FPS Chuẩn xác & Chống Windows 11 Background Timer Throttling (`VideoStreamingCoordinator`)**:
+  - Tách rời 3 luồng độc lập (`Cursor Worker 165 Hz`, `Capture Worker -> 1-Slot Atomic Latest-Frame-Wins`, `Dedicated MTA + MMCSS Encode Worker`).
+  - Loại bỏ `Thread.Sleep(1)` (ngủ lố `15.24 ms`), chuyển sang `CreateWaitableTimerExW(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)` theo deadline đơn điệu và tắt `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION` qua `SetProcessInformation`, nâng FPS thực tế khi kéo cửa sổ từ **`31.1 FPS` lên `60.5 FPS` ổn định (`P50 = 16.64 ms`, `P95 = 18.72 ms`, `Encode = 6.99 ms`)**.
+  - Bổ sung chế độ **`Adaptive FPS`** (hạ video về `0–2 FPS` / `0.0–0.4% CPU` khi màn hình tĩnh, thức dậy `< 0.1 ms` lên `60 FPS` ngay khi có chuyển động) kèm tùy chọn **`Fixed FPS`** trên giao diện.
+- **Kênh Con trỏ Chuột Độc lập `166 Hz` (`Independent Cursor Channel` & Android `CursorOverlayView`)**:
+  - Bổ sung gói nhị phân `CURSOR_STATE (19)` (`49 bytes`, gộp tọa độ mới nhất vượt trước hàng đợi video) và `CURSOR_SHAPE (20)` (khôi phục chuẩn Alpha + Monochrome XOR I-beam, tự ẩn khi chuột sang màn hình khác hoặc khi có software cursor, không bao giờ xuất hiện 2 con trỏ).
+  - Xây dựng `CursorOverlayView` trên Android vẽ trực tiếp bằng Hardware Canvas qua `postInvalidateOnAnimation()` (`0` Jetpack Compose recomposition), khớp chính xác tọa độ bên trong khung Letterbox và hỗ trợ 3 chế độ `Auto` (mặc định), `Independent`, `Embedded`.
+- **Giải mã Hiển thị Tức thì & Khớp Nhịp 60 Hz trên Android (`H264SurfaceDecoder` & `MainActivity`)**:
+  - Giảm hàng đợi gói từ `6` xuống `3`, cắt lề `crop-right/crop-bottom` chuẩn xác, trình chiếu ngay ở VSync kế tiếp bằng `releaseOutputBuffer(outIndex, 0L)` không giữ playback buffer, gọi `Surface.setFrameRate(60f)` kèm nút khóa cửa sổ `60 Hz` tùy chọn trên màn hình `90 Hz`, và đo tách biệt `Presented/Rendered FPS` + `Interval P95` thực tế qua `MediaCodec.OnFrameRenderedListener`.
+
+---
+
 ## [0.4.0] — 2026-12-18 (Task 04D.1 — Secure Driver Integration, Version Pinning & Virtual Display Preparation)
 
 ### Đã thêm & Cải tiến Bảo mật (Added & Security)

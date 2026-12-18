@@ -27,7 +27,11 @@ public enum WireMessageType : byte
     VideoFrame = 15,
     RequestKeyframe = 16,
     StreamStats = 17,
-    StreamError = 18
+    StreamError = 18,
+
+    // Task 05A Low-Latency Independent Cursor Extension (Binary Pure, No JSON/Base64)
+    CursorState = 19,
+    CursorShape = 20
 }
 
 [Flags]
@@ -45,6 +49,8 @@ public static class WireProtocolConstants
     public const byte Version = 1;
     public const int HeaderSize = 24;
     public const int VideoFrameSubHeaderSize = 16; // [0..7: FrameId UInt64 BE][8..15: PtsUs Int64 BE]
+    public const int CursorStatePayloadSize = 25;  // [0..3: Seq UInt32][4: Visible Byte][5..8: ShapeId UInt32][9..12: NormX Int32][13..16: NormY Int32][17..24: TsUs Int64]
+    public const int CursorShapeHeaderSize = 20;   // [0..3: ShapeId UInt32][4..7: W Int32][8..11: H Int32][12..15: HotX Int32][16..19: HotY Int32] + BGRA32 pixels
     public const int MaxPayloadSize = 4 * 1024 * 1024; // 4 MiB safety cap before allocation
     public const int DefaultLoopbackPort = 38451;
     public const string ProtocolIdentifier = "WIREDSCREEN-USB-V1";
@@ -136,7 +142,9 @@ public sealed record StreamConfigPayload(
     string EncoderName,
     bool IsHardwareEncoder,
     string SourceKind,
-    string SourceName);
+    string SourceName,
+    int SourceWidth = 0,
+    int SourceHeight = 0);
 
 public sealed record StreamStartPayload(
     string SessionId,
@@ -164,7 +172,9 @@ public sealed record StreamStatsPayload(
     long DroppedFrames,
     double AppMemoryMb,
     int BatteryPercent,
-    double BatteryTempCelsius);
+    double BatteryTempCelsius,
+    double FrameIntervalP95Ms = 0.0,
+    double DisplayRefreshHz = 60.0);
 
 public sealed record StreamErrorPayload(
     string SessionId,
@@ -230,6 +240,42 @@ public static class WireFraming
         ulong frameId = BinaryPrimitives.ReadUInt64BigEndian(payload[0..8]);
         long ptsUs = BinaryPrimitives.ReadInt64BigEndian(payload[8..16]);
         return (frameId, ptsUs);
+    }
+
+    public static void WriteCursorStatePayload(
+        Span<byte> destination,
+        uint sequenceNumber,
+        bool isVisible,
+        uint shapeId,
+        int normalizedXPermille10,
+        int normalizedYPermille10,
+        long timestampUs)
+    {
+        BinaryPrimitives.WriteUInt32BigEndian(destination[0..4], sequenceNumber);
+        destination[4] = isVisible ? (byte)1 : (byte)0;
+        BinaryPrimitives.WriteUInt32BigEndian(destination[5..9], shapeId);
+        BinaryPrimitives.WriteInt32BigEndian(destination[9..13], normalizedXPermille10);
+        BinaryPrimitives.WriteInt32BigEndian(destination[13..17], normalizedYPermille10);
+        BinaryPrimitives.WriteInt64BigEndian(destination[17..25], timestampUs);
+    }
+
+    public static byte[] EncodeCursorShapePayload(
+        uint shapeId,
+        int width,
+        int height,
+        int hotspotX,
+        int hotspotY,
+        ReadOnlySpan<byte> bgraPixels)
+    {
+        byte[] payload = new byte[WireProtocolConstants.CursorShapeHeaderSize + bgraPixels.Length];
+        Span<byte> span = payload;
+        BinaryPrimitives.WriteUInt32BigEndian(span[0..4], shapeId);
+        BinaryPrimitives.WriteInt32BigEndian(span[4..8], width);
+        BinaryPrimitives.WriteInt32BigEndian(span[8..12], height);
+        BinaryPrimitives.WriteInt32BigEndian(span[12..16], hotspotX);
+        BinaryPrimitives.WriteInt32BigEndian(span[16..20], hotspotY);
+        bgraPixels.CopyTo(span[WireProtocolConstants.CursorShapeHeaderSize..]);
+        return payload;
     }
 
     public static byte[] BuildSyntheticTestPayload(int totalBytes, uint seed, bool requestEchoBack)
@@ -328,17 +374,24 @@ public static class WireFraming
             throw new InvalidOperationException($"Khung video vượt giới hạn an toàn ({totalPayloadLen} > {WireProtocolConstants.MaxPayloadSize} bytes).");
         }
 
-        byte[] prefix = new byte[WireProtocolConstants.HeaderSize + WireProtocolConstants.VideoFrameSubHeaderSize];
-        WriteHeader(prefix.AsSpan(0, WireProtocolConstants.HeaderSize), type, flags, messageId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), (uint)totalPayloadLen);
-        WriteVideoSubHeader(prefix.AsSpan(WireProtocolConstants.HeaderSize, WireProtocolConstants.VideoFrameSubHeaderSize), frameId, ptsUs);
-
-        await stream.WriteAsync(prefix.AsMemory(), cancellationToken).ConfigureAwait(false);
-        if (!annexBData.IsEmpty)
+        int wireTotal = WireProtocolConstants.HeaderSize + totalPayloadLen;
+        byte[] pooled = System.Buffers.ArrayPool<byte>.Shared.Rent(wireTotal);
+        try
         {
-            await stream.WriteAsync(annexBData, cancellationToken).ConfigureAwait(false);
-        }
+            WriteHeader(pooled.AsSpan(0, WireProtocolConstants.HeaderSize), type, flags, messageId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), (uint)totalPayloadLen);
+            WriteVideoSubHeader(pooled.AsSpan(WireProtocolConstants.HeaderSize, WireProtocolConstants.VideoFrameSubHeaderSize), frameId, ptsUs);
+            if (!annexBData.IsEmpty)
+            {
+                annexBData.Span.CopyTo(pooled.AsSpan(WireProtocolConstants.HeaderSize + WireProtocolConstants.VideoFrameSubHeaderSize));
+            }
 
-        await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            // Gộp thành 1 lần gọi WriteAsync duy nhất với ArrayPool để giảm phân mảnh syscall TCP/ADB USB và 0 cấp phát rác GC
+            await stream.WriteAsync(pooled.AsMemory(0, wireTotal), cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(pooled);
+        }
     }
 
     public static Task WriteJsonFrameAsync<T>(Stream stream, WireMessageType type, uint messageId, T payloadObject, CancellationToken cancellationToken = default)

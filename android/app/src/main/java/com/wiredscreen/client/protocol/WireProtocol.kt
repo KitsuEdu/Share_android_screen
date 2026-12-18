@@ -33,7 +33,11 @@ enum class WireMessageType(val code: Byte) {
     VIDEO_FRAME(15),
     REQUEST_KEYFRAME(16),
     STREAM_STATS(17),
-    STREAM_ERROR(18);
+    STREAM_ERROR(18),
+
+    // Task 05A Low-Latency Independent Cursor Channel
+    CURSOR_STATE(19),
+    CURSOR_SHAPE(20);
 
     companion object {
         fun fromByte(value: Byte): WireMessageType =
@@ -54,6 +58,24 @@ data class VideoBinaryHeader(
     val presentationTimestampUs: Long
 )
 
+data class CursorStatePacket(
+    val sequenceNumber: Long,
+    val isVisible: Boolean,
+    val shapeId: Long,
+    val normalizedXPermille10: Int,
+    val normalizedYPermille10: Int,
+    val timestampUs: Long
+)
+
+data class CursorShapePacket(
+    val shapeId: Long,
+    val width: Int,
+    val height: Int,
+    val hotspotX: Int,
+    val hotspotY: Int,
+    val argbPixels: IntArray
+)
+
 data class WireFrame(
     val version: Byte,
     val type: WireMessageType,
@@ -70,6 +92,8 @@ object WireProtocol {
     const val VERSION: Byte = 1
     const val HEADER_SIZE: Int = 24
     const val VIDEO_SUBHEADER_SIZE: Int = 16
+    const val CURSOR_STATE_SIZE: Int = 25
+    const val CURSOR_SHAPE_HEADER_SIZE: Int = 20
     const val MAX_PAYLOAD_SIZE: Int = 4 * 1024 * 1024
     const val LOOPBACK_HOST: String = "127.0.0.1"
     const val DEFAULT_LOOPBACK_PORT: Int = 38451
@@ -107,6 +131,50 @@ object WireProtocol {
         val frameId = bb.long
         val ptsUs = bb.long
         return VideoBinaryHeader(frameId, ptsUs)
+    }
+
+    fun readCursorStatePacket(payload: ByteArray): CursorStatePacket {
+        if (payload.size < CURSOR_STATE_SIZE) {
+            throw IOException("Gói CURSOR_STATE quá ngắn: ${payload.size} bytes")
+        }
+        val bb = ByteBuffer.wrap(payload, 0, CURSOR_STATE_SIZE).order(ByteOrder.BIG_ENDIAN)
+        val seq = bb.int.toLong() and 0xFFFF_FFFFL
+        val visible = bb.get().toInt() != 0
+        val shapeId = bb.int.toLong() and 0xFFFF_FFFFL
+        val normX = bb.int
+        val normY = bb.int
+        val tsUs = bb.long
+        return CursorStatePacket(seq, visible, shapeId, normX, normY, tsUs)
+    }
+
+    fun readCursorShapePacket(payload: ByteArray): CursorShapePacket {
+        if (payload.size < CURSOR_SHAPE_HEADER_SIZE) {
+            throw IOException("Gói CURSOR_SHAPE quá ngắn: ${payload.size} bytes")
+        }
+        val bb = ByteBuffer.wrap(payload, 0, CURSOR_SHAPE_HEADER_SIZE).order(ByteOrder.BIG_ENDIAN)
+        val shapeId = bb.int.toLong() and 0xFFFF_FFFFL
+        val width = bb.int
+        val height = bb.int
+        val hotX = bb.int
+        val hotY = bb.int
+        val pixelCount = width * height
+        if (width <= 0 || height <= 0 || width > 256 || height > 256 || payload.size < CURSOR_SHAPE_HEADER_SIZE + pixelCount * 4) {
+            throw IOException("Kích thước bitmap CURSOR_SHAPE không hợp lệ: ${width}x${height} (${payload.size} bytes)")
+        }
+
+        // Chuyển đổi Windows BGRA32 (premultiplied/straight alpha) sang mảng Int ARGB_8888 (0xAARRGGBB) của Android Bitmap
+        val argb = IntArray(pixelCount)
+        var srcIdx = CURSOR_SHAPE_HEADER_SIZE
+        for (i in 0 until pixelCount) {
+            val b = payload[srcIdx].toInt() and 0xFF
+            val g = payload[srcIdx + 1].toInt() and 0xFF
+            val r = payload[srcIdx + 2].toInt() and 0xFF
+            val a = payload[srcIdx + 3].toInt() and 0xFF
+            argb[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+            srcIdx += 4
+        }
+
+        return CursorShapePacket(shapeId, width, height, hotX, hotY, argb)
     }
 
     fun buildSyntheticTestPayload(totalBytes: Int, seed: Long, requestEchoBack: Boolean): ByteArray {

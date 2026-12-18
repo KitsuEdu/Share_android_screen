@@ -23,7 +23,9 @@ public interface IDisplayProvider
 }
 
 /// <summary>
-/// Khung hình BGRA32 thu nhận được từ nguồn hình ảnh (sử dụng bộ đệm tái sử dụng không ghi ra đĩa).
+/// Khung hình thu nhận được từ nguồn hình ảnh:
+/// - Nếu nguồn hỗ trợ GPU-resident D3D11 (<see cref="GpuTexturePtr"/> != 0), encoder có thể dùng trực tiếp trên GPU qua D3D11 VideoProcessor mà không cần readback CPU!
+/// - Nếu là nguồn CPU hoặc fallback, dữ liệu nằm trong bộ đệm tái sử dụng <see cref="Buffer"/> (không cấp phát mỗi frame, không ghi ra đĩa).
 /// </summary>
 public sealed class CapturedBgraFrame
 {
@@ -35,6 +37,9 @@ public sealed class CapturedBgraFrame
     public required ulong FrameIndex { get; init; }
     public required double CaptureDurationMs { get; init; }
     public bool IsDuplicateIdleFrame { get; init; }
+    public nint GpuDevicePtr { get; init; }
+    public nint GpuTexturePtr { get; init; }
+    public bool HasDesktopPixelUpdate { get; init; } = true;
 }
 
 /// <summary>
@@ -45,9 +50,20 @@ public interface IScreenCapture : IDisposable
     string EngineName { get; }
     int SourceWidth { get; }
     int SourceHeight { get; }
+    nint SharedD3D11DevicePtr => 0;
+    bool SupportsIndependentCursor => false;
+
+    void ConfigureCursorMode(CursorTransportMode mode) { }
+
+    bool TryPollIndependentCursor(out IndependentCursorState? state, out IndependentCursorShape? newShape)
+    {
+        state = null;
+        newShape = null;
+        return false;
+    }
 
     /// <summary>
-    /// Thu nhận khung hình mới. Trả về <c>null</c> nếu màn hình hoàn toàn tĩnh trong khoảng <paramref name="timeoutMs"/>
+    /// Thu nhận khung hình mới. Trả về <c>false</c> nếu màn hình hoàn toàn tĩnh trong khoảng <paramref name="timeoutMs"/>
     /// để tránh vòng lặp chiếm CPU và tránh mã hóa lại khung trùng lặp không cần thiết.
     /// </summary>
     bool TryCaptureNextFrame(int timeoutMs, out CapturedBgraFrame? frame);
@@ -65,6 +81,8 @@ public sealed class EncodedH264AccessUnit
     public required bool IsKeyframe { get; init; }
     public required bool IsCodecConfig { get; init; }
     public required double EncodeDurationMs { get; init; }
+    public double ScaleConvertDurationMs { get; init; }
+    public Action? ReturnBufferCallback { get; init; }
 }
 
 /// <summary>
@@ -83,6 +101,7 @@ public interface IVideoEncoder : IDisposable
     string Name { get; }
     EncoderVendor Vendor { get; }
     bool IsHardwareAccelerated { get; }
+    bool IsGpuSurfacePipelineActive => false;
     int TargetWidth { get; }
     int TargetHeight { get; }
     int CodedWidth { get; }
@@ -120,6 +139,8 @@ public interface ITransport : IAsyncDisposable
     Task SendControlMessageAsync<T>(WireMessageType type, T payload, CancellationToken cancellationToken = default);
     Task SendCodecConfigAsync(ulong streamGeneration, ReadOnlyMemory<byte> annexBSpsPps, long ptsUs, CancellationToken cancellationToken = default);
     bool TryEnqueueVideoFrame(EncodedH264AccessUnit unit);
+    void EnqueueCursorState(IndependentCursorState state) { }
+    void EnqueueCursorShape(IndependentCursorShape shape) { }
     void ClearVideoQueue();
     Task<double> MeasurePingAsync(CancellationToken cancellationToken = default);
     Task<UsbBenchmarkResult> RunSyntheticBenchmarkAsync(int pingSamples = 20, int payloadBytes = 262_144, int blockCount = 16, CancellationToken cancellationToken = default);

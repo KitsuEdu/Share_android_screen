@@ -21,15 +21,18 @@ namespace WiredScreen.Transport.Usb;
 /// </summary>
 public sealed class AdbReverseLoopbackTransport : ITransport
 {
-    public const int MaxVideoQueueCapacity = 3;
+    public const int MaxVideoQueueCapacity = 2;
 
     private readonly AdbClient? _adbClient;
     private readonly int _remoteAndroidPort;
     private readonly int _requestedLocalPort;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
+    private readonly SemaphoreSlim _cursorSignal = new(0, int.MaxValue);
     private readonly ConcurrentDictionary<uint, TaskCompletionSource<WireFrame>> _pendingRequests = new();
     private readonly ConcurrentQueue<(int Length, uint Crc32, bool Valid)> _incomingClientTestBlocks = new();
+    private readonly ConcurrentQueue<IndependentCursorShape> _pendingCursorShapes = new();
 
+    private IndependentCursorState? _latestCursorState;
     private Channel<EncodedH264AccessUnit>? _videoChannel;
     private int _pendingVideoFrames;
     private long _totalBytesSent;
@@ -116,8 +119,8 @@ public sealed class AdbReverseLoopbackTransport : ITransport
             {
                 incoming = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
                 incoming.NoDelay = true;
-                incoming.ReceiveBufferSize = 1024 * 1024;
-                incoming.SendBufferSize = 1024 * 1024;
+                incoming.ReceiveBufferSize = 256 * 1024;
+                incoming.SendBufferSize = 256 * 1024;
 
                 var remoteEp = incoming.Client.RemoteEndPoint as IPEndPoint;
                 if (remoteEp is null || !IPAddress.IsLoopback(remoteEp.Address))
@@ -195,7 +198,7 @@ public sealed class AdbReverseLoopbackTransport : ITransport
         var ack = new HelloAckPayload(
             Accepted: true,
             SessionId: sessionId,
-            HostAppVersion: "0.3.0",
+            HostAppVersion: "0.5.0",
             ClientNonceEchoHex: hello.NonceHex,
             AuthProofHex: hostProof,
             SelectedProfileId: _activeProfile.Id,
@@ -236,6 +239,7 @@ public sealed class AdbReverseLoopbackTransport : ITransport
         await SendJsonInternalAsync(WireMessageType.Capabilities, NextId(), hostCaps, ct).ConfigureAwait(false);
 
         using var clientSessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task cursorSenderTask = Task.Run(() => DrainCursorUpdatesLoopAsync(clientSessionCts.Token));
         Task videoSenderTask = Task.Run(() => DrainVideoChannelLoopAsync(clientSessionCts.Token));
         Task heartbeatTask = Task.Run(() => HeartbeatLoopAsync(clientSessionCts.Token));
 
@@ -260,6 +264,7 @@ public sealed class AdbReverseLoopbackTransport : ITransport
             ClearVideoQueue();
             _videoChannel?.Writer.TryComplete();
 
+            try { await cursorSenderTask.ConfigureAwait(false); } catch { }
             try { await videoSenderTask.ConfigureAwait(false); } catch { }
             try { await heartbeatTask.ConfigureAwait(false); } catch { }
 
@@ -308,8 +313,44 @@ public sealed class AdbReverseLoopbackTransport : ITransport
         return false;
     }
 
+    public void EnqueueCursorShape(IndependentCursorShape shape)
+    {
+        if (!IsClientAuthenticated)
+        {
+            return;
+        }
+
+        // Giới hạn tối đa 4 hình dạng đang chờ để tránh tích lũy
+        while (_pendingCursorShapes.Count >= 4 && _pendingCursorShapes.TryDequeue(out _))
+        {
+        }
+
+        _pendingCursorShapes.Enqueue(shape);
+        _cursorSignal.Release();
+    }
+
+    public void EnqueueCursorState(IndependentCursorState state)
+    {
+        if (!IsClientAuthenticated)
+        {
+            return;
+        }
+
+        // Gộp (coalesce) mọi cập nhật tọa độ chuột cũ chưa kịp gửi, chỉ giữ duy nhất tọa độ mới nhất!
+        IndependentCursorState? prev = Interlocked.Exchange(ref _latestCursorState, state);
+        if (prev is null)
+        {
+            _cursorSignal.Release();
+        }
+    }
+
     public void ClearVideoQueue()
     {
+        Interlocked.Exchange(ref _latestCursorState, null);
+        while (_pendingCursorShapes.TryDequeue(out _))
+        {
+        }
+
         Channel<EncodedH264AccessUnit>? ch = _videoChannel;
         if (ch is null)
         {
@@ -317,12 +358,97 @@ public sealed class AdbReverseLoopbackTransport : ITransport
             return;
         }
 
-        while (ch.Reader.TryRead(out _))
+        while (ch.Reader.TryRead(out EncodedH264AccessUnit? dropped))
         {
+            dropped.ReturnBufferCallback?.Invoke();
             int after = Interlocked.Decrement(ref _pendingVideoFrames);
             if (after < 0)
             {
                 Interlocked.Exchange(ref _pendingVideoFrames, 0);
+            }
+        }
+    }
+
+    private async Task FlushPendingCursorPacketsInlineAsync(NetworkStream stream, CancellationToken ct)
+    {
+        while (_pendingCursorShapes.TryDequeue(out IndependentCursorShape? shape))
+        {
+            byte[] shapePayload = WireFraming.EncodeCursorShapePayload(
+                shape.ShapeId,
+                shape.Width,
+                shape.Height,
+                shape.HotspotX,
+                shape.HotspotY,
+                shape.BgraPixels);
+
+            uint msgId = NextId();
+            int totalWire = WireProtocolConstants.HeaderSize + shapePayload.Length;
+            byte[] wireBuf = System.Buffers.ArrayPool<byte>.Shared.Rent(totalWire);
+            try
+            {
+                WireFraming.WriteHeader(wireBuf.AsSpan(0, WireProtocolConstants.HeaderSize), WireMessageType.CursorShape, 0, msgId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), (uint)shapePayload.Length);
+                shapePayload.CopyTo(wireBuf.AsSpan(WireProtocolConstants.HeaderSize));
+                await stream.WriteAsync(wireBuf.AsMemory(0, totalWire), ct).ConfigureAwait(false);
+                Interlocked.Add(ref _totalBytesSent, totalWire);
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(wireBuf);
+            }
+        }
+
+        IndependentCursorState? cursor = Interlocked.Exchange(ref _latestCursorState, null);
+        if (cursor is not null)
+        {
+            uint msgId = NextId();
+            const int totalWire = WireProtocolConstants.HeaderSize + WireProtocolConstants.CursorStatePayloadSize;
+            byte[] wireBuf = System.Buffers.ArrayPool<byte>.Shared.Rent(totalWire);
+            try
+            {
+                WireFraming.WriteHeader(wireBuf.AsSpan(0, WireProtocolConstants.HeaderSize), WireMessageType.CursorState, 0, msgId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), WireProtocolConstants.CursorStatePayloadSize);
+                WireFraming.WriteCursorStatePayload(
+                    wireBuf.AsSpan(WireProtocolConstants.HeaderSize, WireProtocolConstants.CursorStatePayloadSize),
+                    cursor.SequenceNumber,
+                    cursor.IsVisible,
+                    cursor.ShapeId,
+                    cursor.NormalizedXPermille10,
+                    cursor.NormalizedYPermille10,
+                    cursor.TimestampUs);
+                await stream.WriteAsync(wireBuf.AsMemory(0, totalWire), ct).ConfigureAwait(false);
+                Interlocked.Add(ref _totalBytesSent, totalWire);
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(wireBuf);
+            }
+        }
+    }
+
+    private async Task DrainCursorUpdatesLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            await _cursorSignal.WaitAsync(ct).ConfigureAwait(false);
+
+            NetworkStream? stream = _activeStream;
+            if (stream is null || !IsClientAuthenticated)
+            {
+                continue;
+            }
+
+            if (_latestCursorState is null && _pendingCursorShapes.IsEmpty)
+            {
+                continue;
+            }
+
+            await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                await FlushPendingCursorPacketsInlineAsync(stream, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                _writeLock.Release();
             }
         }
     }
@@ -339,39 +465,52 @@ public sealed class AdbReverseLoopbackTransport : ITransport
         {
             while (ch.Reader.TryRead(out EncodedH264AccessUnit? unit))
             {
-                int rem = Interlocked.Decrement(ref _pendingVideoFrames);
-                if (rem < 0)
-                {
-                    Interlocked.Exchange(ref _pendingVideoFrames, 0);
-                }
-
-                NetworkStream? stream = _activeStream;
-                if (stream is null || !IsClientAuthenticated)
-                {
-                    continue;
-                }
-
-                ushort flags = unit.IsKeyframe ? (ushort)VideoFrameFlags.Keyframe : (ushort)VideoFrameFlags.None;
-                uint msgId = NextId();
-
-                await _writeLock.WaitAsync(ct).ConfigureAwait(false);
                 try
                 {
-                    await WireFraming.WriteVideoBinaryFrameAsync(
-                        stream,
-                        WireMessageType.VideoFrame,
-                        msgId,
-                        flags,
-                        unit.FrameId,
-                        unit.PresentationTimestampUs,
-                        unit.Data.AsMemory(0, unit.Length),
-                        ct).ConfigureAwait(false);
+                    int rem = Interlocked.Decrement(ref _pendingVideoFrames);
+                    if (rem < 0)
+                    {
+                        Interlocked.Exchange(ref _pendingVideoFrames, 0);
+                    }
 
-                    Interlocked.Add(ref _totalBytesSent, WireProtocolConstants.HeaderSize + WireProtocolConstants.VideoFrameSubHeaderSize + unit.Length);
+                    NetworkStream? stream = _activeStream;
+                    if (stream is null || !IsClientAuthenticated)
+                    {
+                        continue;
+                    }
+
+                    ushort flags = unit.IsKeyframe ? (ushort)VideoFrameFlags.Keyframe : (ushort)VideoFrameFlags.None;
+                    uint msgId = NextId();
+
+                    await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+                    try
+                    {
+                        // Ưu tiên đẩy ngay gói con trỏ chuột (chỉ 49 byte) lên trước khối dữ liệu video lớn để chuột không bao giờ bị kẹt!
+                        if (_latestCursorState is not null || !_pendingCursorShapes.IsEmpty)
+                        {
+                            await FlushPendingCursorPacketsInlineAsync(stream, ct).ConfigureAwait(false);
+                        }
+
+                        await WireFraming.WriteVideoBinaryFrameAsync(
+                            stream,
+                            WireMessageType.VideoFrame,
+                            msgId,
+                            flags,
+                            unit.FrameId,
+                            unit.PresentationTimestampUs,
+                            unit.Data.AsMemory(0, unit.Length),
+                            ct).ConfigureAwait(false);
+
+                        Interlocked.Add(ref _totalBytesSent, WireProtocolConstants.HeaderSize + WireProtocolConstants.VideoFrameSubHeaderSize + unit.Length);
+                    }
+                    finally
+                    {
+                        _writeLock.Release();
+                    }
                 }
                 finally
                 {
-                    _writeLock.Release();
+                    unit.ReturnBufferCallback?.Invoke();
                 }
             }
         }

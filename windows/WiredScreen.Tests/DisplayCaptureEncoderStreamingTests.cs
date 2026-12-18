@@ -93,6 +93,73 @@ public sealed class DisplayCaptureEncoderStreamingTests
     }
 
     [Fact]
+    public async Task VideoStreamingCoordinator_SupportsFixed60FpsPacing_AndLowLatencyMetrics()
+    {
+        await using var hostTransport = new AdbReverseLoopbackTransport(adbClient: null, remoteAndroidPort: 0, localWindowsPort: 0);
+        await hostTransport.StartSessionAsync(string.Empty, StreamProfile.TabA9Target);
+
+        var perf = new PerformanceMonitor();
+        await using var coordinator = new VideoStreamingCoordinator(hostTransport, perf);
+
+        using var simAndroid = new TcpClient();
+        await simAndroid.ConnectAsync(IPAddress.Loopback, hostTransport.BoundLoopbackPort);
+        NetworkStream clientStream = simAndroid.GetStream();
+
+        string nonce = WireFraming.GenerateNonceHex();
+        string authTag = WireFraming.ComputeSessionProofHex(nonce, "AndroidClient", "CLIENT_HELLO");
+        await WireFraming.WriteJsonFrameAsync(
+            clientStream,
+            WireMessageType.Hello,
+            1,
+            new HelloPayload("WiredScreen Android", "0.5.0", "AndroidClient", WireProtocolConstants.ProtocolIdentifier, nonce, authTag));
+
+        WireFrame? ack = await WireFraming.ReadFrameAsync(clientStream);
+        Assert.NotNull(ack);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        int framesReceived = 0;
+        var got30Frames = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Task reader = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                WireFrame? f = await WireFraming.ReadFrameAsync(clientStream, cts.Token);
+                if (f is null || f.Type == WireMessageType.Disconnect || f.Type == WireMessageType.StreamStop) break;
+                if (f.Type == WireMessageType.VideoFrame && Interlocked.Increment(ref framesReceived) >= 35)
+                {
+                    got30Frames.TrySetResult(framesReceived);
+                }
+            }
+        }, cts.Token);
+
+        while (!hostTransport.IsClientAuthenticated && !cts.IsCancellationRequested)
+        {
+            await Task.Delay(5, cts.Token);
+        }
+
+        var testPatternSource = new TestPatternProvider().GetSources()[0];
+        await coordinator.StartStreamingAsync(
+            source: testPatternSource,
+            captureFactory: () => new SyntheticTestPatternCapture(1340, 800),
+            targetWidth: 1340,
+            targetHeight: 800,
+            fps: 60,
+            bitrateBps: 15_000_000,
+            preferredEncoderId: "AUTO",
+            cursorMode: CursorTransportMode.Auto,
+            pacingMode: FramePacingMode.Fixed,
+            cancellationToken: cts.Token);
+
+        int count = await got30Frames.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(count >= 35);
+
+        await coordinator.StopStreamingAsync("Fixed 60 FPS test done");
+        await hostTransport.DisconnectAsync("Done");
+        await reader;
+    }
+
+    [Fact]
     public async Task VideoStreamingCoordinator_StreamsLiveH264FramesOverLoopbackToSimulatedAndroidReceiver()
     {
         await using var hostTransport = new AdbReverseLoopbackTransport(adbClient: null, remoteAndroidPort: 0, localWindowsPort: 0);

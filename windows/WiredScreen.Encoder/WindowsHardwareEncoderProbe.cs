@@ -427,7 +427,18 @@ public sealed class WindowsHardwareEncoderProbe : IVideoEncoderProbe
         }
         finally
         {
-            activate.ShutdownObject();
+            try
+            {
+                mft.ProcessMessage(0x10000002 /* MFT_MESSAGE_NOTIFY_END_OF_STREAM */, IntPtr.Zero);
+                mft.ProcessMessage(0x10000001 /* MFT_MESSAGE_NOTIFY_END_STREAMING */, IntPtr.Zero);
+                mft.ProcessMessage(0x00000000 /* MFT_MESSAGE_COMMAND_FLUSH */, IntPtr.Zero);
+            }
+            catch
+            {
+            }
+
+            try { activate.ShutdownObject(); } catch { }
+            try { Marshal.ReleaseComObject(mft); } catch { }
         }
     }
 

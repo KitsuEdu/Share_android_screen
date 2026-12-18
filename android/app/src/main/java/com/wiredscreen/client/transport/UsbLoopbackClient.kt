@@ -6,6 +6,8 @@ import com.wiredscreen.client.decoder.DecoderMetricsSnapshot
 import com.wiredscreen.client.decoder.H264SurfaceDecoder
 import com.wiredscreen.client.decoder.RemoteStreamConfig
 import com.wiredscreen.client.diagnostics.DeviceDiagnosticsSnapshot
+import com.wiredscreen.client.protocol.CursorShapePacket
+import com.wiredscreen.client.protocol.CursorStatePacket
 import com.wiredscreen.client.protocol.VideoFrameFlags
 import com.wiredscreen.client.protocol.WireFrame
 import com.wiredscreen.client.protocol.WireMessageType
@@ -22,10 +24,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.min
 
@@ -46,7 +51,9 @@ data class ClientSessionTelemetry(
     val isStreamingVideo: Boolean = false,
     val streamWidth: Int = 1340,
     val streamHeight: Int = 800,
-    val streamFps: Int = 30,
+    val sourceWidth: Int = 1920,
+    val sourceHeight: Int = 1080,
+    val streamFps: Int = 60,
     val hostEncoderName: String = "—",
     val streamSourceName: String = "—",
     val decoderMetrics: DecoderMetricsSnapshot = DecoderMetricsSnapshot(),
@@ -78,6 +85,28 @@ class UsbLoopbackClient(
     private var connectionJob: Job? = null
     private var statsReporterJob: Job? = null
     private var latestDeviceSnapshotProvider: (() -> DeviceDiagnosticsSnapshot)? = null
+
+    private val cachedCursorShapes = ConcurrentHashMap<Long, CursorShapePacket>()
+
+    @Volatile
+    private var latestCursorState: CursorStatePacket? = null
+
+    @Volatile
+    private var cursorOverlaySink: CursorOverlaySink? = null
+
+    interface CursorOverlaySink {
+        fun onCursorShape(packet: CursorShapePacket)
+        fun onCursorState(packet: CursorStatePacket)
+        fun onCursorReset()
+    }
+
+    fun attachCursorOverlaySink(sink: CursorOverlaySink?) {
+        cursorOverlaySink = sink
+        if (sink != null) {
+            cachedCursorShapes.values.forEach { sink.onCursorShape(it) }
+            latestCursorState?.let { sink.onCursorState(it) }
+        }
+    }
 
     private val videoDecoder = H264SurfaceDecoder(
         onRequestKeyframe = { reason, lastFrameId ->
@@ -127,6 +156,7 @@ class UsbLoopbackClient(
 
                 // Đảm bảo xóa sạch decoder & ẩn frame cũ ngay khi phiên vừa rớt
                 videoDecoder.stopAll()
+                resetIndependentCursorState()
                 updateTelemetry {
                     it.copy(
                         isStreamingVideo = false,
@@ -144,6 +174,7 @@ class UsbLoopbackClient(
 
             if (isActive) {
                 videoDecoder.stopAll()
+                resetIndependentCursorState()
                 updateTelemetry {
                     it.copy(
                         state = ClientConnectionState.DISCONNECTED,
@@ -160,6 +191,7 @@ class UsbLoopbackClient(
             statsReporterJob?.cancel()
             statsReporterJob = null
             videoDecoder.stopAll()
+            resetIndependentCursorState()
 
             val sock = activeSocket
             if (userInitiated && sock != null && sock.isConnected && !sock.isClosed) {
@@ -262,6 +294,7 @@ class UsbLoopbackClient(
                 val devSnap = latestDeviceSnapshotProvider?.invoke()
                 val batPct = devSnap?.batteryPercent ?: -1
                 val batTemp = devSnap?.batteryTempCelsius?.toDouble() ?: 0.0
+                val refreshHz = devSnap?.refreshRateHz?.toDouble() ?: 60.0
 
                 updateTelemetry {
                     it.copy(
@@ -286,6 +319,8 @@ class UsbLoopbackClient(
                             .put("appMemoryMb", pssMb)
                             .put("batteryPercent", batPct)
                             .put("batteryTempCelsius", batTemp)
+                            .put("frameIntervalP95Ms", metrics.frameIntervalP95Ms)
+                            .put("displayRefreshHz", refreshHz)
 
                         synchronized(writeLock) {
                             WireProtocol.writeJsonFrame(sock.getOutputStream(), WireMessageType.STREAM_STATS, nextId(), statsJson)
@@ -302,8 +337,8 @@ class UsbLoopbackClient(
         val socket = Socket()
         try {
             socket.tcpNoDelay = true
-            socket.receiveBufferSize = 1024 * 1024
-            socket.sendBufferSize = 1024 * 1024
+            socket.receiveBufferSize = 256 * 1024
+            socket.sendBufferSize = 128 * 1024
             socket.connect(InetSocketAddress(WireProtocol.LOOPBACK_HOST, port), 2000)
             socket.soTimeout = 0
             activeSocket = socket
@@ -315,14 +350,14 @@ class UsbLoopbackClient(
                 )
             }
 
-            val input = socket.getInputStream()
-            val output = socket.getOutputStream()
+            val input = BufferedInputStream(socket.getInputStream(), 128 * 1024)
+            val output = BufferedOutputStream(socket.getOutputStream(), 32 * 1024)
 
             val nonceHex = WireProtocol.generateNonceHex()
             val authTag = WireProtocol.computeSessionProofHex(nonceHex, "AndroidClient", "CLIENT_HELLO")
             val helloJson = JSONObject()
                 .put("appName", "WiredScreen Android Client")
-                .put("appVersion", "0.3.0")
+                .put("appVersion", "0.5.0")
                 .put("role", "AndroidClient")
                 .put("protocolId", WireProtocol.PROTOCOL_IDENTIFIER)
                 .put("nonceHex", nonceHex)
@@ -408,6 +443,7 @@ class UsbLoopbackClient(
             statsReporterJob?.cancel()
             statsReporterJob = null
             videoDecoder.stopAll()
+            resetIndependentCursorState()
             closeSocketQuietly()
         }
 
@@ -444,26 +480,32 @@ class UsbLoopbackClient(
 
             WireMessageType.STREAM_CONFIG -> {
                 val j = JSONObject(frame.payloadUtf8())
+                val w = j.optInt("width", 1340)
+                val h = j.optInt("height", 800)
                 val cfg = RemoteStreamConfig(
                     sessionId = j.optString("sessionId", ""),
                     streamGeneration = j.optLong("streamGeneration", 1L),
-                    width = j.optInt("width", 1340),
-                    height = j.optInt("height", 800),
-                    codedWidth = j.optInt("codedWidth", j.optInt("width", 1340)),
-                    codedHeight = j.optInt("codedHeight", j.optInt("height", 800)),
-                    fps = j.optInt("fps", 30),
+                    width = w,
+                    height = h,
+                    codedWidth = j.optInt("codedWidth", w),
+                    codedHeight = j.optInt("codedHeight", h),
+                    fps = j.optInt("fps", 60),
                     bitrateBps = j.optInt("bitrateBps", 15_000_000),
                     hostEncoderName = j.optString("encoderName", "H.264"),
                     hostIsHardwareEncoder = j.optBoolean("isHardwareEncoder", true),
                     sourceKind = j.optString("sourceKind", ""),
-                    sourceName = j.optString("sourceName", "Windows Display")
+                    sourceName = j.optString("sourceName", "Windows Display"),
+                    sourceWidth = j.optInt("sourceWidth", w),
+                    sourceHeight = j.optInt("sourceHeight", h)
                 )
                 videoDecoder.updateStreamConfig(cfg)
-                appendLog("Nhận cấu hình Video: ${cfg.width}x${cfg.height} @ ${cfg.fps}fps (${cfg.hostEncoderName}) từ '${cfg.sourceName}'.")
+                appendLog("Nhận cấu hình Video: ${cfg.width}x${cfg.height} (Nguồn ${cfg.sourceWidth}x${cfg.sourceHeight}) @ ${cfg.fps}fps (${cfg.hostEncoderName}) từ '${cfg.sourceName}'.")
                 updateTelemetry {
                     it.copy(
                         streamWidth = cfg.width,
                         streamHeight = cfg.height,
+                        sourceWidth = cfg.sourceWidth,
+                        sourceHeight = cfg.sourceHeight,
                         streamFps = cfg.fps,
                         hostEncoderName = "${cfg.hostEncoderName} (${if (cfg.hostIsHardwareEncoder) "HW" else "SW"})",
                         streamSourceName = cfg.sourceName
@@ -485,11 +527,31 @@ class UsbLoopbackClient(
                 val reason = runCatching { JSONObject(frame.payloadUtf8()).optString("reason") }.getOrDefault("")
                 appendLog("Windows dừng phát hình: $reason")
                 videoDecoder.stopAll()
+                resetIndependentCursorState()
                 updateTelemetry {
                     it.copy(
                         isStreamingVideo = false,
                         statusMessage = "Đã dừng phát hình — Sẵn sàng chờ luồng video tiếp theo"
                     )
+                }
+            }
+
+            WireMessageType.CURSOR_SHAPE -> {
+                if (frame.payload.size >= WireProtocol.CURSOR_SHAPE_HEADER_SIZE) {
+                    val shape = WireProtocol.readCursorShapePacket(frame.payload)
+                    if (cachedCursorShapes.size > 24) {
+                        cachedCursorShapes.clear()
+                    }
+                    cachedCursorShapes[shape.shapeId] = shape
+                    cursorOverlaySink?.onCursorShape(shape)
+                }
+            }
+
+            WireMessageType.CURSOR_STATE -> {
+                if (frame.payload.size >= WireProtocol.CURSOR_STATE_SIZE) {
+                    val state = WireProtocol.readCursorStatePacket(frame.payload)
+                    latestCursorState = state
+                    cursorOverlaySink?.onCursorState(state)
                 }
             }
 
@@ -556,6 +618,7 @@ class UsbLoopbackClient(
                 val reason = runCatching { JSONObject(frame.payloadUtf8()).optString("reason") }.getOrDefault("")
                 appendLog("Windows Host đóng phiên kết nối: $reason")
                 videoDecoder.stopAll()
+                resetIndependentCursorState()
                 closeSocketQuietly()
             }
 
@@ -574,6 +637,11 @@ class UsbLoopbackClient(
         } catch (_: Exception) {
         }
         activeSocket = null
+    }
+
+    private fun resetIndependentCursorState() {
+        latestCursorState = null
+        cursorOverlaySink?.onCursorReset()
     }
 
     private fun nextId(): Long = msgIdCounter.getAndIncrement()

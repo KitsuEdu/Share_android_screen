@@ -147,6 +147,78 @@ public sealed class ProtocolAndTransportTests
         Assert.True(report.RecommendedEncoder!.CanEncodeTargetFrame);
     }
 
+    [Fact]
+    public async Task PriorityCursorChannel_CoalescesStalePositions_AndDeliversBinaryCursorShapeAndState()
+    {
+        await using var hostTransport = new AdbReverseLoopbackTransport(adbClient: null, remoteAndroidPort: 0, localWindowsPort: 0);
+        await hostTransport.StartSessionAsync(string.Empty, StreamProfile.TabA9Target);
+
+        using var simAndroid = new TcpClient();
+        await simAndroid.ConnectAsync(IPAddress.Loopback, hostTransport.BoundLoopbackPort);
+        NetworkStream clientStream = simAndroid.GetStream();
+
+        string nonce = WireFraming.GenerateNonceHex();
+        string authTag = WireFraming.ComputeSessionProofHex(nonce, "AndroidClient", "CLIENT_HELLO");
+        await WireFraming.WriteJsonFrameAsync(
+            clientStream,
+            WireMessageType.Hello,
+            1,
+            new HelloPayload("WiredScreen Android", "0.5.0", "AndroidClient", WireProtocolConstants.ProtocolIdentifier, nonce, authTag));
+
+        WireFrame? ack = await WireFraming.ReadFrameAsync(clientStream);
+        Assert.NotNull(ack);
+        Assert.Equal(WireMessageType.HelloAck, ack!.Type);
+
+        while (!hostTransport.IsClientAuthenticated)
+        {
+            await Task.Delay(5);
+        }
+
+        byte[] cursorPixels = new byte[16 * 16 * 4];
+        cursorPixels[0] = 0xFF;
+        cursorPixels[3] = 0xFF;
+
+        hostTransport.EnqueueCursorShape(new IndependentCursorShape(0xABCD_1234u, 16, 16, 2, 3, cursorPixels));
+        for (uint seq = 1; seq <= 10; seq++)
+        {
+            hostTransport.EnqueueCursorState(new IndependentCursorState(seq, IsVisible: true, 0xABCD_1234u, (int)(seq * 500), (int)(seq * 400), seq * 1000L));
+        }
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        WireFrame? gotShape = null;
+        WireFrame? gotLatestState = null;
+
+        while (!cts.IsCancellationRequested && (gotShape is null || gotLatestState is null))
+        {
+            WireFrame? frame = await WireFraming.ReadFrameAsync(clientStream, cts.Token);
+            Assert.NotNull(frame);
+            if (frame!.Type == WireMessageType.CursorShape)
+            {
+                gotShape = frame;
+            }
+            else if (frame.Type == WireMessageType.CursorState)
+            {
+                uint seq = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(frame.Payload.AsSpan(0, 4));
+                if (seq == 10u)
+                {
+                    gotLatestState = frame;
+                }
+            }
+        }
+
+        Assert.NotNull(gotShape);
+        Assert.Equal(WireProtocolConstants.CursorShapeHeaderSize + cursorPixels.Length, gotShape!.Payload.Length);
+        Assert.Equal(0xABCD_1234u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(gotShape.Payload.AsSpan(0, 4)));
+
+        Assert.NotNull(gotLatestState);
+        Assert.Equal(WireProtocolConstants.CursorStatePayloadSize, gotLatestState!.Payload.Length);
+        Assert.Equal((byte)1, gotLatestState.Payload[4]);
+        Assert.Equal(5000, System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(gotLatestState.Payload.AsSpan(9, 4)));
+        Assert.Equal(4000, System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(gotLatestState.Payload.AsSpan(13, 4)));
+
+        await hostTransport.DisconnectAsync("Cursor test done");
+    }
+
     private sealed class FragmentedReadMemoryStream : Stream
     {
         private readonly byte[] _data;

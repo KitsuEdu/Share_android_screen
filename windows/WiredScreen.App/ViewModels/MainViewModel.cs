@@ -86,6 +86,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private FpsOption _selectedFps;
     private BitrateOption _selectedBitrate;
     private EncoderSelectionOption _selectedEncoderOption;
+    private CursorModeOption _selectedCursorModeOption;
+    private FramePacingOption _selectedFramePacingOption;
 
     private string _adbStatusText = "Đang kiểm tra ADB...";
     private string _gpuInfoText = "Đang kiểm tra GPU...";
@@ -145,6 +147,19 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         new("AUTO", "Tự động ưu tiên Phần cứng (Auto Hardware)", IsAuto: true, IsHardware: true, EncoderVendor.Unavailable)
     ];
 
+    public ObservableCollection<CursorModeOption> CursorModeOptions { get; } =
+    [
+        new("Tự động (Auto — Độc lập độ trễ thấp)", CursorTransportMode.Auto),
+        new("Con trỏ độc lập (Independent Overlay)", CursorTransportMode.Independent),
+        new("Ghép trong Video (Embedded Fallback)", CursorTransportMode.Embedded)
+    ];
+
+    public ObservableCollection<FramePacingOption> FramePacingOptions { get; } =
+    [
+        new("Adaptive FPS (0% khi tĩnh / 60 FPS tức thì)", FramePacingMode.Adaptive),
+        new("Fixed FPS (Cố định tốc độ để Benchmark)", FramePacingMode.Fixed)
+    ];
+
     public RelayCommand RefreshDevicesCommand { get; }
     public RelayCommand RefreshDisplaysCommand { get; }
     public RelayCommand OpenTestWindowCommand { get; }
@@ -177,6 +192,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         _selectedFps = FpsOptions[2];               // 60 FPS mục tiêu
         _selectedBitrate = BitrateOptions[2];       // 15 Mbps
         _selectedEncoderOption = EncoderOptions[0]; // Auto Hardware
+        _selectedCursorModeOption = CursorModeOptions[0];   // Auto Independent Cursor
+        _selectedFramePacingOption = FramePacingOptions[0]; // Adaptive FPS
 
         _transport.LogEmitted += (_, msg) => AppendLog(msg);
         _transport.StateChanged += (_, st) => RunOnUi(() => ApplyTransportState(st));
@@ -206,9 +223,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
             {
                 string decKind = cStats.IsHardwareDecoder ? "HW" : "SW";
                 ClientPerfStatsText =
-                    $"Android: Nhận {cStats.ReceivedFps:0.0} | Giải mã {cStats.DecodedFps:0.0} | Hiển thị {cStats.RenderedFps:0.0} FPS | " +
-                    $"{cStats.DecoderName} [{decKind}] ({cStats.AverageDecodeMs:0.00} ms) | Drop: {cStats.DroppedFrames} | " +
-                    $"RAM: {cStats.AppMemoryMb:0.0} MB | Pin: {cStats.BatteryPercent}% ({cStats.BatteryTempCelsius:0.0}°C)";
+                    $"Android: Nhận {cStats.ReceivedFps:0.0} | Giải mã {cStats.DecodedFps:0.0} | Hiển thị {cStats.RenderedFps:0.0} FPS (P95 {cStats.FrameIntervalP95Ms:0.1} ms @ {cStats.DisplayRefreshHz:0.#}Hz) | " +
+                    $"{cStats.DecoderName} [{decKind}] ({cStats.AverageDecodeMs:0.00} ms) | Q {cStats.QueueDepth} / Drop {cStats.DroppedFrames} | " +
+                    $"RAM {cStats.AppMemoryMb:0.0} MB | Pin {cStats.BatteryPercent}% ({cStats.BatteryTempCelsius:0.0}°C)";
             });
         };
 
@@ -240,13 +257,14 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         {
             RunOnUi(() =>
             {
-                string encTag = hStats.IsHardwareEncoder ? "HW" : "SW";
+                string encTag = hStats.IsHardwareEncoder
+                    ? (hStats.IsGpuPipelineActive ? "HW+GPU-ZeroReadback" : "HW")
+                    : "SW";
                 HostPerfStatsText =
-                    $"Host: Cap {hStats.CaptureFps:0.0} | Enc {hStats.EncoderFps:0.0} | Out {hStats.OutputFps:0.0} FPS | " +
-                    $"Cap {hStats.AverageCaptureMs:0.00} ms / Enc {hStats.AverageEncodeMs:0.00} ms | " +
-                    $"{hStats.ActualBitrateMbps:0.00} Mbps (Frame {hStats.LastFrameBytes / 1024.0:F1} KB) | " +
-                    $"Queue {hStats.QueueDepth} / Drop {hStats.DroppedPreEncodeFrames} | " +
-                    $"CPU {hStats.CpuUsagePercent:0.0}% | RAM {hStats.ProcessMemoryMb:0.0} MB | {hStats.ActiveEncoderName} [{encTag}]";
+                    $"Host: Cap {hStats.CaptureFps:0.0} | Enc {hStats.EncoderFps:0.0} | Out {hStats.OutputFps:0.0} FPS (P95 {hStats.FrameIntervalP95Ms:0.1} ms) | " +
+                    $"Cap {hStats.AverageCaptureMs:0.00} / CSC {hStats.AverageScaleConvertMs:0.00} / Enc {hStats.AverageEncodeMs:0.00} ms | " +
+                    $"Cursor {hStats.CursorUpdatesPerSec:0.0} Hz [{hStats.ActiveCursorMode}] | {hStats.ActualBitrateMbps:0.00} Mbps | " +
+                    $"Q {hStats.QueueDepth} / Drop {hStats.DroppedPreEncodeFrames} | CPU {hStats.CpuUsagePercent:0.0}% | RAM {hStats.ProcessMemoryMb:0.0} MB | {hStats.ActiveEncoderName} [{encTag}]";
             });
         };
         _streamingCoordinator.StreamingFaulted += (_, errMsg) =>
@@ -407,6 +425,18 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     {
         get => _selectedEncoderOption;
         set { _selectedEncoderOption = value; OnPropertyChanged(); }
+    }
+
+    public CursorModeOption SelectedCursorModeOption
+    {
+        get => _selectedCursorModeOption;
+        set { _selectedCursorModeOption = value; OnPropertyChanged(); }
+    }
+
+    public FramePacingOption SelectedFramePacingOption
+    {
+        get => _selectedFramePacingOption;
+        set { _selectedFramePacingOption = value; OnPropertyChanged(); }
     }
 
     public bool IsBusy
@@ -718,7 +748,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                 targetHeight: streamH,
                 fps: fps,
                 bitrateBps: bitrate,
-                preferredEncoderId: encoderId);
+                preferredEncoderId: encoderId,
+                cursorMode: SelectedCursorModeOption.Mode,
+                pacingMode: SelectedFramePacingOption.Mode);
         }
         catch (Exception ex)
         {

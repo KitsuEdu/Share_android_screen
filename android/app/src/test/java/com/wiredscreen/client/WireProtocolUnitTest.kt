@@ -63,6 +63,47 @@ class WireProtocolUnitTest {
         assertEquals(33333L, header.presentationTimestampUs)
     }
 
+    @Test
+    fun cursorState_and_cursorShape_binaryPackets_parseBgraToArgbCorrectly() {
+        val stateBuf = ByteArray(WireProtocol.CURSOR_STATE_SIZE)
+        ByteBuffer.wrap(stateBuf).order(ByteOrder.BIG_ENDIAN)
+            .putInt(125)
+            .put(1.toByte())
+            .putInt(0xCAFEBABE.toInt())
+            .putInt(7500)
+            .putInt(2500)
+            .putLong(999_888L)
+
+        val state = WireProtocol.readCursorStatePacket(stateBuf)
+        assertEquals(125L, state.sequenceNumber)
+        assertTrue(state.isVisible)
+        assertEquals(0xCAFEBABEL, state.shapeId)
+        assertEquals(7500, state.normalizedXPermille10)
+        assertEquals(2500, state.normalizedYPermille10)
+        assertEquals(999_888L, state.timestampUs)
+
+        // 2x2 Windows BGRA32 cursor: pixel 0 = (B=0x11, G=0x22, R=0x33, A=0xFF) -> ARGB 0xFF332211
+        val shapeBuf = ByteArray(WireProtocol.CURSOR_SHAPE_HEADER_SIZE + 16)
+        ByteBuffer.wrap(shapeBuf, 0, WireProtocol.CURSOR_SHAPE_HEADER_SIZE).order(ByteOrder.BIG_ENDIAN)
+            .putInt(0xCAFEBABE.toInt())
+            .putInt(2)
+            .putInt(2)
+            .putInt(1)
+            .putInt(0)
+        shapeBuf[20] = 0x11
+        shapeBuf[21] = 0x22
+        shapeBuf[22] = 0x33
+        shapeBuf[23] = 0xFF.toByte()
+
+        val shape = WireProtocol.readCursorShapePacket(shapeBuf)
+        assertEquals(0xCAFEBABEL, shape.shapeId)
+        assertEquals(2, shape.width)
+        assertEquals(2, shape.height)
+        assertEquals(1, shape.hotspotX)
+        assertEquals(0, shape.hotspotY)
+        assertEquals(0xFF332211.toInt(), shape.argbPixels[0])
+    }
+
     private class DripInputStream(inner: InputStream, private val maxChunk: Int) : FilterInputStream(inner) {
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             return super.read(b, off, minOf(len, maxChunk))

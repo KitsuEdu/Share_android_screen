@@ -1,9 +1,9 @@
 ﻿<Window x:Class="WiredScreen.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="WiredScreen Host v0.4 — Truyền màn hình Windows qua USB &amp; Chuẩn bị Extend Display (Level 5)"
-        Width="1100"
-        Height="830"
+        Title="WiredScreen Host v0.5 — Truyền màn hình độ trễ thấp (GPU Zero-Readback &amp; Independent Cursor)"
+        Width="1120"
+        Height="860"
         MinWidth="960"
         MinHeight="720"
         WindowStartupLocation="CenterScreen"
@@ -81,8 +81,8 @@
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Grid.Column="0">
-                    <TextBlock Text="WiredScreen Host v0.4" FontSize="19" FontWeight="Bold" Foreground="#14181F"/>
-                    <TextBlock Text="Truyền hình ảnh H.264 độ trễ thấp sang máy tính bảng Android qua cáp USB (100% Offline Loopback)"
+                    <TextBlock Text="WiredScreen Host v0.5" FontSize="19" FontWeight="Bold" Foreground="#14181F"/>
+                    <TextBlock Text="Truyền hình ảnh H.264 độ trễ thấp (GPU D3D11 VideoProcessor + Independent Low-Latency Cursor qua cáp USB)"
                                Foreground="#5A6472" FontSize="12" Margin="0,2,0,0"/>
                 </StackPanel>
 
@@ -146,6 +146,7 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
                 <!-- Nguồn hình ảnh -->
@@ -195,8 +196,24 @@
                     <ComboBox Grid.Column="7" ItemsSource="{Binding EncoderOptions}" SelectedItem="{Binding SelectedEncoderOption}" DisplayMemberPath="DisplayName" Height="28" VerticalContentAlignment="Center"/>
                 </Grid>
 
+                <!-- Chế độ Con trỏ Độc lập & Điều nhịp Khung hình (Task 05A) -->
+                <Grid Grid.Row="2" Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="125"/>
+                        <ColumnDefinition Width="320"/>
+                        <ColumnDefinition Width="105"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock Grid.Column="0" Text="Chế độ chuột:" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#5A6472"/>
+                    <ComboBox Grid.Column="1" ItemsSource="{Binding CursorModeOptions}" SelectedItem="{Binding SelectedCursorModeOption}" DisplayMemberPath="DisplayName" Height="28" VerticalContentAlignment="Center" Margin="0,0,14,0"/>
+
+                    <TextBlock Grid.Column="2" Text="Điều nhịp FPS:" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#5A6472"/>
+                    <ComboBox Grid.Column="3" ItemsSource="{Binding FramePacingOptions}" SelectedItem="{Binding SelectedFramePacingOption}" DisplayMemberPath="DisplayName" Height="28" VerticalContentAlignment="Center"/>
+                </Grid>
+
                 <!-- Nút Start / Stop Streaming & Trạng thái Stream -->
-                <Grid Grid.Row="2">
+                <Grid Grid.Row="3">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
@@ -335,7 +352,7 @@
                        Foreground="#5A6472"
                        FontSize="11"/>
             <TextBlock Grid.Column="1"
-                       Text="Phiên bản 0.4.0 (Task 04D.1 — Secure Driver Pinning &amp; Level 5 Prep)"
+                       Text="Phiên bản 0.5.0 (Task 05A — Low Latency &amp; Independent Cursor)"
                        Foreground="#5A6472"
                        FontSize="11"/>
         </Grid>

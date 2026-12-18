@@ -2,20 +2,21 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using WiredScreen.Core.Abstractions;
+using WiredScreen.Core.Models;
+using WiredScreen.Core.Protocol;
 
 namespace WiredScreen.Capture;
 
 /// <summary>
 /// Thu nhận toàn bộ màn hình Windows (chính, phụ hoặc ảo) bằng Direct3D 11 + DXGI Desktop Duplication API (<c>IDXGIOutput1::DuplicateOutput</c>).
-/// Hoàn thiện cho Task 04B (Level 3 Real Desktop Streaming):
-/// - Ghép chính xác con trỏ chuột phần cứng (Hardware Cursor) từ <c>IDXGIOutputDuplication::GetFramePointerShape</c>
-///   (hỗ trợ đủ 3 định dạng: 32-bit Color Alpha, 1-bit Monochrome AND/XOR I-beam, và 32-bit Masked Color XOR).
-/// - Không bao giờ vẽ trùng 2 con trỏ: khi hệ thống dùng Software Cursor vẽ sẵn trong frame, DXGI đặt <c>PointerPosition.Visible = 0</c>.
-/// - Cập nhật vị trí con trỏ thời gian thực ngay cả khi màn hình desktop hoàn toàn đứng yên (<c>LastPresentTime == 0 &amp;&amp; LastMouseUpdateTime != 0</c>)
-///   mà không cần đọc lại texture từ GPU.
-/// - Đọc vị trí con trỏ ban đầu qua Win32 <c>GetCursorInfo</c> (Per-Monitor DPI V2) khi người dùng chưa nhích chuột ở giây đầu tiên.
-/// - Hỗ trợ xoay màn hình (<c>DXGI_MODE_ROTATION</c> 0/90/180/270), tự động phục hồi khi đổi độ phân giải hoặc gặp <c>DXGI_ERROR_ACCESS_LOST</c>.
-/// - Tuyệt đối không ghi hình ảnh ra ổ cứng, không can thiệp DRM/Secure Desktop.
+/// Nâng cấp Task 05A (Low-Latency GPU-Resident &amp; Independent Cursor):
+/// - Tạo D3D11 Device với <c>D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT</c> + <c>ID3D10Multithread</c>
+///   và vòng 2 GPU Texture (<c>D3D11_USAGE_DEFAULT</c>) để chuyển thẳng khung hình desktop trong VRAM sang D3D11 VideoProcessor &amp; Hardware Encoder
+///   mà KHÔNG cần <c>Map/Unmap</c> đọc về CPU khi chạy chế độ Independent Cursor (<c>~0.1 ms</c> thay vì <c>~3-5 ms</c> readback)!
+/// - Hỗ trợ truyền con trỏ chuột phần cứng độc lập độ trễ cực thấp (<see cref="TryPollIndependentCursor"/> @ 120–250 Hz qua Win32 + hình dạng con trỏ chuẩn hóa BGRA32)
+///   để con trỏ trên tablet phản hồi tức thì mà không phải chờ đường ống video.
+/// - Tự động giữ chế độ fallback CPU Readback + Embedded Cursor khi người dùng chọn <see cref="CursorTransportMode.Embedded"/>,
+///   khi màn hình xoay 90°/270° hoặc khi encoder chạy chế độ CPU Software Fallback.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
@@ -31,16 +32,26 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
     private readonly uint _adapterIndex;
     private readonly uint _outputIndex;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly object _cursorLock = new();
 
     private ID3D11Device? _d3dDevice;
     private ID3D11DeviceContext? _d3dContext;
     private IDXGIOutputDuplication? _duplication;
     private ID3D11Texture2D? _stagingTexture;
 
+    // Vòng 4 GPU Texture (USAGE_DEFAULT, BIND_RENDER_TARGET | BIND_SHADER_RESOURCE) phục vụ zero-readback GPU VideoProcessor không bao giờ chạm lock với Encoder
+    private readonly ID3D11Texture2D?[] _gpuFrameRing = new ID3D11Texture2D?[4];
+    private readonly IntPtr[] _gpuFramePtrRing = new IntPtr[4];
+    private int _gpuRingWriteIndex;
+    private IntPtr _d3dDevicePtr;
+    private bool _gpuVideoDeviceSupported;
+
     private byte[] _desktopBuffer = Array.Empty<byte>();
     private byte[] _compositedBuffer = Array.Empty<byte>();
 
-    // Trạng thái con trỏ phần cứng DXGI
+    // Trạng thái con trỏ phần cứng DXGI & Win32 Fast Cursor Polling
+    private CursorTransportMode _cursorMode = CursorTransportMode.Auto;
+    private bool _forceCpuReadback;
     private byte[] _pointerShapeBuffer = Array.Empty<byte>();
     private int _pointerShapeValidBytes;
     private DXGI_OUTDUPL_POINTER_SHAPE_INFO _pointerShapeInfo;
@@ -49,27 +60,331 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
     private int _pointerX;
     private int _pointerY;
 
+    // Cache hình dạng con trỏ chuẩn hóa BGRA32 cho kênh Independent Cursor
+    private IntPtr _lastWin32CursorHandle;
+    private uint _currentCursorShapeId;
+    private IndependentCursorShape? _pendingNewCursorShape;
+    private uint _cursorSeq;
+    private int _lastSentNormX = int.MinValue;
+    private int _lastSentNormY = int.MinValue;
+    private bool _lastSentVisible;
+    private uint _lastSentShapeId;
+
     private int _desktopLeft;
     private int _desktopTop;
     private int _width;
     private int _height;
     private uint _stagingWidth;
     private uint _stagingHeight;
+    private uint _gpuTexWidth;
+    private uint _gpuTexHeight;
     private int _rotation = 1; // 1=Identity, 2=Rotate90, 3=Rotate180, 4=Rotate270
     private ulong _frameIndex;
     private bool _hasCapturedAtLeastOneFrame;
     private int _consecutiveAccessLostRecoveries;
     private bool _disposed;
 
-    public string EngineName => "Direct3D 11 + DXGI Desktop Duplication (Hardware Cursor Composited)";
+    public string EngineName => IsUsingGpuResidentZeroReadback
+        ? "Direct3D 11 + DXGI Desktop Duplication (GPU-Resident Zero-Readback + Independent Cursor)"
+        : "Direct3D 11 + DXGI Desktop Duplication (CPU Staging + Hardware Cursor Composited)";
+
     public int SourceWidth => _width;
     public int SourceHeight => _height;
+    public nint SharedD3D11DevicePtr => IsUsingGpuResidentZeroReadback ? _d3dDevicePtr : 0;
+    public bool SupportsIndependentCursor => true;
 
-    public DxgiDesktopDuplicationCapture(int adapterIndex, int outputIndex)
+    private bool IsIndependentCursorActive => _cursorMode is CursorTransportMode.Auto or CursorTransportMode.Independent;
+    private bool IsUsingGpuResidentZeroReadback => _gpuVideoDeviceSupported && !_forceCpuReadback && _rotation == 1 && IsIndependentCursorActive;
+
+    public DxgiDesktopDuplicationCapture(int adapterIndex, int outputIndex, bool forceCpuReadback = false)
     {
         _adapterIndex = (uint)Math.Max(0, adapterIndex);
         _outputIndex = (uint)Math.Max(0, outputIndex);
+        _forceCpuReadback = forceCpuReadback;
         InitializeDuplication();
+    }
+
+    public void SetForceCpuReadback(bool forceCpu)
+    {
+        _forceCpuReadback = forceCpu;
+    }
+
+    public void ConfigureCursorMode(CursorTransportMode mode)
+    {
+        lock (_cursorLock)
+        {
+            _cursorMode = mode;
+            _lastSentNormX = int.MinValue;
+            _lastSentNormY = int.MinValue;
+            _lastWin32CursorHandle = IntPtr.Zero;
+        }
+    }
+
+    /// <summary>
+    /// Lấy nhanh tọa độ và hình dạng con trỏ Windows theo thời gian thực (~0.015 ms) mà KHÔNG cần chờ vòng lặp capture/encode video.
+    /// Chỉ phát gói mới khi con trỏ thực sự thay đổi vị trí, trạng thái hiển thị hoặc hình dạng (I-beam, pointer, resize, hand...).
+    /// </summary>
+    public bool TryPollIndependentCursor(out IndependentCursorState? state, out IndependentCursorShape? newShape)
+    {
+        state = null;
+        newShape = null;
+        if (_disposed || !IsIndependentCursorActive || _width <= 0 || _height <= 0)
+        {
+            return false;
+        }
+
+        var ci = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
+        bool gotInfo = GetCursorInfo(ref ci);
+        bool systemShowing = gotInfo && (ci.flags & 1 /* CURSOR_SHOWING */) != 0 && ci.hCursor != IntPtr.Zero;
+
+        int relX = ci.ptScreenPos.X - _desktopLeft;
+        int relY = ci.ptScreenPos.Y - _desktopTop;
+        bool insideThisMonitor = systemShowing && relX >= 0 && relY >= 0 && relX < _width && relY < _height;
+
+        lock (_cursorLock)
+        {
+            // Nếu DXGI đã xác nhận con trỏ phần cứng bị ẩn ngay khi chuột vẫn ở trong màn hình này (ví dụ game/app tự vẽ software cursor trong frame),
+            // tự động ẩn overlay con trỏ độc lập để không bao giờ xuất hiện 2 con trỏ!
+            if (insideThisMonitor && _hasDxgiMouseState && !_pointerVisible)
+            {
+                bool dxgiPosInside = _pointerX >= 0 && _pointerY >= 0 && _pointerX < _width && _pointerY < _height;
+                if (dxgiPosInside)
+                {
+                    insideThisMonitor = false;
+                }
+            }
+
+            if (insideThisMonitor && ci.hCursor != _lastWin32CursorHandle && ci.hCursor != IntPtr.Zero)
+            {
+                if (TryExtractWin32CursorBgraShape(ci.hCursor, out IndependentCursorShape? extracted) && extracted is not null)
+                {
+                    _lastWin32CursorHandle = ci.hCursor;
+                    _currentCursorShapeId = extracted.ShapeId;
+                    _pendingNewCursorShape = extracted;
+                }
+            }
+
+            int normX = insideThisMonitor
+                ? Math.Clamp((int)Math.Round((relX * 10000.0) / Math.Max(1, _width)), 0, 10000)
+                : 0;
+            int normY = insideThisMonitor
+                ? Math.Clamp((int)Math.Round((relY * 10000.0) / Math.Max(1, _height)), 0, 10000)
+                : 0;
+
+            bool changed = (insideThisMonitor != _lastSentVisible) ||
+                           (insideThisMonitor && (normX != _lastSentNormX || normY != _lastSentNormY || _currentCursorShapeId != _lastSentShapeId)) ||
+                           (_pendingNewCursorShape is not null);
+
+            if (!changed)
+            {
+                return false;
+            }
+
+            _lastSentVisible = insideThisMonitor;
+            if (insideThisMonitor)
+            {
+                _lastSentNormX = normX;
+                _lastSentNormY = normY;
+                _lastSentShapeId = _currentCursorShapeId;
+            }
+
+            if (_pendingNewCursorShape is not null)
+            {
+                newShape = _pendingNewCursorShape;
+                _pendingNewCursorShape = null;
+            }
+
+            state = new IndependentCursorState(
+                SequenceNumber: ++_cursorSeq,
+                IsVisible: insideThisMonitor,
+                ShapeId: _currentCursorShapeId,
+                NormalizedXPermille10: normX,
+                NormalizedYPermille10: normY,
+                TimestampUs: (long)(_clock.Elapsed.TotalMilliseconds * 1000.0));
+            return true;
+        }
+    }
+
+    private static unsafe bool TryExtractWin32CursorBgraShape(IntPtr hCursor, out IndependentCursorShape? shape)
+    {
+        shape = null;
+        if (!GetIconInfo(hCursor, out ICONINFO iconInfo))
+        {
+            return false;
+        }
+
+        int hotX = Math.Clamp(iconInfo.xHotspot, 0, 127);
+        int hotY = Math.Clamp(iconInfo.yHotspot, 0, 127);
+        bool isMonochrome = iconInfo.hbmColor == IntPtr.Zero;
+
+        int bmpW = 32;
+        int bmpH = 32;
+        var bm = new BITMAP();
+        if (iconInfo.hbmColor != IntPtr.Zero && GetObject(iconInfo.hbmColor, Marshal.SizeOf<BITMAP>(), ref bm) > 0 && bm.bmWidth > 0 && bm.bmHeight > 0)
+        {
+            bmpW = Math.Clamp(bm.bmWidth, 8, 128);
+            bmpH = Math.Clamp(Math.Abs(bm.bmHeight), 8, 128);
+        }
+        else if (iconInfo.hbmMask != IntPtr.Zero && GetObject(iconInfo.hbmMask, Marshal.SizeOf<BITMAP>(), ref bm) > 0 && bm.bmWidth > 0 && bm.bmHeight > 0)
+        {
+            bmpW = Math.Clamp(bm.bmWidth, 8, 128);
+            int rawMaskH = Math.Abs(bm.bmHeight);
+            bmpH = Math.Clamp(isMonochrome && rawMaskH >= bmpW * 2 ? rawMaskH / 2 : rawMaskH, 8, 128);
+        }
+
+        if (iconInfo.hbmMask != IntPtr.Zero) DeleteObject(iconInfo.hbmMask);
+        if (iconInfo.hbmColor != IntPtr.Zero) DeleteObject(iconInfo.hbmColor);
+
+        IntPtr memDc = CreateCompatibleDC(IntPtr.Zero);
+        if (memDc == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        try
+        {
+            var bmi = new BITMAPINFO
+            {
+                bmiHeader = new BITMAPINFOHEADER
+                {
+                    biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
+                    biWidth = bmpW,
+                    biHeight = -bmpH,
+                    biPlanes = 1,
+                    biBitCount = 32,
+                    biCompression = 0
+                }
+            };
+
+            int pixelBytes = bmpW * bmpH * 4;
+            byte[] onBlack = new byte[pixelBytes];
+            byte[] onWhite = new byte[pixelBytes];
+
+            // Vẽ con trỏ lên hai nền Đen (0,0,0) và Trắng (255,255,255) để khôi phục chính xác 100% kênh Alpha cho cả Color Cursor lẫn Monochrome XOR I-beam!
+            IntPtr dib = CreateDIBSection(memDc, ref bmi, 0, out IntPtr pBits, IntPtr.Zero, 0);
+            if (dib == IntPtr.Zero || pBits == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            IntPtr old = SelectObject(memDc, dib);
+            try
+            {
+                new Span<byte>((void*)pBits, pixelBytes).Clear();
+                DrawIconEx(memDc, 0, 0, hCursor, bmpW, bmpH, 0, IntPtr.Zero, 0x0003 /* DI_NORMAL */);
+                Marshal.Copy(pBits, onBlack, 0, pixelBytes);
+
+                new Span<byte>((void*)pBits, pixelBytes).Fill(255);
+                DrawIconEx(memDc, 0, 0, hCursor, bmpW, bmpH, 0, IntPtr.Zero, 0x0003 /* DI_NORMAL */);
+                Marshal.Copy(pBits, onWhite, 0, pixelBytes);
+            }
+            finally
+            {
+                SelectObject(memDc, old);
+                DeleteObject(dib);
+            }
+
+            byte[] outBgra = new byte[pixelBytes];
+            for (int i = 0; i < pixelBytes; i += 4)
+            {
+                int b0 = onBlack[i + 0], g0 = onBlack[i + 1], r0 = onBlack[i + 2];
+                int b1 = onWhite[i + 0], g1 = onWhite[i + 1], r1 = onWhite[i + 2];
+
+                // Nếu pixel không làm thay đổi cả nền đen lẫn nền trắng -> trong suốt hoàn toàn (Alpha = 0)
+                if (b0 == 0 && g0 == 0 && r0 == 0 && b1 == 255 && g1 == 255 && r1 == 255)
+                {
+                    outBgra[i + 0] = 0;
+                    outBgra[i + 1] = 0;
+                    outBgra[i + 2] = 0;
+                    outBgra[i + 3] = 0;
+                    continue;
+                }
+
+                // Nếu pixel đảo màu XOR (I-beam / crosshair: trên nền đen ra trắng 255, trên nền trắng ra đen 0):
+                // Tạo con trỏ trắng có viền tương phản rõ trên mọi nền sáng/tối của Android
+                if (b0 > 200 && g0 > 200 && r0 > 200 && b1 < 55 && g1 < 55 && r1 < 55)
+                {
+                    outBgra[i + 0] = 255;
+                    outBgra[i + 1] = 255;
+                    outBgra[i + 2] = 255;
+                    outBgra[i + 3] = 235;
+                    continue;
+                }
+
+                // Công thức khôi phục Alpha chuẩn: Out = Src * A + Bg * (1 - A) => 1 - A = (onWhite - onBlack) / 255
+                int diffMax = Math.Max(b1 - b0, Math.Max(g1 - g0, r1 - r0));
+                int alpha = Math.Clamp(255 - diffMax, 1, 255);
+                // Un-premultiply hoặc giữ màu thẳng cho Android Bitmap.Config.ARGB_8888
+                int r = alpha == 255 ? r0 : Math.Clamp((r0 * 255) / alpha, 0, 255);
+                int g = alpha == 255 ? g0 : Math.Clamp((g0 * 255) / alpha, 0, 255);
+                int b = alpha == 255 ? b0 : Math.Clamp((b0 * 255) / alpha, 0, 255);
+
+                outBgra[i + 0] = (byte)b;
+                outBgra[i + 1] = (byte)g;
+                outBgra[i + 2] = (byte)r;
+                outBgra[i + 3] = (byte)alpha;
+            }
+
+            // Gắn viền đen 1px mảnh cho con trỏ Monochrome/XOR (như I-beam soạn thảo văn bản) để nhìn cực rõ trên nền trắng Chrome/Word/Figma
+            if (isMonochrome)
+            {
+                AddContrastOutlineForMonochromeCursor(outBgra, bmpW, bmpH);
+            }
+
+            uint shapeHash = WireFraming.ComputeCrc32(outBgra) ^ (uint)((hotX << 16) | hotY);
+            if (shapeHash == 0) shapeHash = 1;
+
+            shape = new IndependentCursorShape(
+                ShapeId: shapeHash,
+                Width: bmpW,
+                Height: bmpH,
+                HotspotX: hotX,
+                HotspotY: hotY,
+                BgraPixels: outBgra);
+            return true;
+        }
+        finally
+        {
+            DeleteDC(memDc);
+        }
+    }
+
+    private static void AddContrastOutlineForMonochromeCursor(byte[] bgra, int w, int h)
+    {
+        byte[] copy = (byte[])bgra.Clone();
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                int idx = (y * w + x) * 4;
+                if (copy[idx + 3] != 0) continue;
+
+                bool touchesOpaque = false;
+                for (int dy = -1; dy <= 1 && !touchesOpaque; dy++)
+                {
+                    int ny = y + dy;
+                    if ((uint)ny >= (uint)h) continue;
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        int nx = x + dx;
+                        if ((uint)nx >= (uint)w) continue;
+                        if (copy[(ny * w + nx) * 4 + 3] >= 180)
+                        {
+                            touchesOpaque = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (touchesOpaque)
+                {
+                    bgra[idx + 0] = 16;
+                    bgra[idx + 1] = 16;
+                    bgra[idx + 2] = 16;
+                    bgra[idx + 3] = 220;
+                }
+            }
+        }
     }
 
     private void InitializeDuplication()
@@ -114,11 +429,12 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
             EnsureOutputBuffers(logicalW, logicalH);
 
             uint[] featureLevels = [0xb100, 0xb000, 0xa100, 0xa000];
+            // Thử tạo D3D11 Device hỗ trợ cả BGRA (0x20) + VIDEO_SUPPORT (0x800) để chia sẻ zero-copy với D3D11 VideoProcessor & Hardware MFT
             hr = D3D11CreateDevice(
                 adapter,
                 driverType: 0,
                 software: IntPtr.Zero,
-                flags: 0x20u,
+                flags: 0x820u,
                 pFeatureLevels: featureLevels,
                 featureLevels: (uint)featureLevels.Length,
                 sdkVersion: 7,
@@ -126,10 +442,38 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
                 pFeatureLevel: out _,
                 ppImmediateContext: out _d3dContext);
 
+            if (hr == 0 && _d3dDevice is not null)
+            {
+                _gpuVideoDeviceSupported = true;
+            }
+            else
+            {
+                _gpuVideoDeviceSupported = false;
+                hr = D3D11CreateDevice(
+                    adapter,
+                    driverType: 0,
+                    software: IntPtr.Zero,
+                    flags: 0x20u,
+                    pFeatureLevels: featureLevels,
+                    featureLevels: (uint)featureLevels.Length,
+                    sdkVersion: 7,
+                    ppDevice: out _d3dDevice,
+                    pFeatureLevel: out _,
+                    ppImmediateContext: out _d3dContext);
+            }
+
             if (hr != 0 || _d3dDevice is null || _d3dContext is null)
             {
                 throw new InvalidOperationException($"D3D11CreateDevice thất bại (0x{hr:X8}).");
             }
+
+            // Bật Multithread Protection trên D3D11 Device để dùng an toàn với Media Foundation IMFDXGIDeviceManager
+            if (_d3dDevice is ID3D10Multithread mt)
+            {
+                mt.SetMultithreadProtected(1);
+            }
+
+            _d3dDevicePtr = Marshal.GetIUnknownForObject(_d3dDevice);
 
             var output1 = (IDXGIOutput1)output;
             hr = output1.DuplicateOutput(_d3dDevice, out _duplication);
@@ -141,6 +485,11 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
             uint rawTexW = (_rotation is 2 or 4) ? (uint)logicalH : (uint)logicalW;
             uint rawTexH = (_rotation is 2 or 4) ? (uint)logicalW : (uint)logicalH;
             EnsureStagingTexture(rawTexW, rawTexH);
+            if (_gpuVideoDeviceSupported && _rotation == 1)
+            {
+                EnsureGpuFrameRing(rawTexW, rawTexH);
+            }
+
             _consecutiveAccessLostRecoveries = 0;
         }
         finally
@@ -163,6 +512,47 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
         _height = height;
         _desktopBuffer = new byte[byteCount];
         _compositedBuffer = new byte[byteCount];
+    }
+
+    private void EnsureGpuFrameRing(uint rawWidth, uint rawHeight)
+    {
+        if (_gpuFrameRing[0] is not null && _gpuTexWidth == rawWidth && _gpuTexHeight == rawHeight)
+        {
+            return;
+        }
+
+        ReleaseGpuFrameRing();
+
+        var desc = new D3D11_TEXTURE2D_DESC
+        {
+            Width = rawWidth,
+            Height = rawHeight,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = 87, // DXGI_FORMAT_B8G8R8A8_UNORM
+            SampleDesc = new DXGI_SAMPLE_DESC { Count = 1, Quality = 0 },
+            Usage = 0, // D3D11_USAGE_DEFAULT (VRAM resident!)
+            BindFlags = 0x28, // D3D11_BIND_SHADER_RESOURCE (0x8) | D3D11_BIND_RENDER_TARGET (0x20)
+            CPUAccessFlags = 0,
+            MiscFlags = 0
+        };
+
+        for (int i = 0; i < _gpuFrameRing.Length; i++)
+        {
+            int hr = _d3dDevice!.CreateTexture2D(ref desc, IntPtr.Zero, out ID3D11Texture2D? tex);
+            if (hr != 0 || tex is null)
+            {
+                _gpuVideoDeviceSupported = false;
+                ReleaseGpuFrameRing();
+                return;
+            }
+
+            _gpuFrameRing[i] = tex;
+            _gpuFramePtrRing[i] = Marshal.GetIUnknownForObject(tex);
+        }
+
+        _gpuTexWidth = rawWidth;
+        _gpuTexHeight = rawHeight;
     }
 
     private void EnsureStagingTexture(uint rawWidth, uint rawHeight)
@@ -217,18 +607,17 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
         }
 
         var sw = Stopwatch.StartNew();
-        uint waitMs = !_hasCapturedAtLeastOneFrame ? (uint)Math.Max(100, timeoutMs) : (uint)Math.Max(1, timeoutMs);
+        uint waitMs = !_hasCapturedAtLeastOneFrame ? (uint)Math.Max(100, timeoutMs) : (uint)Math.Max(0, timeoutMs);
         int hr = _duplication!.AcquireNextFrame(waitMs, out DXGI_OUTDUPL_FRAME_INFO frameInfo, out IDXGIResource? desktopResource);
 
         if (hr == DXGI_ERROR_WAIT_TIMEOUT)
         {
-            // Ngay cả khi DWM không có sự kiện frame mới (desktop đứng yên), kiểm tra xem con trỏ hệ thống có dịch chuyển
-            // ở giai đoạn trước khi DXGI gửi sự kiện chuột đầu tiên hay không
-            if (_hasCapturedAtLeastOneFrame && !_hasDxgiMouseState && TryPollFallbackWin32CursorChanged())
+            // Ở chế độ Embedded Cursor cũ: vẫn cập nhật lại nếu con trỏ nhích trước sự kiện DXGI đầu tiên
+            if (!IsIndependentCursorActive && _hasCapturedAtLeastOneFrame && !_hasDxgiMouseState && TryPollFallbackWin32CursorChanged())
             {
                 byte[] outBuf = ComposeOutputBufferWithCursor();
                 sw.Stop();
-                frame = BuildCapturedFrame(outBuf, sw.Elapsed.TotalMilliseconds, isDuplicate: false);
+                frame = BuildCapturedFrame(outBuf, sw.Elapsed.TotalMilliseconds, isDuplicate: false, gpuTexPtr: 0, hasDesktopUpdate: true);
                 return true;
             }
 
@@ -265,10 +654,21 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
 
             if (cursorPosChanged)
             {
-                _hasDxgiMouseState = true;
-                _pointerVisible = frameInfo.PointerPosition.Visible != 0;
-                _pointerX = frameInfo.PointerPosition.Position.X;
-                _pointerY = frameInfo.PointerPosition.Position.Y;
+                lock (_cursorLock)
+                {
+                    _hasDxgiMouseState = true;
+                    _pointerVisible = frameInfo.PointerPosition.Visible != 0;
+                    _pointerX = frameInfo.PointerPosition.Position.X;
+                    _pointerY = frameInfo.PointerPosition.Position.Y;
+                }
+            }
+
+            // KHI BẬT INDEPENDENT CURSOR:
+            // Nếu chỉ có chuột di chuyển mà màn hình desktop hoàn toàn đứng yên (!desktopChanged),
+            // KHÔNG cần encode lại cả khung hình video 1920x1080! Con trỏ đã đi riêng qua kênh Cursor tốc độ cao.
+            if (IsIndependentCursorActive && !desktopChanged)
+            {
+                return false;
             }
 
             if (!desktopChanged && !cursorShapeChanged && !cursorPosChanged)
@@ -276,6 +676,32 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
                 return false;
             }
 
+            // NHÁNH 1: GPU-RESIDENT ZERO-READBACK (Không Map/Unmap CPU, không copy 8.3 MB qua PCIe/RAM!)
+            if (IsUsingGpuResidentZeroReadback && desktopChanged)
+            {
+                var gpuTexture = (ID3D11Texture2D)desktopResource;
+                gpuTexture.GetDesc(out D3D11_TEXTURE2D_DESC texDesc);
+
+                EnsureGpuFrameRing(texDesc.Width, texDesc.Height);
+                if (_gpuFrameRing[0] is not null)
+                {
+                    EnsureOutputBuffers((int)texDesc.Width, (int)texDesc.Height);
+                    int slot = (_gpuRingWriteIndex++) & 3;
+                    _d3dContext!.CopyResource(_gpuFrameRing[slot]!, gpuTexture);
+                    _hasCapturedAtLeastOneFrame = true;
+
+                    sw.Stop();
+                    frame = BuildCapturedFrame(
+                        activeBuffer: _desktopBuffer,
+                        durationMs: sw.Elapsed.TotalMilliseconds,
+                        isDuplicate: false,
+                        gpuTexPtr: _gpuFramePtrRing[slot],
+                        hasDesktopUpdate: true);
+                    return true;
+                }
+            }
+
+            // NHÁNH 2: CPU STAGING READBACK FALLBACK (Dùng cho Embedded Cursor, xoay 90/270 độ hoặc Software Encoder)
             if (desktopChanged)
             {
                 var gpuTexture = (ID3D11Texture2D)desktopResource;
@@ -302,9 +728,9 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
                 _hasCapturedAtLeastOneFrame = true;
             }
 
-            byte[] finalBuffer = ComposeOutputBufferWithCursor();
+            byte[] finalBuffer = IsIndependentCursorActive ? _desktopBuffer : ComposeOutputBufferWithCursor();
             sw.Stop();
-            frame = BuildCapturedFrame(finalBuffer, sw.Elapsed.TotalMilliseconds, isDuplicate: false);
+            frame = BuildCapturedFrame(finalBuffer, sw.Elapsed.TotalMilliseconds, isDuplicate: false, gpuTexPtr: 0, hasDesktopUpdate: desktopChanged);
             return true;
         }
         finally
@@ -318,7 +744,7 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
     {
         fixed (byte* dstBase = _desktopBuffer)
         {
-            if (_rotation == 1) // Identity (phổ biến nhất: copy theo từng dòng cực nhanh)
+            if (_rotation == 1)
             {
                 int dstStride = _width * 4;
                 if (srcPitch == dstStride)
@@ -333,7 +759,7 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
                     }
                 }
             }
-            else if (_rotation == 3) // 180 độ
+            else if (_rotation == 3)
             {
                 int dstStride = _width * 4;
                 for (int y = 0; y < _height; y++)
@@ -346,7 +772,7 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
                     }
                 }
             }
-            else if (_rotation == 2) // 90 độ
+            else if (_rotation == 2)
             {
                 int dstStride = _width * 4;
                 for (int y = 0; y < _height; y++)
@@ -363,7 +789,7 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
                     }
                 }
             }
-            else if (_rotation == 4) // 270 độ
+            else if (_rotation == 4)
             {
                 int dstStride = _width * 4;
                 for (int y = 0; y < _height; y++)
@@ -415,8 +841,6 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
     {
         if (_hasDxgiMouseState)
         {
-            // Khi DXGI quản lý trạng thái chuột: nếu Visible == false (chuột ở màn hình khác hoặc đã là Software Cursor trong frame),
-            // trả thẳng _desktopBuffer không vẽ đè thêm để tránh hiện tượng 2 con trỏ.
             if (!_pointerVisible || _pointerShapeValidBytes <= 0 || _pointerShapeInfo.Width == 0 || _pointerShapeInfo.Height == 0)
             {
                 return _desktopBuffer;
@@ -427,7 +851,6 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
             return _compositedBuffer;
         }
 
-        // Trước khi người dùng nhích chuột lần đầu tiên trong phiên DXGI, dùng Win32 GetCursorInfo để hiển thị ngay con trỏ hiện tại
         if (TryCompositeInitialWin32Cursor())
         {
             return _compositedBuffer;
@@ -607,7 +1030,7 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
     private bool TryCompositeInitialWin32Cursor()
     {
         var ci = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
-        if (!GetCursorInfo(ref ci) || (ci.flags & 1 /* CURSOR_SHOWING */) == 0 || ci.hCursor == IntPtr.Zero)
+        if (!GetCursorInfo(ref ci) || (ci.flags & 1) == 0 || ci.hCursor == IntPtr.Zero)
         {
             return false;
         }
@@ -616,7 +1039,7 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
         int relY = ci.ptScreenPos.Y - _desktopTop;
         if (relX < -32 || relY < -32 || relX >= _width + 32 || relY >= _height + 32)
         {
-            return false; // Chuột đang nằm ở màn hình khác
+            return false;
         }
 
         int hotspotX = 0;
@@ -634,7 +1057,6 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
 
         Buffer.BlockCopy(_desktopBuffer, 0, _compositedBuffer, 0, _desktopBuffer.Length);
 
-        // Dựng vùng nhỏ 64x64 để vẽ icon con trỏ bằng DrawIconEx mà không cần cấp phát DIB toàn màn hình
         const int padSize = 64;
         IntPtr memDc = CreateCompatibleDC(IntPtr.Zero);
         if (memDc == IntPtr.Zero)
@@ -669,7 +1091,6 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
                 int dstStride = _width * 4;
                 byte[] patch = new byte[padSize * padSize * 4];
 
-                // Chép nền màn hình dưới chân con trỏ vào patch 64x64
                 for (int py = 0; py < padSize; py++)
                 {
                     int sy = drawY + py;
@@ -688,10 +1109,9 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
                 }
 
                 Marshal.Copy(patch, 0, pBits, patch.Length);
-                DrawIconEx(memDc, 0, 0, ci.hCursor, 0, 0, 0, IntPtr.Zero, 0x0003 /* DI_NORMAL */);
+                DrawIconEx(memDc, 0, 0, ci.hCursor, 0, 0, 0, IntPtr.Zero, 0x0003);
                 Marshal.Copy(pBits, patch, 0, patch.Length);
 
-                // Ghi ngược vùng 64x64 đã vẽ con trỏ về _compositedBuffer
                 for (int py = 0; py < padSize; py++)
                 {
                     int sy = drawY + py;
@@ -725,7 +1145,7 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
         }
     }
 
-    private CapturedBgraFrame BuildCapturedFrame(byte[] activeBuffer, double durationMs, bool isDuplicate) =>
+    private CapturedBgraFrame BuildCapturedFrame(byte[] activeBuffer, double durationMs, bool isDuplicate, IntPtr gpuTexPtr, bool hasDesktopUpdate) =>
         new()
         {
             Buffer = activeBuffer,
@@ -735,11 +1155,37 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
             TimestampUs = (long)(_clock.Elapsed.TotalMilliseconds * 1000.0),
             FrameIndex = ++_frameIndex,
             CaptureDurationMs = durationMs,
-            IsDuplicateIdleFrame = isDuplicate
+            IsDuplicateIdleFrame = isDuplicate,
+            GpuDevicePtr = gpuTexPtr != IntPtr.Zero ? _d3dDevicePtr : IntPtr.Zero,
+            GpuTexturePtr = gpuTexPtr,
+            HasDesktopPixelUpdate = hasDesktopUpdate
         };
+
+    private void ReleaseGpuFrameRing()
+    {
+        for (int i = 0; i < _gpuFrameRing.Length; i++)
+        {
+            if (_gpuFramePtrRing[i] != IntPtr.Zero)
+            {
+                Marshal.Release(_gpuFramePtrRing[i]);
+                _gpuFramePtrRing[i] = IntPtr.Zero;
+            }
+
+            if (_gpuFrameRing[i] is not null)
+            {
+                Marshal.ReleaseComObject(_gpuFrameRing[i]!);
+                _gpuFrameRing[i] = null;
+            }
+        }
+
+        _gpuTexWidth = 0;
+        _gpuTexHeight = 0;
+    }
 
     private void ReleaseResources()
     {
+        ReleaseGpuFrameRing();
+
         if (_stagingTexture is not null)
         {
             Marshal.ReleaseComObject(_stagingTexture);
@@ -756,6 +1202,12 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
         {
             Marshal.ReleaseComObject(_d3dContext);
             _d3dContext = null;
+        }
+
+        if (_d3dDevicePtr != IntPtr.Zero)
+        {
+            Marshal.Release(_d3dDevicePtr);
+            _d3dDevicePtr = IntPtr.Zero;
         }
 
         if (_d3dDevice is not null)
@@ -809,6 +1261,9 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
     private static extern bool DrawIconEx(IntPtr hdc, int xLeft, int yTop, IntPtr hIcon, int cxWidth, int cyWidth, uint istepIfAniCur, IntPtr hbrFlickerFreeDraw, uint diFlags);
 
     [DllImport("gdi32.dll")]
+    private static extern int GetObject(IntPtr h, int c, ref BITMAP pv);
+
+    [DllImport("gdi32.dll")]
     private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
 
     [DllImport("gdi32.dll")]
@@ -822,6 +1277,18 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
 
     [DllImport("gdi32.dll")]
     private static extern bool DeleteObject(IntPtr ho);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BITMAP
+    {
+        public int bmType;
+        public int bmWidth;
+        public int bmHeight;
+        public int bmWidthBytes;
+        public ushort bmPlanes;
+        public ushort bmBitsPixel;
+        public IntPtr bmBits;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct CURSORINFO
@@ -952,6 +1419,15 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
         public uint PointerShapeBufferSize;
     }
 
+    [ComImport, Guid("9B7E4E00-342C-4106-A19F-4F2704F689F0"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ID3D10Multithread
+    {
+        [PreserveSig] void Enter();
+        [PreserveSig] void Leave();
+        [PreserveSig] int SetMultithreadProtected(int bMTProtect);
+        [PreserveSig] int GetMultithreadProtected();
+    }
+
     [ComImport, Guid("7b7166ec-21c7-44ae-b21a-c9ae321ae369"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IDXGIFactory1
     {
@@ -1023,7 +1499,7 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
         [PreserveSig] void GetDesc(IntPtr pDesc);
         [PreserveSig] int AcquireNextFrame(uint timeoutInMilliseconds, out DXGI_OUTDUPL_FRAME_INFO pFrameInfo, [MarshalAs(UnmanagedType.Interface)] out IDXGIResource? ppDesktopResource);
         [PreserveSig] int GetFrameDirtyRects(uint dirtyRectsBufferSize, IntPtr pDirtyRectsBuffer, out uint pDirtyRectsBufferSizeRequired);
-        [PreserveSig] int GetFrameMoveRects(uint moveRectsBufferSize, IntPtr pMoveRectBuffer, out uint pMoveRectsBufferSizeRequired);
+        [PreserveSig] int GetFrameMoveRects(uint moveRectsBufferSize, IntPtr pMoveRectBuffer, out uint pMoveRectBufferSizeRequired);
         [PreserveSig] int GetFramePointerShape(uint pointerShapeBufferSize, IntPtr pPointerShapeBuffer, out uint pPointerShapeBufferSizeRequired, out DXGI_OUTDUPL_POINTER_SHAPE_INFO pPointerShapeInfo);
         [PreserveSig] int MapDesktopSurface(IntPtr pLockedRect);
         [PreserveSig] int UnMapDesktopSurface();

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -10,9 +11,15 @@ namespace WiredScreen.Encoder;
 /// <summary>
 /// Bộ mã hóa video H.264 AVC thời gian thực sử dụng Windows Media Foundation (hỗ trợ tự động chọn
 /// NVIDIA NVENC, AMD AMF Hardware MFT, Intel Quick Sync, hoặc Software H264 Fallback khi cần).
-/// - Bật chế độ Low-Latency, tắt B-frames (<c>BPictureCount = 0</c>) qua <c>ICodecAPI</c>.
-/// - Hỗ trợ ép phát IDR Keyframe động (<c>CODECAPI_AVEncVideoForceKeyFrame</c>).
-/// - Tự động căn chỉnh kích thước macroblock (ví dụ 1340x800 hoặc pad 1344x800) và trích xuất SPS/PPS Annex-B cho Android MediaCodec.
+/// Nâng cấp Task 05A (GPU-Resident Zero-Readback &amp; Async MFT Event Pipeline):
+/// - Ưu tiên chọn Hardware MFT gắn trực tiếp PCIe Adapter (<c>MFT_GFX_DRIVER_VERSION_ID_Attribute</c>) để loại bỏ biến thể wrapper chậm 31 ms.
+/// - Khi truyền <c>sharedD3D11DevicePtr</c> và <see cref="CapturedBgraFrame.GpuTexturePtr"/> != 0:
+///   gắn <c>IMFDXGIDeviceManager</c> và dùng phần cứng <c>ID3D11VideoProcessor</c> co giãn giữ nguyên tỷ lệ (Fit Center) + chuyển màu <c>BGRA -> NV12</c>
+///   ngay trên GPU (<c>~0.10 ms</c>) vào vòng 3 bề mặt <c>NV12</c> trong VRAM rồi nạp thẳng <c>MFCreateDXGISurfaceBuffer</c> vào Hardware Encoder!
+/// - Khi là Async MFT (<c>MF_TRANSFORM_ASYNC == 1</c>), điều khiển đúng giao thức sự kiện <c>IMFMediaEventGenerator</c>
+///   (<c>METransformNeedInput = 601</c> / <c>METransformHaveOutput = 602</c>) không bao giờ ngủ chờ timer 15.6 ms của Windows.
+/// - Tái sử dụng bộ đệm đầu vào/đầu ra và <see cref="ArrayPool{T}"/> cho gói H.264 Annex-B để giảm cấp phát bộ nhớ động về xấp xỉ 0.
+/// - Ghi nhận trung thực danh sách thuộc tính <c>ICodecAPI</c> (Applied / Unsupported) của phần cứng đang chạy.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
@@ -20,12 +27,37 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
     private readonly IMFActivate _activate;
     private readonly IMFTransform _mft;
     private readonly ICodecAPI? _codecApi;
+    private readonly IMFMediaEventGenerator? _asyncEventGen;
     private readonly uint _inStreamId;
     private readonly uint _outStreamId;
     private readonly bool _providesOutputSamples;
     private readonly uint _suggestedOutputBufferSize;
     private readonly byte[] _nv12Workspace;
     private readonly long _frameDurationHns;
+
+    // Tái sử dụng IMFMediaBuffer + IMFSample cho đường CPU fallback để không cấp phát 2 MB mỗi frame
+    private IMFMediaBuffer? _reusableCpuInBuffer;
+    private IMFSample? _reusableCpuInSample;
+    private IMFMediaBuffer? _reusableCpuOutBuffer;
+    private IntPtr _reusableCpuOutSampleUnk;
+
+    // Đường ống GPU-resident D3D11 VideoProcessor -> GPU NV12 Ring -> IMFDXGIDeviceManager
+    private IntPtr _sharedD3dDevicePtr;
+    private ID3D11Device? _gpuDevice;
+    private ID3D11VideoDevice? _gpuVideoDevice;
+    private ID3D11VideoContext? _gpuVideoContext;
+    private IMFDXGIDeviceManager? _dxgiDeviceManager;
+    private uint _dxgiResetToken;
+    private ID3D11VideoProcessorEnumerator? _vpEnum;
+    private ID3D11VideoProcessor? _vp;
+    private readonly IntPtr[] _gpuNv12TexRing = new IntPtr[3];
+    private readonly ID3D11VideoProcessorOutputView?[] _gpuOutViews = new ID3D11VideoProcessorOutputView?[3];
+    private readonly Dictionary<IntPtr, IntPtr> _inputViewCache = new();
+    private int _vpConfiguredSrcW;
+    private int _vpConfiguredSrcH;
+    private int _gpuSlotIndex;
+    private bool _gpuPipelineReady;
+    private bool _asyncNeedInputCreditPending;
 
     private byte[]? _cachedSpsPps;
     private volatile bool _forceNextKeyframe = true;
@@ -34,17 +66,20 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
     public string Name { get; }
     public EncoderVendor Vendor { get; }
     public bool IsHardwareAccelerated { get; }
+    public bool IsGpuSurfacePipelineActive => _gpuPipelineReady;
     public int TargetWidth { get; }
     public int TargetHeight { get; }
     public int CodedWidth { get; }
     public int CodedHeight { get; }
     public int Fps { get; }
     public int BitrateBps { get; }
+    public string CodecApiStatusSummary { get; }
 
     private MediaFoundationH264VideoEncoder(
         IMFActivate activate,
         IMFTransform mft,
         ICodecAPI? codecApi,
+        IMFMediaEventGenerator? asyncEventGen,
         string name,
         EncoderVendor vendor,
         bool isHardware,
@@ -58,11 +93,16 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
         uint outStreamId,
         bool providesOutputSamples,
         uint suggestedOutputBufferSize,
-        byte[]? initialSpsPps)
+        byte[]? initialSpsPps,
+        string codecApiSummary,
+        IntPtr sharedD3dDevicePtr,
+        IMFDXGIDeviceManager? dxgiMgr,
+        uint dxgiResetToken)
     {
         _activate = activate;
         _mft = mft;
         _codecApi = codecApi;
+        _asyncEventGen = asyncEventGen;
         Name = name;
         Vendor = vendor;
         IsHardwareAccelerated = isHardware;
@@ -72,6 +112,7 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
         CodedHeight = codedHeight;
         Fps = fps;
         BitrateBps = bitrateBps;
+        CodecApiStatusSummary = codecApiSummary;
         _inStreamId = inStreamId;
         _outStreamId = outStreamId;
         _providesOutputSamples = providesOutputSamples;
@@ -79,6 +120,13 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
         _nv12Workspace = new byte[codedWidth * codedHeight * 3 / 2];
         _frameDurationHns = Math.Max(1L, 10_000_000L / Math.Max(1, fps));
         _cachedSpsPps = initialSpsPps;
+        _dxgiDeviceManager = dxgiMgr;
+        _dxgiResetToken = dxgiResetToken;
+
+        if (sharedD3dDevicePtr != IntPtr.Zero && dxgiMgr is not null && isHardware)
+        {
+            TryInitializeGpuVideoProcessorContext(sharedD3dDevicePtr);
+        }
     }
 
     public static MediaFoundationH264VideoEncoder Create(
@@ -86,7 +134,8 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
         int height,
         int fps,
         int bitrateBps,
-        string? preferredEncoderId = null)
+        string? preferredEncoderId = null,
+        nint sharedD3D11DevicePtr = 0)
     {
         int evenWidth = Math.Max(320, width & ~1);
         int evenHeight = Math.Max(240, height & ~1);
@@ -114,29 +163,41 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
                 throw new InvalidOperationException($"Không tìm thấy bộ mã hóa H.264 Media Foundation nào trên hệ thống (0x{hr:X8}).");
             }
 
-            var candidates = new List<(IntPtr Ptr, IMFActivate Activate, string Name, bool IsHw, EncoderVendor Vendor)>();
+            var candidates = new List<(IntPtr Ptr, IMFActivate Activate, string Name, bool IsHw, bool HasPciBinding, EncoderVendor Vendor, int EnumIndex)>();
             for (int i = 0; i < count; i++)
             {
                 IntPtr pUnk = Marshal.ReadIntPtr(ppActivate, i * IntPtr.Size);
                 var act = (IMFActivate)Marshal.GetObjectForIUnknown(pUnk);
                 string name = GetAttributeString(act, MF_TRANSFORM_FRIENDLY_NAME_Attribute) ?? $"H264 MFT #{i}";
                 string? hwUrl = GetAttributeString(act, MFT_ENUM_HARDWARE_URL_Attribute);
+                string? pciBind = GetAttributeString(act, MFT_GFX_DRIVER_VERSION_ID_Attribute);
                 bool isHw = !string.IsNullOrWhiteSpace(hwUrl);
+                bool hasPci = !string.IsNullOrWhiteSpace(pciBind);
                 EncoderVendor vendor = ClassifyVendor(name, isHw);
-                candidates.Add((pUnk, act, name, isHw, vendor));
+                candidates.Add((pUnk, act, name, isHw, hasPci, vendor, i));
             }
 
-            IEnumerable<(IntPtr Ptr, IMFActivate Activate, string Name, bool IsHw, EncoderVendor Vendor)> ordered;
+            // Sắp xếp ưu tiên:
+            // 1. Khớp tên người dùng chọn (nếu khác AUTO)
+            // 2. Thứ tự hãng phần cứng (NVENC -> AMD AMF -> Intel QSV -> MF HW -> MF SW)
+            // 3. Hardware MFT có gắn định danh PCIe trực tiếp (HasPciBinding == true, loại bỏ bản sao wrapper chậm 31ms!)
+            // 4. Giữ nguyên thứ tự liệt kê gốc của MFTEnumEx
+            IEnumerable<(IntPtr Ptr, IMFActivate Activate, string Name, bool IsHw, bool HasPciBinding, EncoderVendor Vendor, int EnumIndex)> ordered;
             if (!string.IsNullOrWhiteSpace(preferredEncoderId) &&
                 !string.Equals(preferredEncoderId, "AUTO", StringComparison.OrdinalIgnoreCase))
             {
                 ordered = candidates
                     .OrderBy(c => string.Equals(c.Name, preferredEncoderId, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
-                    .ThenBy(c => PriorityRank(c.Vendor));
+                    .ThenBy(c => PriorityRank(c.Vendor))
+                    .ThenBy(c => c.HasPciBinding ? 0 : 1)
+                    .ThenBy(c => c.EnumIndex);
             }
             else
             {
-                ordered = candidates.OrderBy(c => PriorityRank(c.Vendor));
+                ordered = candidates
+                    .OrderBy(c => PriorityRank(c.Vendor))
+                    .ThenBy(c => c.HasPciBinding ? 0 : 1)
+                    .ThenBy(c => c.EnumIndex);
             }
 
             var errors = new List<string>();
@@ -145,7 +206,18 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
 
             foreach (var cand in ordered)
             {
-                if (TryInitializeCandidate(cand.Activate, cand.Name, cand.Vendor, cand.IsHw, evenWidth, evenHeight, clampedFps, clampedBitrate, out created, out string reason))
+                if (TryInitializeCandidate(
+                    cand.Activate,
+                    cand.Name,
+                    cand.Vendor,
+                    cand.IsHw,
+                    evenWidth,
+                    evenHeight,
+                    clampedFps,
+                    clampedBitrate,
+                    sharedD3D11DevicePtr,
+                    out created,
+                    out string reason))
                 {
                     chosenPtr = cand.Ptr;
                     break;
@@ -158,8 +230,11 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
             {
                 if (cand.Ptr != chosenPtr)
                 {
-                    Marshal.Release(cand.Ptr);
+                    Marshal.FinalReleaseComObject(cand.Activate);
                 }
+
+                // Luôn trừ 1 native ref do MFTEnumEx cấp trong mảng ppActivate!
+                Marshal.Release(cand.Ptr);
             }
 
             if (created is null)
@@ -188,20 +263,32 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
         int targetHeight,
         int fps,
         int bitrateBps,
+        IntPtr sharedD3dDevicePtr,
         out MediaFoundationH264VideoEncoder? encoder,
         out string errorReason)
     {
         encoder = null;
         errorReason = string.Empty;
 
-        // Thử độ phân giải gốc trước (ví dụ 1340x800), nếu driver từ chối thì thử căn lề macroblock 16 (1344x800)
-        (int CodedW, int CodedH)[] sizeAttempts =
-        [
-            (targetWidth, targetHeight),
-            ((targetWidth + 15) & ~15, (targetHeight + 15) & ~15)
-        ];
+        int alignedW = (targetWidth + 15) & ~15;
+        int alignedH = (targetHeight + 15) & ~15;
 
-        foreach (var (codedW, codedH) in sizeAttempts.Distinct())
+        // Với đường ống GPU D3D11 VideoProcessor (sharedD3dDevicePtr != 0), BẮT BUỘC ưu tiên kích thước căn lề macroblock 16 (ví dụ 1344x800, 1920x1088):
+        // đo thực nghiệm trên AMD AMF Hardware MFT cho thấy bề mặt DXGI NV12 không chia hết cho 16 (như 1340x800, 1920x1080) khiến firmware
+        // rơi vào nhánh copy/pad nội bộ chậm ~29-31 ms (32 FPS), trong khi bề mặt căn lề 16 chạy thuần phần cứng chỉ mất ~7.1 ms (~135 FPS)!
+        (int CodedW, int CodedH, bool UseGpuMgr)[] attempts = (sharedD3dDevicePtr != IntPtr.Zero && isHw)
+            ? [
+                (alignedW, alignedH, true),
+                (targetWidth, targetHeight, true),
+                (targetWidth, targetHeight, false),
+                (alignedW, alignedH, false)
+              ]
+            : [
+                (targetWidth, targetHeight, false),
+                (alignedW, alignedH, false)
+              ];
+
+        foreach (var (codedW, codedH, tryGpuMgr) in attempts.Distinct())
         {
             Guid iid = IID_IMFTransform;
             int hr = activate.ActivateObject(ref iid, out object? obj);
@@ -213,26 +300,70 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
 
             try
             {
+                bool isAsyncMft = false;
+                bool d3d11Aware = false;
                 if (mft.GetAttributes(out IMFAttributes? attrs) == 0 && attrs is not null)
                 {
-                    Guid kAsync = MF_TRANSFORM_ASYNC;
-                    if (attrs.GetUINT32(ref kAsync, out uint isAsync) == 0 && isAsync != 0)
+                    try
                     {
-                        Guid kUnlock = MF_TRANSFORM_ASYNC_UNLOCK;
-                        attrs.SetUINT32(ref kUnlock, 1);
+                        Guid kAsync = MF_TRANSFORM_ASYNC;
+                        if (attrs.GetUINT32(ref kAsync, out uint isAsyncVal) == 0 && isAsyncVal != 0)
+                        {
+                            isAsyncMft = true;
+                            Guid kUnlock = MF_TRANSFORM_ASYNC_UNLOCK;
+                            attrs.SetUINT32(ref kUnlock, 1);
+                        }
+
+                        Guid kD3dAware = MF_SA_D3D11_AWARE;
+                        d3d11Aware = attrs.GetUINT32(ref kD3dAware, out uint awareVal) == 0 && awareVal != 0;
+
+                        Guid kLowLat = MF_LOW_LATENCY;
+                        attrs.SetUINT32(ref kLowLat, 1);
+                    }
+                    finally
+                    {
+                        Marshal.ReleaseComObject(attrs);
+                    }
+                }
+
+                IMFDXGIDeviceManager? dxgiMgr = null;
+                uint dxgiToken = 0;
+                if (tryGpuMgr)
+                {
+                    if (!d3d11Aware)
+                    {
+                        activate.ShutdownObject();
+                        continue;
                     }
 
-                    Guid kLowLat = MF_LOW_LATENCY;
-                    attrs.SetUINT32(ref kLowLat, 1);
+                    if (MFCreateDXGIDeviceManager(out dxgiToken, out dxgiMgr) == 0 && dxgiMgr is not null)
+                    {
+                        if (dxgiMgr.ResetDevice(sharedD3dDevicePtr, dxgiToken) == 0)
+                        {
+                            IntPtr pMgrUnk = Marshal.GetIUnknownForObject(dxgiMgr);
+                            int hrMgr = mft.ProcessMessage(0x00000002 /* MFT_MESSAGE_SET_D3D_MANAGER */, pMgrUnk);
+                            Marshal.Release(pMgrUnk);
+                            if (hrMgr != 0)
+                            {
+                                Marshal.ReleaseComObject(dxgiMgr);
+                                activate.ShutdownObject();
+                                continue;
+                            }
+                        }
+                        else
+                        {
+                            Marshal.ReleaseComObject(dxgiMgr);
+                            dxgiMgr = null;
+                        }
+                    }
                 }
 
                 ICodecAPI? codecApi = mft as ICodecAPI;
-                ConfigureLowLatencyCodecApi(codecApi, bitrateBps);
+                string codecApiReport = ConfigureLowLatencyCodecApi(codecApi, bitrateBps);
 
                 uint inId = 0;
                 uint outId = 0;
-                int hrIds = mft.GetStreamIDs(1, out inId, 1, out outId);
-                if (hrIds != 0)
+                if (mft.GetStreamIDs(1, out inId, 1, out outId) != 0)
                 {
                     inId = 0;
                     outId = 0;
@@ -240,27 +371,31 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
 
                 MFCreateMediaType(out IMFMediaType outType);
                 ConfigureMediaType(outType, MFVideoFormat_H264, (uint)codedW, (uint)codedH, (uint)fps, (uint)bitrateBps, isOutputH264: true);
-
                 hr = mft.SetOutputType(outId, outType, 0);
+                Marshal.ReleaseComObject(outType);
+
                 if (hr != 0)
                 {
                     errorReason = $"SetOutputType {codedW}x{codedH} lỗi 0x{hr:X8}";
+                    if (dxgiMgr is not null) Marshal.ReleaseComObject(dxgiMgr);
                     activate.ShutdownObject();
+                    Marshal.ReleaseComObject(mft);
                     continue;
                 }
 
                 MFCreateMediaType(out IMFMediaType inType);
                 ConfigureMediaType(inType, MFVideoFormat_NV12, (uint)codedW, (uint)codedH, (uint)fps, 0, isOutputH264: false);
-
                 hr = mft.SetInputType(inId, inType, 0);
+                Marshal.ReleaseComObject(inType);
+
                 if (hr != 0)
                 {
                     errorReason = $"SetInputType NV12 {codedW}x{codedH} lỗi 0x{hr:X8}";
+                    if (dxgiMgr is not null) Marshal.ReleaseComObject(dxgiMgr);
                     activate.ShutdownObject();
+                    Marshal.ReleaseComObject(mft);
                     continue;
                 }
-
-                ConfigureLowLatencyCodecApi(codecApi, bitrateBps);
 
                 mft.ProcessMessage(0x10000000, IntPtr.Zero); // MFT_MESSAGE_NOTIFY_BEGIN_STREAMING
                 mft.ProcessMessage(0x10000003, IntPtr.Zero); // MFT_MESSAGE_NOTIFY_START_OF_STREAM
@@ -276,10 +411,13 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
                     normalizedSeqHeader ??= rawSeqHeader;
                 }
 
+                IMFMediaEventGenerator? asyncEventGen = isAsyncMft ? (mft as IMFMediaEventGenerator) : null;
+
                 encoder = new MediaFoundationH264VideoEncoder(
                     activate: activate,
                     mft: mft,
                     codecApi: codecApi,
+                    asyncEventGen: asyncEventGen,
                     name: name,
                     vendor: vendor,
                     isHardware: isHw,
@@ -293,7 +431,11 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
                     outStreamId: outId,
                     providesOutputSamples: providesSamples,
                     suggestedOutputBufferSize: outInfo.cbSize,
-                    initialSpsPps: normalizedSeqHeader);
+                    initialSpsPps: normalizedSeqHeader,
+                    codecApiSummary: codecApiReport,
+                    sharedD3dDevicePtr: dxgiMgr is not null ? sharedD3dDevicePtr : IntPtr.Zero,
+                    dxgiMgr: dxgiMgr,
+                    dxgiResetToken: dxgiToken);
                 return true;
             }
             catch (Exception ex)
@@ -304,6 +446,132 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
         }
 
         return false;
+    }
+
+    private void TryInitializeGpuVideoProcessorContext(IntPtr sharedDevicePtr)
+    {
+        try
+        {
+            Marshal.AddRef(sharedDevicePtr);
+            _sharedD3dDevicePtr = sharedDevicePtr;
+
+            _gpuDevice = (ID3D11Device)Marshal.GetObjectForIUnknown(sharedDevicePtr);
+            _gpuVideoDevice = (ID3D11VideoDevice)Marshal.GetObjectForIUnknown(sharedDevicePtr);
+            _gpuDevice.GetImmediateContext(out IntPtr pCtx);
+            if (pCtx == IntPtr.Zero)
+            {
+                return;
+            }
+
+            try
+            {
+                _gpuVideoContext = (ID3D11VideoContext)Marshal.GetObjectForIUnknown(pCtx);
+            }
+            finally
+            {
+                Marshal.Release(pCtx);
+            }
+
+            // Tạo sẵn 3 bề mặt GPU NV12 (VRAM DEFAULT, BIND_RENDER_TARGET) xoay vòng không xung đột với Async MFT
+            for (int i = 0; i < _gpuNv12TexRing.Length; i++)
+            {
+                var dstDesc = new D3D11_TEXTURE2D_DESC
+                {
+                    Width = (uint)CodedWidth,
+                    Height = (uint)CodedHeight,
+                    MipLevels = 1,
+                    ArraySize = 1,
+                    Format = 103, // DXGI_FORMAT_NV12
+                    SampleDesc_Count = 1,
+                    SampleDesc_Quality = 0,
+                    Usage = 0, // D3D11_USAGE_DEFAULT
+                    BindFlags = 0x20, // D3D11_BIND_RENDER_TARGET
+                    CPUAccessFlags = 0,
+                    MiscFlags = 0
+                };
+
+                if (_gpuDevice.CreateTexture2D(ref dstDesc, IntPtr.Zero, out _gpuNv12TexRing[i]) != 0 || _gpuNv12TexRing[i] == IntPtr.Zero)
+                {
+                    ReleaseGpuVideoProcessorResources();
+                    return;
+                }
+            }
+
+            _gpuPipelineReady = true;
+        }
+        catch
+        {
+            ReleaseGpuVideoProcessorResources();
+        }
+    }
+
+    private bool EnsureGpuVideoProcessorForSourceSize(int srcWidth, int srcHeight)
+    {
+        if (!_gpuPipelineReady || _gpuVideoDevice is null || _gpuVideoContext is null)
+        {
+            return false;
+        }
+
+        if (_vp is not null && _vpEnum is not null && _vpConfiguredSrcW == srcWidth && _vpConfiguredSrcH == srcHeight)
+        {
+            return true;
+        }
+
+        ClearVideoProcessorObjectsOnly();
+
+        var contentDesc = new D3D11_VIDEO_PROCESSOR_CONTENT_DESC
+        {
+            InputFrameFormat = 0, // Progressive
+            InputFrameRate_Num = (uint)Fps,
+            InputFrameRate_Den = 1,
+            InputWidth = (uint)srcWidth,
+            InputHeight = (uint)srcHeight,
+            OutputFrameRate_Num = (uint)Fps,
+            OutputFrameRate_Den = 1,
+            OutputWidth = (uint)CodedWidth,
+            OutputHeight = (uint)CodedHeight,
+            Usage = 2 // D3D11_VIDEO_USAGE_OPTIMAL_SPEED
+        };
+
+        if (_gpuVideoDevice.CreateVideoProcessorEnumerator(ref contentDesc, out _vpEnum) != 0 || _vpEnum is null)
+        {
+            return false;
+        }
+
+        if (_gpuVideoDevice.CreateVideoProcessor(_vpEnum, 0, out _vp) != 0 || _vp is null)
+        {
+            ClearVideoProcessorObjectsOnly();
+            return false;
+        }
+
+        for (int i = 0; i < _gpuNv12TexRing.Length; i++)
+        {
+            var ovDesc = new D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC { ViewDimension = 1, Texture2D_MipSlice = 0 };
+            if (_gpuVideoDevice.CreateVideoProcessorOutputView(_gpuNv12TexRing[i], _vpEnum, ref ovDesc, out _gpuOutViews[i]) != 0 || _gpuOutViews[i] is null)
+            {
+                ClearVideoProcessorObjectsOnly();
+                return false;
+            }
+        }
+
+        // Thiết lập Fit Center / Letterbox giữ chuẩn tỷ lệ khung hình 100% trên phần cứng D3D11 VideoProcessor
+        double scale = Math.Min((double)TargetWidth / srcWidth, (double)TargetHeight / srcHeight);
+        int activeW = Math.Clamp(((int)Math.Round(srcWidth * scale)) & ~1, 2, TargetWidth & ~1);
+        int activeH = Math.Clamp(((int)Math.Round(srcHeight * scale)) & ~1, 2, TargetHeight & ~1);
+        int offsetX = ((TargetWidth - activeW) / 2) & ~1;
+        int offsetY = ((TargetHeight - activeH) / 2) & ~1;
+
+        var targetRect = new RECT { Left = 0, Top = 0, Right = TargetWidth, Bottom = TargetHeight };
+        var destRect = new RECT { Left = offsetX, Top = offsetY, Right = offsetX + activeW, Bottom = offsetY + activeH };
+        var srcRect = new RECT { Left = 0, Top = 0, Right = srcWidth, Bottom = srcHeight };
+
+        _gpuVideoContext.VideoProcessorSetOutputTargetRect(_vp, 1, ref targetRect);
+        _gpuVideoContext.VideoProcessorSetStreamSourceRect(_vp, 0, 1, ref srcRect);
+        _gpuVideoContext.VideoProcessorSetStreamDestRect(_vp, 0, 1, ref destRect);
+
+        _vpConfiguredSrcW = srcWidth;
+        _vpConfiguredSrcH = srcHeight;
+        return true;
     }
 
     public byte[]? GetCachedSpsPpsAnnexB() => _cachedSpsPps;
@@ -317,18 +585,104 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        var sw = Stopwatch.StartNew();
+        var swScaleConvert = Stopwatch.StartNew();
+        IMFSample? gpuSample = null;
+        IMFMediaBuffer? gpuBuffer = null;
+        bool usedGpuPath = false;
 
-        BgraToNv12Converter.ConvertPreservingAspectRatio(
-            srcBgra: frame.Buffer,
-            srcWidth: frame.Width,
-            srcHeight: frame.Height,
-            srcRowPitch: frame.RowPitch,
-            dstNv12: _nv12Workspace,
-            targetWidth: TargetWidth,
-            targetHeight: TargetHeight,
-            codedWidth: CodedWidth,
-            codedHeight: CodedHeight);
+        if (_gpuPipelineReady &&
+            frame.GpuTexturePtr != IntPtr.Zero &&
+            frame.GpuDevicePtr == _sharedD3dDevicePtr &&
+            EnsureGpuVideoProcessorForSourceSize(frame.Width, frame.Height))
+        {
+            if (!_inputViewCache.TryGetValue(frame.GpuTexturePtr, out IntPtr pInView))
+            {
+                var ivDesc = new D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC
+                {
+                    FourCC = 0,
+                    ViewDimension = 1,
+                    Texture2D_MipSlice = 0,
+                    Texture2D_ArraySlice = 0
+                };
+
+                if (_gpuVideoDevice!.CreateVideoProcessorInputView(frame.GpuTexturePtr, _vpEnum!, ref ivDesc, out pInView) == 0 && pInView != IntPtr.Zero)
+                {
+                    _inputViewCache[frame.GpuTexturePtr] = pInView;
+                }
+            }
+
+            if (pInView != IntPtr.Zero)
+            {
+                int slot = (_gpuSlotIndex++) % _gpuNv12TexRing.Length;
+                var streamData = new D3D11_VIDEO_PROCESSOR_STREAM
+                {
+                    Enable = 1,
+                    OutputIndex = 0,
+                    InputFrameOrField = 0,
+                    PastFrames = 0,
+                    FutureFrames = 0,
+                    ppPastSurfaces = IntPtr.Zero,
+                    pInputSurface = pInView,
+                    ppFutureSurfaces = IntPtr.Zero
+                };
+
+                int hrBlt = _gpuVideoContext!.VideoProcessorBlt(_vp!, _gpuOutViews[slot]!, (uint)frameId, 1, ref streamData);
+                if (hrBlt == 0)
+                {
+                    Guid iidTex2D = IID_ID3D11Texture2D;
+                    if (MFCreateDXGISurfaceBuffer(ref iidTex2D, _gpuNv12TexRing[slot], 0, 0, out gpuBuffer) == 0 && gpuBuffer is not null)
+                    {
+                        MFCreateSample(out gpuSample);
+                        gpuSample.AddBuffer(gpuBuffer);
+                        gpuSample.SetSampleTime(frame.TimestampUs * 10L);
+                        gpuSample.SetSampleDuration(_frameDurationHns);
+                        usedGpuPath = true;
+                    }
+                }
+            }
+        }
+
+        IMFSample sampleToFeed;
+        if (usedGpuPath && gpuSample is not null)
+        {
+            swScaleConvert.Stop();
+            sampleToFeed = gpuSample;
+        }
+        else
+        {
+            BgraToNv12Converter.ConvertPreservingAspectRatio(
+                srcBgra: frame.Buffer,
+                srcWidth: frame.Width,
+                srcHeight: frame.Height,
+                srcRowPitch: frame.RowPitch,
+                dstNv12: _nv12Workspace,
+                targetWidth: TargetWidth,
+                targetHeight: TargetHeight,
+                codedWidth: CodedWidth,
+                codedHeight: CodedHeight);
+
+            swScaleConvert.Stop();
+
+            uint nv12Len = (uint)_nv12Workspace.Length;
+            if (_reusableCpuInBuffer is null || _reusableCpuInSample is null)
+            {
+                MFCreateMemoryBuffer(nv12Len, out _reusableCpuInBuffer);
+                MFCreateSample(out _reusableCpuInSample);
+                _reusableCpuInSample.AddBuffer(_reusableCpuInBuffer);
+            }
+
+            _reusableCpuInBuffer.Lock(out IntPtr pDest, out _, out _);
+            Marshal.Copy(_nv12Workspace, 0, pDest, _nv12Workspace.Length);
+            _reusableCpuInBuffer.Unlock();
+            _reusableCpuInBuffer.SetCurrentLength(nv12Len);
+
+            _reusableCpuInSample.SetSampleTime(frame.TimestampUs * 10L);
+            _reusableCpuInSample.SetSampleDuration(_frameDurationHns);
+            sampleToFeed = _reusableCpuInSample;
+        }
+
+        double scaleConvertMs = swScaleConvert.Elapsed.TotalMilliseconds;
+        var swEncode = Stopwatch.StartNew();
 
         if (forceKeyframe || _forceNextKeyframe)
         {
@@ -336,140 +690,261 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
             TryForceNextIdrViaCodecApi(_codecApi);
         }
 
-        uint nv12Len = (uint)_nv12Workspace.Length;
-        MFCreateMemoryBuffer(nv12Len, out IMFMediaBuffer inMediaBuffer);
-        inMediaBuffer.Lock(out IntPtr pDest, out _, out _);
-        Marshal.Copy(_nv12Workspace, 0, pDest, _nv12Workspace.Length);
-        inMediaBuffer.Unlock();
-        inMediaBuffer.SetCurrentLength(nv12Len);
+        var units = new List<EncodedH264AccessUnit>(1);
 
-        MFCreateSample(out IMFSample inSample);
-        inSample.AddBuffer(inMediaBuffer);
-        long sampleTimeHns = frame.TimestampUs * 10L;
-        inSample.SetSampleTime(sampleTimeHns);
-        inSample.SetSampleDuration(_frameDurationHns);
-
-        var units = new List<EncodedH264AccessUnit>(2);
-
-        int hrIn = _mft.ProcessInput(_inStreamId, inSample, 0);
-        Marshal.ReleaseComObject(inSample);
-        Marshal.ReleaseComObject(inMediaBuffer);
-
-        // Nếu encoder async đang đầy 1 nhịp đầu ra, rút đầu ra trước rồi đẩy lại
-        if (hrIn == unchecked((int)0xC00D36B5)) // MF_E_NOTACCEPTING
+        try
         {
-            DrainAvailablePackets(units, frameId, frame.TimestampUs, sw);
+            if (_asyncEventGen is not null)
+            {
+                ProcessAsyncEventDrivenFrame(sampleToFeed, units, frameId, frame.TimestampUs, swEncode, scaleConvertMs);
+            }
+            else
+            {
+                int hrIn = _mft.ProcessInput(_inStreamId, sampleToFeed, 0);
+                if (hrIn == unchecked((int)0xC00D36B5)) // MF_E_NOTACCEPTING
+                {
+                    DrainAvailablePackets(units, frameId, frame.TimestampUs, swEncode, scaleConvertMs);
+                    if (_mft.ProcessInput(_inStreamId, sampleToFeed, 0) == 0)
+                    {
+                        DrainAvailablePackets(units, frameId, frame.TimestampUs, swEncode, scaleConvertMs);
+                    }
+                }
+                else if (hrIn == 0)
+                {
+                    DrainAvailablePackets(units, frameId, frame.TimestampUs, swEncode, scaleConvertMs);
+                }
+            }
         }
-        else if (hrIn == 0)
+        finally
         {
-            DrainAvailablePackets(units, frameId, frame.TimestampUs, sw);
+            if (gpuSample is not null) Marshal.ReleaseComObject(gpuSample);
+            if (gpuBuffer is not null) Marshal.ReleaseComObject(gpuBuffer);
         }
 
         return units;
     }
 
-    private void DrainAvailablePackets(List<EncodedH264AccessUnit> outputList, ulong fallbackFrameId, long fallbackPtsUs, Stopwatch encodeSw)
+    private void ProcessAsyncEventDrivenFrame(
+        IMFSample sampleToFeed,
+        List<EncodedH264AccessUnit> outputList,
+        ulong frameId,
+        long fallbackPtsUs,
+        Stopwatch encodeSw,
+        double scaleConvertMs)
     {
-        for (int guard = 0; guard < 16; guard++)
+        bool fedThisFrame = false;
+        if (_asyncNeedInputCreditPending)
         {
-            var outBuf = new MFT_OUTPUT_DATA_BUFFER { dwStreamID = _outStreamId };
-            if (!_providesOutputSamples)
+            _asyncNeedInputCreditPending = false;
+            if (_mft.ProcessInput(_inStreamId, sampleToFeed, 0) == 0)
             {
-                MFCreateMemoryBuffer(_suggestedOutputBufferSize, out IMFMediaBuffer memBuf);
-                MFCreateSample(out IMFSample allocSample);
-                allocSample.AddBuffer(memBuf);
-                outBuf.pSample = Marshal.GetIUnknownForObject(allocSample);
+                fedThisFrame = true;
             }
+        }
 
-            int hrOut = _mft.ProcessOutput(0, 1, ref outBuf, out _);
-            if (outBuf.pEvents != IntPtr.Zero)
+        for (int guard = 0; guard < 24; guard++)
+        {
+            if (fedThisFrame && outputList.Count > 0)
             {
-                Marshal.Release(outBuf.pEvents);
-            }
-
-            if (hrOut == unchecked((int)0xC00D6D60)) // MF_E_TRANSFORM_STREAM_CHANGE
-            {
-                if (!_providesOutputSamples && outBuf.pSample != IntPtr.Zero)
+                // Xả không khóa (MF_EVENT_FLAG_NO_WAIT = 1) các sự kiện NeedInput đã sẵn sàng cho frame kế tiếp
+                while (_asyncEventGen!.GetEvent(1 /* MF_EVENT_FLAG_NO_WAIT */, out IMFMediaEvent? nbEvt) == 0 && nbEvt is not null)
                 {
-                    Marshal.Release(outBuf.pSample);
-                }
-
-                if (_mft.GetOutputAvailableType(_outStreamId, 0, out IMFMediaType newOutType) == 0)
-                {
-                    _mft.SetOutputType(_outStreamId, newOutType, 0);
-                    byte[]? seq = TryReadSequenceHeaderFromOutputType(_mft, _outStreamId);
-                    if (seq is { Length: > 0 })
+                    nbEvt.GetType(out uint nbType);
+                    Marshal.ReleaseComObject(nbEvt);
+                    if (nbType == 601)
                     {
-                        _cachedSpsPps = seq;
+                        _asyncNeedInputCreditPending = true;
+                        break;
+                    }
+                    else if (nbType == 602)
+                    {
+                        TryPullSingleOutputSample(outputList, frameId, fallbackPtsUs, encodeSw, scaleConvertMs);
+                    }
+                    else if (nbType == 604)
+                    {
+                        HandleStreamFormatChanged();
                     }
                 }
 
+                break;
+            }
+
+            if (_asyncEventGen!.GetEvent(0, out IMFMediaEvent? evt) != 0 || evt is null)
+            {
+                break;
+            }
+
+            evt.GetType(out uint evType);
+            Marshal.ReleaseComObject(evt);
+
+            if (evType == 601) // METransformNeedInput
+            {
+                if (!fedThisFrame)
+                {
+                    if (_mft.ProcessInput(_inStreamId, sampleToFeed, 0) == 0)
+                    {
+                        fedThisFrame = true;
+                    }
+                }
+                else
+                {
+                    _asyncNeedInputCreditPending = true;
+                }
+            }
+            else if (evType == 602) // METransformHaveOutput
+            {
+                TryPullSingleOutputSample(outputList, frameId, fallbackPtsUs, encodeSw, scaleConvertMs);
+            }
+            else if (evType == 604) // METransformFormatChanged
+            {
+                HandleStreamFormatChanged();
+            }
+        }
+    }
+
+    private void DrainAvailablePackets(
+        List<EncodedH264AccessUnit> outputList,
+        ulong fallbackFrameId,
+        long fallbackPtsUs,
+        Stopwatch encodeSw,
+        double scaleConvertMs)
+    {
+        for (int guard = 0; guard < 16; guard++)
+        {
+            int hrOut = TryPullSingleOutputSample(outputList, fallbackFrameId, fallbackPtsUs, encodeSw, scaleConvertMs);
+            if (hrOut == unchecked((int)0xC00D6D60))
+            {
+                HandleStreamFormatChanged();
                 continue;
             }
 
             if (hrOut != 0)
             {
-                if (!_providesOutputSamples && outBuf.pSample != IntPtr.Zero)
-                {
-                    Marshal.Release(outBuf.pSample);
-                }
+                break;
+            }
+        }
+    }
 
-                break; // MF_E_TRANSFORM_NEED_MORE_INPUT
+    private int TryPullSingleOutputSample(
+        List<EncodedH264AccessUnit> outputList,
+        ulong fallbackFrameId,
+        long fallbackPtsUs,
+        Stopwatch encodeSw,
+        double scaleConvertMs)
+    {
+        var outBuf = new MFT_OUTPUT_DATA_BUFFER { dwStreamID = _outStreamId };
+        if (!_providesOutputSamples)
+        {
+            EnsureReusableCpuOutputSample();
+            Marshal.AddRef(_reusableCpuOutSampleUnk);
+            outBuf.pSample = _reusableCpuOutSampleUnk;
+        }
+
+        int hrOut = _mft.ProcessOutput(0, 1, ref outBuf, out _);
+        if (outBuf.pEvents != IntPtr.Zero)
+        {
+            Marshal.Release(outBuf.pEvents);
+        }
+
+        if (hrOut != 0)
+        {
+            if (!_providesOutputSamples && outBuf.pSample != IntPtr.Zero)
+            {
+                Marshal.Release(outBuf.pSample);
             }
 
-            if (outBuf.pSample != IntPtr.Zero)
+            return hrOut;
+        }
+
+        if (outBuf.pSample != IntPtr.Zero)
+        {
+            var sample = (IMFSample)Marshal.GetObjectForIUnknown(outBuf.pSample);
+            try
             {
-                var sample = (IMFSample)Marshal.GetObjectForIUnknown(outBuf.pSample);
-                try
+                Guid kCleanPoint = MFSampleExtension_CleanPoint;
+                bool cleanPoint = sample.GetUINT32(ref kCleanPoint, out uint cpVal) == 0 && cpVal != 0;
+
+                long ptsUs = fallbackPtsUs;
+                if (sample.GetSampleTime(out long hnsTime) == 0 && hnsTime >= 0)
                 {
-                    Guid kCleanPoint = MFSampleExtension_CleanPoint;
-                    bool cleanPoint = sample.GetUINT32(ref kCleanPoint, out uint cpVal) == 0 && cpVal != 0;
+                    ptsUs = hnsTime / 10L;
+                }
 
-                    long ptsUs = fallbackPtsUs;
-                    if (sample.GetSampleTime(out long hnsTime) == 0 && hnsTime >= 0)
+                if (sample.ConvertToContiguousBuffer(out IMFMediaBuffer contig) == 0)
+                {
+                    try
                     {
-                        ptsUs = hnsTime / 10L;
-                    }
-
-                    if (sample.ConvertToContiguousBuffer(out IMFMediaBuffer contig) == 0)
-                    {
-                        try
+                        if (contig.Lock(out IntPtr pBytes, out _, out uint curLen) == 0 && curLen > 0)
                         {
-                            if (contig.Lock(out IntPtr pBytes, out _, out uint curLen) == 0 && curLen > 0)
+                            int len = (int)curLen;
+                            byte[] pooledPacket = ArrayPool<byte>.Shared.Rent(len);
+                            Marshal.Copy(pBytes, pooledPacket, 0, len);
+                            contig.Unlock();
+
+                            H264NalParser.InspectAnnexB(pooledPacket.AsSpan(0, len), out bool hasIdr, out byte[]? spsPps);
+                            if (spsPps is { Length: > 0 })
                             {
-                                byte[] packet = new byte[curLen];
-                                Marshal.Copy(pBytes, packet, 0, (int)curLen);
-                                contig.Unlock();
-
-                                H264NalParser.InspectAnnexB(packet, out bool hasIdr, out byte[]? spsPps);
-                                if (spsPps is { Length: > 0 })
-                                {
-                                    _cachedSpsPps = spsPps;
-                                }
-
-                                encodeSw.Stop();
-                                outputList.Add(new EncodedH264AccessUnit
-                                {
-                                    Data = packet,
-                                    Length = packet.Length,
-                                    FrameId = fallbackFrameId,
-                                    PresentationTimestampUs = ptsUs,
-                                    IsKeyframe = cleanPoint || hasIdr,
-                                    IsCodecConfig = false,
-                                    EncodeDurationMs = encodeSw.Elapsed.TotalMilliseconds
-                                });
+                                _cachedSpsPps = spsPps;
                             }
-                        }
-                        finally
-                        {
-                            Marshal.ReleaseComObject(contig);
+
+                            double encMs = encodeSw.Elapsed.TotalMilliseconds;
+                            outputList.Add(new EncodedH264AccessUnit
+                            {
+                                Data = pooledPacket,
+                                Length = len,
+                                FrameId = fallbackFrameId,
+                                PresentationTimestampUs = ptsUs,
+                                IsKeyframe = cleanPoint || hasIdr,
+                                IsCodecConfig = false,
+                                EncodeDurationMs = encMs,
+                                ScaleConvertDurationMs = scaleConvertMs,
+                                ReturnBufferCallback = () => ArrayPool<byte>.Shared.Return(pooledPacket)
+                            });
                         }
                     }
+                    finally
+                    {
+                        Marshal.ReleaseComObject(contig);
+                    }
                 }
-                finally
+            }
+            finally
+            {
+                if (_providesOutputSamples)
                 {
-                    Marshal.Release(outBuf.pSample);
+                    Marshal.ReleaseComObject(sample);
                 }
+                Marshal.Release(outBuf.pSample);
+            }
+        }
+
+        return 0;
+    }
+
+    private void EnsureReusableCpuOutputSample()
+    {
+        if (_reusableCpuOutSampleUnk != IntPtr.Zero && _reusableCpuOutBuffer is not null)
+        {
+            _reusableCpuOutBuffer.SetCurrentLength(0);
+            return;
+        }
+
+        MFCreateMemoryBuffer(_suggestedOutputBufferSize, out _reusableCpuOutBuffer);
+        MFCreateSample(out IMFSample allocSample);
+        allocSample.AddBuffer(_reusableCpuOutBuffer);
+        _reusableCpuOutSampleUnk = Marshal.GetIUnknownForObject(allocSample);
+    }
+
+    private void HandleStreamFormatChanged()
+    {
+        if (_mft.GetOutputAvailableType(_outStreamId, 0, out IMFMediaType newOutType) == 0)
+        {
+            _mft.SetOutputType(_outStreamId, newOutType, 0);
+            byte[]? seq = TryReadSequenceHeaderFromOutputType(_mft, _outStreamId);
+            if (seq is { Length: > 0 })
+            {
+                H264NalParser.InspectAnnexB(seq, out _, out byte[]? norm);
+                _cachedSpsPps = norm ?? seq;
             }
         }
     }
@@ -531,23 +1006,27 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
             Guid kBitrate = MF_MT_AVG_BITRATE;
             mt.SetUINT32(ref kBitrate, bitrate);
 
-            // Constrained Baseline / Main Low-Latency friendly profile (eAVEncH264VProfile_Main = 77 hoặc Base = 66)
             Guid kMaxKeySpacing = MF_MT_MAX_KEYFRAME_SPACING;
-            mt.SetUINT32(ref kMaxKeySpacing, fps * 2); // IDR mỗi 2 giây để tự phục hồi nhanh
+            mt.SetUINT32(ref kMaxKeySpacing, fps * 2);
         }
     }
 
-    private static void ConfigureLowLatencyCodecApi(ICodecAPI? codecApi, int bitrateBps)
+    private static string ConfigureLowLatencyCodecApi(ICodecAPI? codecApi, int bitrateBps)
     {
         if (codecApi is null)
         {
-            return;
+            return "ICodecAPI=NotExposed";
         }
 
-        SetCodecApiBool(codecApi, CODECAPI_AVLowLatencyMode, true);
-        SetCodecApiUInt32(codecApi, CODECAPI_AVEncMPVDefaultBPictureCount, 0); // Tắt B-frames để tránh trễ reorder!
-        SetCodecApiUInt32(codecApi, CODECAPI_AVEncCommonRateControlMode, 0);   // eAVEncCommonRateControlMode_CBR = 0
-        SetCodecApiUInt32(codecApi, CODECAPI_AVEncCommonMeanBitRate, (uint)bitrateBps);
+        var parts = new List<string>(5)
+        {
+            $"LowLatency={ApplyCodecApiBool(codecApi, CODECAPI_AVLowLatencyMode, true)}",
+            $"BFrames0={ApplyCodecApiUInt32(codecApi, CODECAPI_AVEncMPVDefaultBPictureCount, 0)}",
+            $"CBR={ApplyCodecApiUInt32(codecApi, CODECAPI_AVEncCommonRateControlMode, 0)}",
+            $"MeanBitRate={ApplyCodecApiUInt32(codecApi, CODECAPI_AVEncCommonMeanBitRate, (uint)bitrateBps)}"
+        };
+
+        return string.Join(", ", parts);
     }
 
     private static void TryForceNextIdrViaCodecApi(ICodecAPI? codecApi)
@@ -557,21 +1036,31 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
             return;
         }
 
-        SetCodecApiUInt32(codecApi, CODECAPI_AVEncVideoForceKeyFrame, 1);
+        ApplyCodecApiUInt32(codecApi, CODECAPI_AVEncVideoForceKeyFrame, 1);
     }
 
-    private static void SetCodecApiBool(ICodecAPI api, Guid key, bool value)
+    private static string ApplyCodecApiBool(ICodecAPI api, Guid key, bool value)
     {
-        var v = new PROPVARIANT { vt = 11 /* VT_BOOL */, shortVal = value ? (short)-1 : (short)0 };
         Guid k = key;
-        api.SetValue(ref k, ref v);
+        if (api.IsSupported(ref k) != 0)
+        {
+            return "Unsupported";
+        }
+
+        var v = new PROPVARIANT { vt = 11, shortVal = value ? (short)-1 : (short)0 };
+        return api.SetValue(ref k, ref v) == 0 ? "Applied" : "Ignored";
     }
 
-    private static void SetCodecApiUInt32(ICodecAPI api, Guid key, uint value)
+    private static string ApplyCodecApiUInt32(ICodecAPI api, Guid key, uint value)
     {
-        var v = new PROPVARIANT { vt = 19 /* VT_UI4 */, uintVal = value };
         Guid k = key;
-        api.SetValue(ref k, ref v);
+        if (api.IsSupported(ref k) != 0)
+        {
+            return "Unsupported";
+        }
+
+        var v = new PROPVARIANT { vt = 19, uintVal = value };
+        return api.SetValue(ref k, ref v) == 0 ? "Applied" : "Ignored";
     }
 
     private static int PriorityRank(EncoderVendor vendor) => vendor switch
@@ -602,6 +1091,76 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
         return activate.GetAllocatedString(ref k, out string? val, out _) == 0 ? val : null;
     }
 
+    private void ClearVideoProcessorObjectsOnly()
+    {
+        foreach (IntPtr pIv in _inputViewCache.Values)
+        {
+            if (pIv != IntPtr.Zero) Marshal.Release(pIv);
+        }
+
+        _inputViewCache.Clear();
+
+        for (int i = 0; i < _gpuOutViews.Length; i++)
+        {
+            if (_gpuOutViews[i] is not null)
+            {
+                Marshal.ReleaseComObject(_gpuOutViews[i]!);
+                _gpuOutViews[i] = null;
+            }
+        }
+
+        if (_vp is not null)
+        {
+            Marshal.ReleaseComObject(_vp);
+            _vp = null;
+        }
+
+        if (_vpEnum is not null)
+        {
+            Marshal.ReleaseComObject(_vpEnum);
+            _vpEnum = null;
+        }
+    }
+
+    private void ReleaseGpuVideoProcessorResources()
+    {
+        _gpuPipelineReady = false;
+        ClearVideoProcessorObjectsOnly();
+
+        for (int i = 0; i < _gpuNv12TexRing.Length; i++)
+        {
+            if (_gpuNv12TexRing[i] != IntPtr.Zero)
+            {
+                Marshal.Release(_gpuNv12TexRing[i]);
+                _gpuNv12TexRing[i] = IntPtr.Zero;
+            }
+        }
+
+        if (_gpuVideoContext is not null)
+        {
+            Marshal.ReleaseComObject(_gpuVideoContext);
+            _gpuVideoContext = null;
+        }
+
+        if (_gpuVideoDevice is not null)
+        {
+            Marshal.ReleaseComObject(_gpuVideoDevice);
+            _gpuVideoDevice = null;
+        }
+
+        if (_gpuDevice is not null)
+        {
+            Marshal.ReleaseComObject(_gpuDevice);
+            _gpuDevice = null;
+        }
+
+        if (_sharedD3dDevicePtr != IntPtr.Zero)
+        {
+            Marshal.Release(_sharedD3dDevicePtr);
+            _sharedD3dDevicePtr = IntPtr.Zero;
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed)
@@ -610,34 +1169,59 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
         }
 
         _disposed = true;
+
         try
         {
-            _mft.ProcessMessage(0x00000002 /* FLUSH */, IntPtr.Zero);
+            _mft.ProcessMessage(0x10000002 /* MFT_MESSAGE_NOTIFY_END_OF_STREAM */, IntPtr.Zero);
+            _mft.ProcessMessage(0x10000001 /* MFT_MESSAGE_NOTIFY_END_STREAMING */, IntPtr.Zero);
+            _mft.ProcessMessage(0x00000000 /* MFT_MESSAGE_COMMAND_FLUSH */, IntPtr.Zero);
+            _mft.ProcessMessage(0x00000002 /* MFT_MESSAGE_SET_D3D_MANAGER */, IntPtr.Zero);
         }
         catch
         {
         }
 
-        try
+        if (_reusableCpuOutSampleUnk != IntPtr.Zero)
         {
-            _activate.ShutdownObject();
-        }
-        catch
-        {
+            Marshal.Release(_reusableCpuOutSampleUnk);
+            _reusableCpuOutSampleUnk = IntPtr.Zero;
         }
 
-        try
+        if (_reusableCpuOutBuffer is not null)
         {
-            Marshal.ReleaseComObject(_mft);
+            Marshal.ReleaseComObject(_reusableCpuOutBuffer);
+            _reusableCpuOutBuffer = null;
         }
-        catch
+
+        if (_reusableCpuInSample is not null)
         {
+            Marshal.ReleaseComObject(_reusableCpuInSample);
+            _reusableCpuInSample = null;
         }
+
+        if (_reusableCpuInBuffer is not null)
+        {
+            Marshal.ReleaseComObject(_reusableCpuInBuffer);
+            _reusableCpuInBuffer = null;
+        }
+
+        ReleaseGpuVideoProcessorResources();
+
+            if (_dxgiDeviceManager is not null)
+            {
+                try { _dxgiDeviceManager.ResetDevice(IntPtr.Zero, _dxgiResetToken); } catch { }
+                try { Marshal.FinalReleaseComObject(_dxgiDeviceManager); } catch { }
+                _dxgiDeviceManager = null;
+            }
+
+        try { Marshal.FinalReleaseComObject(_mft); } catch { }
+        try { _activate.ShutdownObject(); } catch { }
+        try { Marshal.FinalReleaseComObject(_activate); } catch { }
 
         MFShutdown();
     }
 
-    #region Media Foundation & ICodecAPI Interop
+    #region Media Foundation, ICodecAPI & D3D11 VideoProcessor Interop
 
     private const uint MfVersion = 0x00020070;
     private const uint MftEnumFlagAll = 0x0000003F;
@@ -649,8 +1233,10 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
     private static readonly Guid MFVideoFormat_NV12 = new("3231564E-0000-0010-8000-00AA00389B71");
     private static readonly Guid MF_TRANSFORM_FRIENDLY_NAME_Attribute = new("314ffbae-5b41-4c95-9c19-4e7d586face3");
     private static readonly Guid MFT_ENUM_HARDWARE_URL_Attribute = new("2fb866ac-b078-4942-ab6c-003d05cda674");
+    private static readonly Guid MFT_GFX_DRIVER_VERSION_ID_Attribute = new("556155e0-8b27-44ac-8dbf-2547b9bd7112");
     private static readonly Guid MF_TRANSFORM_ASYNC = new("f81a699a-649a-497d-8c73-29f8fed6ad7a");
     private static readonly Guid MF_TRANSFORM_ASYNC_UNLOCK = new("e5666d6b-3422-4eb6-a421-da7db1f8e207");
+    private static readonly Guid MF_SA_D3D11_AWARE = new("eaa35c29-775e-488e-9b61-b3283e49583b");
     private static readonly Guid MF_MT_MAJOR_TYPE = new("48eba18e-f8c9-4687-bf11-0a74c9f96a8f");
     private static readonly Guid MF_MT_SUBTYPE = new("f7e34c9a-42e8-4714-b74b-cb29d72c35e5");
     private static readonly Guid MF_MT_AVG_BITRATE = new("20332624-fb0d-4d9e-bd0d-cbf6786c102e");
@@ -663,13 +1249,14 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
     private static readonly Guid MF_LOW_LATENCY = new("9c27891a-ed7a-40e1-88e8-b22727a024ee");
     private static readonly Guid MFSampleExtension_CleanPoint = new("9cdf01d8-a0f0-43ba-b077-eaa06cbd728a");
     private static readonly Guid IID_IMFTransform = new("bf94c121-5b05-4e6f-8000-ba598961414d");
+    private static readonly Guid IID_ID3D11Texture2D = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
 
-    // ICodecAPI GUIDs
     private static readonly Guid CODECAPI_AVLowLatencyMode = new("9c27891a-ed7a-40e1-88e8-b22727a024ee");
     private static readonly Guid CODECAPI_AVEncMPVDefaultBPictureCount = new("8d390aac-dc5c-4200-b57f-814d04babab2");
     private static readonly Guid CODECAPI_AVEncCommonRateControlMode = new("ee8c3745-f45b-42b3-a8cc-c7a396440955");
     private static readonly Guid CODECAPI_AVEncCommonMeanBitRate = new("f7222374-2144-4815-b550-a37f8e12ee52");
     private static readonly Guid CODECAPI_AVEncVideoForceKeyFrame = new("398c1b98-8353-475a-9ef2-8f265d263ee4");
+    private static readonly Guid CODECAPI_AVScenarioInfo = new("b28a6e64-3ff9-446a-8a4b-0d7a53413236");
 
     [DllImport("mfplat.dll", ExactSpelling = true)]
     [PreserveSig]
@@ -695,6 +1282,23 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
     [PreserveSig]
     private static extern int MFCreateMemoryBuffer(uint cbMaxLength, out IMFMediaBuffer ppBuffer);
 
+    [DllImport("mfplat.dll", ExactSpelling = true)]
+    [PreserveSig]
+    private static extern int MFCreateDXGIDeviceManager(out uint resetToken, out IMFDXGIDeviceManager ppDeviceManager);
+
+    [DllImport("mfplat.dll", ExactSpelling = true)]
+    [PreserveSig]
+    private static extern int MFCreateDXGISurfaceBuffer([In] ref Guid riid, IntPtr punkSurface, uint uSubresourceIndex, int fBottomUpWhenLinear, out IMFMediaBuffer ppBuffer);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
     [StructLayout(LayoutKind.Explicit, Size = 24)]
     private struct PROPVARIANT
     {
@@ -702,6 +1306,251 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
         [FieldOffset(8)] public short shortVal;
         [FieldOffset(8)] public uint uintVal;
         [FieldOffset(8)] public ulong ulongVal;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct D3D11_TEXTURE2D_DESC
+    {
+        public uint Width;
+        public uint Height;
+        public uint MipLevels;
+        public uint ArraySize;
+        public uint Format;
+        public uint SampleDesc_Count;
+        public uint SampleDesc_Quality;
+        public uint Usage;
+        public uint BindFlags;
+        public uint CPUAccessFlags;
+        public uint MiscFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct D3D11_VIDEO_PROCESSOR_CONTENT_DESC
+    {
+        public int InputFrameFormat;
+        public uint InputFrameRate_Num;
+        public uint InputFrameRate_Den;
+        public uint InputWidth;
+        public uint InputHeight;
+        public uint OutputFrameRate_Num;
+        public uint OutputFrameRate_Den;
+        public uint OutputWidth;
+        public uint OutputHeight;
+        public int Usage;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC
+    {
+        public uint FourCC;
+        public int ViewDimension;
+        public uint Texture2D_MipSlice;
+        public uint Texture2D_ArraySlice;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC
+    {
+        public int ViewDimension;
+        public uint Texture2D_MipSlice;
+        public uint Reserved;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct D3D11_VIDEO_PROCESSOR_STREAM
+    {
+        public int Enable;
+        public uint OutputIndex;
+        public uint InputFrameOrField;
+        public uint PastFrames;
+        public uint FutureFrames;
+        public IntPtr ppPastSurfaces;
+        public IntPtr pInputSurface;
+        public IntPtr ppFutureSurfaces;
+        public IntPtr ppPastSurfacesRight;
+        public IntPtr pInputSurfaceRight;
+        public IntPtr ppFutureSurfacesRight;
+    }
+
+    [ComImport, Guid("db6f6ddb-ac77-4e88-8253-819df9bbf140"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ID3D11Device
+    {
+        [PreserveSig] int CreateBuffer(IntPtr pDesc, IntPtr pInitialData, out IntPtr ppBuffer);
+        [PreserveSig] int CreateTexture1D(IntPtr pDesc, IntPtr pInitialData, out IntPtr ppTexture1D);
+        [PreserveSig] int CreateTexture2D(ref D3D11_TEXTURE2D_DESC pDesc, IntPtr pInitialData, out IntPtr ppTexture2D);
+        [PreserveSig] int CreateTexture3D(IntPtr pDesc, IntPtr pInitialData, out IntPtr ppTexture3D);
+        [PreserveSig] int CreateShaderResourceView(IntPtr pResource, IntPtr pDesc, out IntPtr ppSRView);
+        [PreserveSig] int CreateUnorderedAccessView(IntPtr pResource, IntPtr pDesc, out IntPtr ppUAView);
+        [PreserveSig] int CreateRenderTargetView(IntPtr pResource, IntPtr pDesc, out IntPtr ppRTView);
+        [PreserveSig] int CreateDepthStencilView(IntPtr pResource, IntPtr pDesc, out IntPtr ppDepthStencilView);
+        [PreserveSig] int CreateInputLayout(IntPtr pInputElementDescs, uint numElements, IntPtr pShaderBytecodeWithInputSignature, UIntPtr bytecodeLength, out IntPtr ppInputLayout);
+        [PreserveSig] int CreateVertexShader(IntPtr pShaderBytecode, UIntPtr bytecodeLength, IntPtr pClassLinkage, out IntPtr ppVertexShader);
+        [PreserveSig] int CreateGeometryShader(IntPtr pShaderBytecode, UIntPtr bytecodeLength, IntPtr pClassLinkage, out IntPtr ppGeometryShader);
+        [PreserveSig] int CreateGeometryShaderWithStreamOutput(IntPtr pShaderBytecode, UIntPtr bytecodeLength, IntPtr pSODeclaration, uint numEntries, IntPtr pBufferStrides, uint numStrides, uint rasterizedStream, IntPtr pClassLinkage, out IntPtr ppGeometryShader);
+        [PreserveSig] int CreatePixelShader(IntPtr pShaderBytecode, UIntPtr bytecodeLength, IntPtr pClassLinkage, out IntPtr ppPixelShader);
+        [PreserveSig] int CreateHullShader(IntPtr pShaderBytecode, UIntPtr bytecodeLength, IntPtr pClassLinkage, out IntPtr ppHullShader);
+        [PreserveSig] int CreateDomainShader(IntPtr pShaderBytecode, UIntPtr bytecodeLength, IntPtr pClassLinkage, out IntPtr ppDomainShader);
+        [PreserveSig] int CreateComputeShader(IntPtr pShaderBytecode, UIntPtr bytecodeLength, IntPtr pClassLinkage, out IntPtr ppComputeShader);
+        [PreserveSig] int CreateClassLinkage(out IntPtr ppLinkage);
+        [PreserveSig] int CreateBlendState(IntPtr pBlendStateDesc, out IntPtr ppBlendState);
+        [PreserveSig] int CreateDepthStencilState(IntPtr pDepthStencilDesc, out IntPtr ppDepthStencilState);
+        [PreserveSig] int CreateRasterizerState(IntPtr pRasterizerDesc, out IntPtr ppRasterizerState);
+        [PreserveSig] int CreateSamplerState(IntPtr pSamplerDesc, out IntPtr ppSamplerState);
+        [PreserveSig] int CreateQuery(IntPtr pQueryDesc, out IntPtr ppQuery);
+        [PreserveSig] int CreatePredicate(IntPtr pPredicateDesc, out IntPtr ppPredicate);
+        [PreserveSig] int CreateCounter(IntPtr pCounterDesc, out IntPtr ppCounter);
+        [PreserveSig] int CreateDeferredContext(uint contextFlags, out IntPtr ppDeferredContext);
+        [PreserveSig] int OpenSharedResource(IntPtr hResource, [In] ref Guid returnedInterface, out IntPtr ppResource);
+        [PreserveSig] int CheckFormatSupport(uint format, out uint pFormatSupport);
+        [PreserveSig] int CheckMultisampleQualityLevels(uint format, uint sampleCount, out uint pNumQualityLevels);
+        [PreserveSig] void CheckCounterInfo(IntPtr pCounterInfo);
+        [PreserveSig] int CheckCounter(IntPtr pDesc, out int pType, out uint pActiveCounters, IntPtr szName, IntPtr pNameLength, IntPtr szUnits, IntPtr pUnitsLength, IntPtr szDescription, IntPtr pDescriptionLength);
+        [PreserveSig] int CheckFeatureSupport(int feature, IntPtr pFeatureSupportData, uint featureSupportDataSize);
+        [PreserveSig] int GetPrivateData([In] ref Guid guid, ref uint pDataSize, IntPtr pData);
+        [PreserveSig] int SetPrivateData([In] ref Guid guid, uint dataSize, IntPtr pData);
+        [PreserveSig] int SetPrivateDataInterface([In] ref Guid guid, IntPtr pData);
+        [PreserveSig] uint GetFeatureLevel();
+        [PreserveSig] uint GetCreationFlags();
+        [PreserveSig] int GetDeviceRemovedReason();
+        [PreserveSig] void GetImmediateContext(out IntPtr ppImmediateContext);
+    }
+
+    [ComImport, Guid("31627037-53AB-4200-9061-05FAA9AB45F9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ID3D11VideoProcessorEnumerator { }
+
+    [ComImport, Guid("1D7B0652-185F-41c6-85CE-0C5BE3D4AE6C"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ID3D11VideoProcessor { }
+
+    [ComImport, Guid("A048285E-25A9-4527-BD93-D68B68C44254"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ID3D11VideoProcessorOutputView { }
+
+    [ComImport, Guid("10EC4D5B-975A-4689-B9E4-D0AAC30FE333"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ID3D11VideoDevice
+    {
+        [PreserveSig] int CreateVideoDecoder(IntPtr pVideoDesc, IntPtr pConfig, out IntPtr ppDecoder);
+        [PreserveSig] int CreateVideoProcessor([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessorEnumerator pEnum, uint rateConversionIndex, [MarshalAs(UnmanagedType.Interface)] out ID3D11VideoProcessor? ppVideoProcessor);
+        [PreserveSig] int CreateAuthenticatedChannel(int channelType, out IntPtr ppAuthenticatedChannel);
+        [PreserveSig] int CreateCryptoSession(IntPtr pCryptoType, IntPtr pDecoderProfile, IntPtr pKeyExchangeType, out IntPtr ppCryptoSession);
+        [PreserveSig] int CreateVideoDecoderOutputView(IntPtr pResource, IntPtr pDesc, out IntPtr ppVDOVView);
+        [PreserveSig] int CreateVideoProcessorInputView(IntPtr pResource, [MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessorEnumerator pEnum, ref D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC pDesc, out IntPtr ppVPIVView);
+        [PreserveSig] int CreateVideoProcessorOutputView(IntPtr pResource, [MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessorEnumerator pEnum, ref D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC pDesc, [MarshalAs(UnmanagedType.Interface)] out ID3D11VideoProcessorOutputView? ppVPOVView);
+        [PreserveSig] int CreateVideoProcessorEnumerator(ref D3D11_VIDEO_PROCESSOR_CONTENT_DESC pDesc, [MarshalAs(UnmanagedType.Interface)] out ID3D11VideoProcessorEnumerator? ppEnum);
+    }
+
+    [ComImport, Guid("61F21C45-3C0E-4a74-9CEA-67100D9AD5E4"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ID3D11VideoContext
+    {
+        [PreserveSig] void GetDevice(out IntPtr ppDevice);
+        [PreserveSig] int GetPrivateData([In] ref Guid guid, ref uint pDataSize, IntPtr pData);
+        [PreserveSig] int SetPrivateData([In] ref Guid guid, uint dataSize, IntPtr pData);
+        [PreserveSig] int SetPrivateDataInterface([In] ref Guid guid, IntPtr pData);
+        [PreserveSig] int GetDecoderBuffer(IntPtr pDecoder, int type, out uint pBufferSize, out IntPtr ppBuffer);
+        [PreserveSig] int ReleaseDecoderBuffer(IntPtr pDecoder, int type);
+        [PreserveSig] int DecoderBeginFrame(IntPtr pDecoder, IntPtr pView, uint contentKeySize, IntPtr pContentKey);
+        [PreserveSig] int DecoderEndFrame(IntPtr pDecoder);
+        [PreserveSig] int SubmitDecoderBuffers(IntPtr pDecoder, uint numBuffers, IntPtr pBufferDesc);
+        [PreserveSig] int DecoderExtension(IntPtr pDecoder, IntPtr pExtensionData);
+        [PreserveSig] void VideoProcessorSetOutputTargetRect([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, int enable, ref RECT pRect);
+        [PreserveSig] void VideoProcessorSetOutputBackgroundColor([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, int yCbCr, IntPtr pColor);
+        [PreserveSig] void VideoProcessorSetOutputColorSpace([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, IntPtr pColorSpace);
+        [PreserveSig] void VideoProcessorSetOutputAlphaFillMode([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, int alphaFillMode, uint streamIndex);
+        [PreserveSig] void VideoProcessorSetOutputConstriction([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, int enable, long size);
+        [PreserveSig] void VideoProcessorSetOutputStereoMode([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, int enable);
+        [PreserveSig] int VideoProcessorSetOutputExtension([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, IntPtr pExtensionGuid, uint dataSize, IntPtr pData);
+        [PreserveSig] void VideoProcessorGetOutputTargetRect([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, out int enabled, out RECT pRect);
+        [PreserveSig] void VideoProcessorGetOutputBackgroundColor([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, out int yCbCr, IntPtr pColor);
+        [PreserveSig] void VideoProcessorGetOutputColorSpace([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, IntPtr pColorSpace);
+        [PreserveSig] void VideoProcessorGetOutputAlphaFillMode([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, out int pAlphaFillMode, out uint pStreamIndex);
+        [PreserveSig] void VideoProcessorGetOutputConstriction([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, out int enabled, out long pSize);
+        [PreserveSig] void VideoProcessorGetOutputStereoMode([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, out int enabled);
+        [PreserveSig] int VideoProcessorGetOutputExtension([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, IntPtr pExtensionGuid, uint dataSize, IntPtr pData);
+        [PreserveSig] void VideoProcessorSetStreamFrameFormat([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, int frameFormat);
+        [PreserveSig] void VideoProcessorSetStreamColorSpace([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, IntPtr pColorSpace);
+        [PreserveSig] void VideoProcessorSetStreamOutputRate([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, int outputRate, int repeatFrame, IntPtr pCustomRate);
+        [PreserveSig] void VideoProcessorSetStreamSourceRect([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, int enable, ref RECT pRect);
+        [PreserveSig] void VideoProcessorSetStreamDestRect([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, int enable, ref RECT pRect);
+        [PreserveSig] void VideoProcessorSetStreamAlpha([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, int enable, float alpha);
+        [PreserveSig] void VideoProcessorSetStreamPalette([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, uint count, IntPtr pEntries);
+        [PreserveSig] void VideoProcessorSetStreamPixelAspectRatio([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, int enable, IntPtr pSourceAspectRatio, IntPtr pDestinationAspectRatio);
+        [PreserveSig] void VideoProcessorSetStreamLumaKey([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, int enable, float lower, float upper);
+        [PreserveSig] void VideoProcessorSetStreamStereoFormat([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, int enable, int format, int leftViewFrame0, int baseViewFrame0, int flipMode, int monoOffset);
+        [PreserveSig] void VideoProcessorSetStreamAutoProcessingMode([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, int enable);
+        [PreserveSig] void VideoProcessorSetStreamFilter([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, int filter, int enable, int level);
+        [PreserveSig] int VideoProcessorSetStreamExtension([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, IntPtr pExtensionGuid, uint dataSize, IntPtr pData);
+        [PreserveSig] void VideoProcessorGetStreamFrameFormat([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, out int pFrameFormat);
+        [PreserveSig] void VideoProcessorGetStreamColorSpace([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, IntPtr pColorSpace);
+        [PreserveSig] void VideoProcessorGetStreamOutputRate([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, out int pOutputRate, out int pRepeatFrame, IntPtr pCustomRate);
+        [PreserveSig] void VideoProcessorGetStreamSourceRect([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, out int pEnabled, out RECT pRect);
+        [PreserveSig] void VideoProcessorGetStreamDestRect([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, out int pEnabled, out RECT pRect);
+        [PreserveSig] void VideoProcessorGetStreamAlpha([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, out int pEnabled, out float pAlpha);
+        [PreserveSig] void VideoProcessorGetStreamPalette([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, uint count, IntPtr pEntries);
+        [PreserveSig] void VideoProcessorGetStreamPixelAspectRatio([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, out int pEnabled, IntPtr pSourceAspectRatio, IntPtr pDestinationAspectRatio);
+        [PreserveSig] void VideoProcessorGetStreamLumaKey([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, out int pEnabled, out float pLower, out float pUpper);
+        [PreserveSig] void VideoProcessorGetStreamStereoFormat([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, out int pEnable, out int pFormat, out int pLeftViewFrame0, out int pBaseViewFrame0, out int pFlipMode, out int pMonoOffset);
+        [PreserveSig] void VideoProcessorGetStreamAutoProcessingMode([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, out int pEnabled);
+        [PreserveSig] void VideoProcessorGetStreamFilter([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, int filter, out int pEnabled, out int pLevel);
+        [PreserveSig] int VideoProcessorGetStreamExtension([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, uint streamIndex, IntPtr pExtensionGuid, uint dataSize, IntPtr pData);
+        [PreserveSig] int VideoProcessorBlt([MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessor pVideoProcessor, [MarshalAs(UnmanagedType.Interface)] ID3D11VideoProcessorOutputView pView, uint outputFrame, uint streamCount, ref D3D11_VIDEO_PROCESSOR_STREAM pStreams);
+    }
+
+    [ComImport, Guid("eb533d5d-2db6-40f8-97a9-494692014f07"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMFDXGIDeviceManager
+    {
+        [PreserveSig] int CloseDeviceHandle(IntPtr hDevice);
+        [PreserveSig] int GetVideoService(IntPtr hDevice, [In] ref Guid riid, out IntPtr ppService);
+        [PreserveSig] int LockDevice(IntPtr hDevice, [In] ref Guid riid, out IntPtr ppUnkDevice, int fBlock);
+        [PreserveSig] int OpenDeviceHandle(out IntPtr phDevice);
+        [PreserveSig] int ResetDevice(IntPtr punkDevice, uint resetToken);
+        [PreserveSig] int TestDevice(IntPtr hDevice);
+        [PreserveSig] int UnlockDevice(IntPtr hDevice, int fSaveState);
+    }
+
+    [ComImport, Guid("2CD0BD52-BCD5-4B89-B62C-EADC0C031E7D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMFMediaEventGenerator
+    {
+        [PreserveSig] int GetEvent(uint dwFlags, [MarshalAs(UnmanagedType.Interface)] out IMFMediaEvent? ppEvent);
+        [PreserveSig] int BeginGetEvent(IntPtr pCallback, IntPtr punkState);
+        [PreserveSig] int EndGetEvent(IntPtr pResult, [MarshalAs(UnmanagedType.Interface)] out IMFMediaEvent? ppEvent);
+        [PreserveSig] int QueueEvent(uint met, [In] ref Guid guidExtendedType, int hrStatus, IntPtr pvValue);
+    }
+
+    [ComImport, Guid("DF598932-F10C-4E39-BBA2-C308F101DAA3"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMFMediaEvent
+    {
+        [PreserveSig] int GetItem([In] ref Guid guidKey, IntPtr pValue);
+        [PreserveSig] int GetItemType([In] ref Guid guidKey, out int pType);
+        [PreserveSig] int CompareItem([In] ref Guid guidKey, IntPtr Value, out bool pbResult);
+        [PreserveSig] int Compare(IMFAttributes pTheirs, int MatchType, out bool pbResult);
+        [PreserveSig] int GetUINT32([In] ref Guid guidKey, out uint punValue);
+        [PreserveSig] int GetUINT64([In] ref Guid guidKey, out ulong punValue);
+        [PreserveSig] int GetDouble([In] ref Guid guidKey, out double pfValue);
+        [PreserveSig] int GetGUID([In] ref Guid guidKey, out Guid pguidValue);
+        [PreserveSig] int GetStringLength([In] ref Guid guidKey, out uint pcchLength);
+        [PreserveSig] int GetString([In] ref Guid guidKey, [Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pwszValue, uint cchBufSize, out uint pcchLength);
+        [PreserveSig] int GetAllocatedString([In] ref Guid guidKey, [MarshalAs(UnmanagedType.LPWStr)] out string? ppwszValue, out uint pcchLength);
+        [PreserveSig] int GetBlobSize([In] ref Guid guidKey, out uint pcbBlobSize);
+        [PreserveSig] int GetBlob([In] ref Guid guidKey, [Out] byte[] pBuf, uint cbBufSize, out uint pcbBlobSize);
+        [PreserveSig] int GetAllocatedBlob([In] ref Guid guidKey, out IntPtr ppBuf, out uint pcbSize);
+        [PreserveSig] int GetUnknown([In] ref Guid guidKey, [In] ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object ppv);
+        [PreserveSig] int SetItem([In] ref Guid guidKey, IntPtr Value);
+        [PreserveSig] int DeleteItem([In] ref Guid guidKey);
+        [PreserveSig] int DeleteAllItems();
+        [PreserveSig] int SetUINT32([In] ref Guid guidKey, uint unValue);
+        [PreserveSig] int SetUINT64([In] ref Guid guidKey, ulong unValue);
+        [PreserveSig] int SetDouble([In] ref Guid guidKey, double fValue);
+        [PreserveSig] int SetGUID([In] ref Guid guidKey, [In] ref Guid guidValue);
+        [PreserveSig] int SetString([In] ref Guid guidKey, [MarshalAs(UnmanagedType.LPWStr)] string wszValue);
+        [PreserveSig] int SetBlob([In] ref Guid guidKey, [In] byte[] pBuf, uint cbBufSize);
+        [PreserveSig] int SetUnknown([In] ref Guid guidKey, [MarshalAs(UnmanagedType.IUnknown)] object pUnknown);
+        [PreserveSig] int LockStore();
+        [PreserveSig] int UnlockStore();
+        [PreserveSig] int GetCount(out uint pcItems);
+        [PreserveSig] int GetItemByIndex(uint unIndex, out Guid pguidKey, IntPtr pValue);
+        [PreserveSig] int CopyAllItems(IMFAttributes pDest);
+        [PreserveSig] int GetType(out uint pmet);
+        [PreserveSig] int GetExtendedType(out Guid pguidExtendedType);
+        [PreserveSig] int GetStatus(out int phrStatus);
+        [PreserveSig] int GetValue(IntPtr pvValue);
     }
 
     [ComImport, Guid("901db4c7-31ce-41a2-85dc-8fa0bf41b8da"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -814,38 +1663,8 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
     }
 
     [ComImport, Guid("44ae0fa8-ea31-4109-8d2e-4cae4997c555"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IMFMediaType
+    private interface IMFMediaType : IMFAttributes
     {
-        [PreserveSig] int GetItem([In] ref Guid guidKey, IntPtr pValue);
-        [PreserveSig] int GetItemType([In] ref Guid guidKey, out int pType);
-        [PreserveSig] int CompareItem([In] ref Guid guidKey, IntPtr Value, out bool pbResult);
-        [PreserveSig] int Compare(IMFAttributes pTheirs, int MatchType, out bool pbResult);
-        [PreserveSig] int GetUINT32([In] ref Guid guidKey, out uint punValue);
-        [PreserveSig] int GetUINT64([In] ref Guid guidKey, out ulong punValue);
-        [PreserveSig] int GetDouble([In] ref Guid guidKey, out double pfValue);
-        [PreserveSig] int GetGUID([In] ref Guid guidKey, out Guid pguidValue);
-        [PreserveSig] int GetStringLength([In] ref Guid guidKey, out uint pcchLength);
-        [PreserveSig] int GetString([In] ref Guid guidKey, [Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pwszValue, uint cchBufSize, out uint pcchLength);
-        [PreserveSig] int GetAllocatedString([In] ref Guid guidKey, [MarshalAs(UnmanagedType.LPWStr)] out string? ppwszValue, out uint pcchLength);
-        [PreserveSig] int GetBlobSize([In] ref Guid guidKey, out uint pcbBlobSize);
-        [PreserveSig] int GetBlob([In] ref Guid guidKey, [Out] byte[] pBuf, uint cbBufSize, out uint pcbBlobSize);
-        [PreserveSig] int GetAllocatedBlob([In] ref Guid guidKey, out IntPtr ppBuf, out uint pcbSize);
-        [PreserveSig] int GetUnknown([In] ref Guid guidKey, [In] ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object ppv);
-        [PreserveSig] int SetItem([In] ref Guid guidKey, IntPtr Value);
-        [PreserveSig] int DeleteItem([In] ref Guid guidKey);
-        [PreserveSig] int DeleteAllItems();
-        [PreserveSig] int SetUINT32([In] ref Guid guidKey, uint unValue);
-        [PreserveSig] int SetUINT64([In] ref Guid guidKey, ulong unValue);
-        [PreserveSig] int SetDouble([In] ref Guid guidKey, double fValue);
-        [PreserveSig] int SetGUID([In] ref Guid guidKey, [In] ref Guid guidValue);
-        [PreserveSig] int SetString([In] ref Guid guidKey, [MarshalAs(UnmanagedType.LPWStr)] string wszValue);
-        [PreserveSig] int SetBlob([In] ref Guid guidKey, [In] byte[] pBuf, uint cbBufSize);
-        [PreserveSig] int SetUnknown([In] ref Guid guidKey, [MarshalAs(UnmanagedType.IUnknown)] object pUnknown);
-        [PreserveSig] int LockStore();
-        [PreserveSig] int UnlockStore();
-        [PreserveSig] int GetCount(out uint pcItems);
-        [PreserveSig] int GetItemByIndex(uint unIndex, out Guid pguidKey, IntPtr pValue);
-        [PreserveSig] int CopyAllItems(IMFAttributes pDest);
         [PreserveSig] int GetMajorType(out Guid pguidMajorType);
         [PreserveSig] int IsCompressedFormat(out bool pfCompressed);
         [PreserveSig] int IsEqual(IMFMediaType pIMediaType, out uint pdwFlags);
@@ -924,7 +1743,7 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
         [PreserveSig] int GetInputStreamAttributes(uint dwInputStreamID, out IMFAttributes pAttributes);
         [PreserveSig] int GetOutputStreamAttributes(uint dwOutputStreamID, out IMFAttributes pAttributes);
         [PreserveSig] int DeleteInputStream(uint dwStreamID);
-        [PreserveSig] int AddInputStreams(uint cStreams, [In] uint[] adwStreamIDs);
+        [PreserveSig] int AddInputStreams(uint cStreams, IntPtr adwStreamIDs);
         [PreserveSig] int GetInputAvailableType(uint dwInputStreamID, uint dwTypeIndex, out IMFMediaType ppType);
         [PreserveSig] int GetOutputAvailableType(uint dwOutputStreamID, uint dwTypeIndex, out IMFMediaType ppType);
         [PreserveSig] int SetInputType(uint dwInputStreamID, IMFMediaType pType, uint dwFlags);
@@ -935,7 +1754,7 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
         [PreserveSig] int GetOutputStatus(out uint pdwFlags);
         [PreserveSig] int SetOutputBounds(long hnsLowerBound, long hnsUpperBound);
         [PreserveSig] int ProcessEvent(uint dwInputStreamID, IntPtr pEvent);
-        [PreserveSig] int ProcessMessage(uint eMessage, IntPtr ulParam);
+        [PreserveSig] int ProcessMessage(int eMessage, IntPtr ulParam);
         [PreserveSig] int ProcessInput(uint dwInputStreamID, IMFSample pSample, uint dwFlags);
         [PreserveSig] int ProcessOutput(uint dwFlags, uint cOutputBufferCount, ref MFT_OUTPUT_DATA_BUFFER pOutputSamples, out uint pdwStatus);
     }

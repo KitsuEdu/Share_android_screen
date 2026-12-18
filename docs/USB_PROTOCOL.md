@@ -4,7 +4,7 @@
 
 WiredScreen truyền toàn bộ thông điệp điều khiển và luồng video H.264 trực tiếp qua cáp USB vật lý bằng cơ chế **ADB Reverse TCP Loopback**:
 
-1. **Windows Host** chỉ mở `TcpListener` trên địa chỉ nội bộ `127.0.0.1:38451` (`TCP_NODELAY = true`, `SendBuffer = ReceiveBuffer = 1 MiB`). Tuyệt đối **không** bind `0.0.0.0`, không mở cổng mạng công ty, không dùng Wi-Fi/LAN hay USB Tethering.
+1. **Windows Host** chỉ mở `TcpListener` trên địa chỉ nội bộ `127.0.0.1:38451` (`TCP_NODELAY = true`, `SendBuffer = ReceiveBuffer = 256 KiB` chống bufferbloat). Tuyệt đối **không** bind `0.0.0.0`, không mở cổng mạng công ty, không dùng Wi-Fi/LAN hay USB Tethering.
 2. **Windows Host** tạo đường hầm riêng cho thiết bị đã chọn: `adb -s <serial> reverse tcp:38451 tcp:38451`.
 3. **Android Client** kết nối tới `127.0.0.1:38451` (bị khóa cứng bởi `network_security_config.xml` cấm mọi kết nối cleartext ra ngoài loopback).
 
@@ -18,7 +18,7 @@ WiredScreen truyền toàn bộ thông điệp điều khiển và luồng video
 |---|---|---|---|---|
 | `0` | 4 bytes | `uint32` | `Magic` | `0x5753524E` (`"WSRN"`). |
 | `4` | 1 byte | `uint8` | `Version` | Phiên bản giao thức (`1`). |
-| `5` | 1 byte | `uint8` | `MessageType` | Mã loại thông điệp (`1..18`). |
+| `5` | 1 byte | `uint8` | `MessageType` | Mã loại thông điệp (`1..20`). |
 | `6` | 2 bytes | `uint16` | `Flags` | Bitmask `VideoFrameFlags` (`0x0001 = Keyframe`, `0x0002 = CodecConfig`, `0x0004 = EndOfStream`). |
 | `8` | 4 bytes | `uint32` | `MessageId` | Số thứ tự thông điệp tăng dần hoặc ID đối chiếu `PING`/`PONG`. |
 | `12` | 8 bytes | `int64` | `TimestampUnixMs` | Thời điểm gửi (UTC ms). |
@@ -56,16 +56,18 @@ WiredScreen truyền toàn bộ thông điệp điều khiển và luồng video
 | `14` | `VIDEO_CONFIG` | PC -> Android | **Binary** | `16B SubHeader + SPS/PPS Annex-B` cấu hình `csd-0` / `csd-1` cho `MediaCodec`. |
 | `15` | `VIDEO_FRAME` | PC -> Android | **Binary** | `16B SubHeader + H.264 Access Unit` (`Flags & 1` đánh dấu IDR Keyframe). |
 | `16` | `REQUEST_KEYFRAME` | Android -> PC | JSON | Yêu cầu encoder Windows phát ngay khung IDR + SPS/PPS mới (khi mới gắn Surface hoặc phục hồi nghẽn). |
-| `17` | `STREAM_STATS` | Android -> PC | JSON | Báo cáo định kỳ `1s/lần`: FPS nhận/giải mã/hiển thị, tên decoder, thời gian decode, RAM, pin & nhiệt độ tablet. |
+| `17` | `STREAM_STATS` | Android -> PC | JSON | Báo cáo định kỳ `1s/lần`: FPS nhận/giải mã/hiển thị (`OnFrameRendered`), `frameIntervalP95Ms`, `displayRefreshHz`, tên decoder, thời gian decode, RAM, pin & nhiệt độ. |
 | `18` | `STREAM_ERROR` | Android -> PC | JSON | Báo cáo sự cố khởi tạo hoặc giải mã `MediaCodec` về Host. |
+| `19` | `CURSOR_STATE` | PC -> Android | **Binary (25B)** | Tọa độ chuột chuẩn hóa `0..10000` (`seq:u32`, `visible:u8`, `shapeId:u32`, `normX:i32`, `normY:i32`, `tsUs:i64`) có gộp trạng thái mới nhất (Coalescing), tổng 49 bytes trên dây. |
+| `20` | `CURSOR_SHAPE` | PC -> Android | **Binary** | `20B Header` (`shapeId:u32`, `width:i32`, `height:i32`, `hotX:i32`, `hotY:i32`) + `BGRA32 Pixels` (chỉ truyền khi hình dạng con trỏ thay đổi). |
 
 ---
 
 ## 4. Điều phối Ưu tiên Control vs Video & Chống Tích lũy Độ trễ (Backpressure)
 
-1. **Không để Video làm nghẽn Control Messages**:
-   - Các gói `VIDEO_FRAME` không ghi thẳng từ luồng encode xuống socket mà đi qua `BoundedChannel` có sức chứa tối đa **3 khung hình (`MaxVideoQueueCapacity = 3`)**.
-   - Các gói điều khiển (`STREAM_CONFIG`, `STREAM_STOP`, `PING`/`PONG`, `VIDEO_CONFIG`) lấy khóa ghi trực tiếp giữa hai khung video liên tiếp, đảm bảo lệnh dừng stream hay heartbeat luôn được gửi đi trong vài mili-giây.
+1. **Không để Video làm nghẽn Control & Cursor Messages**:
+   - Các gói `VIDEO_FRAME` được đóng gói 1 lần duy nhất trong `ArrayPool<byte>` và đi qua `BoundedChannel` có sức chứa tối đa **2 khung hình (`MaxVideoQueueCapacity = 2`)**.
+   - Các gói `CURSOR_STATE` được ghi đè nguyên tử vào một ô ưu tiên duy nhất (`Interlocked.Exchange`) và gửi ngay giữa hai gói video, đảm bảo con trỏ chuột không bao giờ phải xếp hàng sau hàng đợi video.
 2. **Bảo toàn chuỗi tham chiếu H.264 (Reference Frame Integrity)**:
    - Tại `VideoStreamingCoordinator`, trước khi capture/encode khung mới, nếu `PendingVideoQueueDepth >= 2`, hệ thống **loại bỏ khung hình thô ngay trước khi đưa vào encoder** (`DroppedPreEncodeFrames++`). Nhờ đó chuỗi tham chiếu `P-frame` của H.264 không bị đứt gãy, hình ảnh trên tablet không bao giờ bị nhòe ô vuông (macroblock corruption).
    - Trong trường hợp hiếm gặp một gói đã encode bị từ chối ở cửa hàng đợi hoặc hàng đợi 6 khung bên Android bị đầy, cờ đồng bộ `REQUEST_KEYFRAME` lập tức kích hoạt `ICodecAPI(CODECAPI_AVEncVideoForceKeyFrame = 1)` để phục hồi hình ảnh nguyên vẹn ngay ở khung kế tiếp.

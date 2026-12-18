@@ -1,10 +1,13 @@
 package com.wiredscreen.client
 
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
+import android.widget.FrameLayout
+import kotlin.math.abs
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -54,9 +57,12 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.wiredscreen.client.diagnostics.DeviceDiagnosticsCollector
 import com.wiredscreen.client.diagnostics.DeviceDiagnosticsSnapshot
+import com.wiredscreen.client.protocol.CursorShapePacket
+import com.wiredscreen.client.protocol.CursorStatePacket
 import com.wiredscreen.client.transport.ClientConnectionState
 import com.wiredscreen.client.transport.ClientSessionTelemetry
 import com.wiredscreen.client.transport.UsbLoopbackClient
+import com.wiredscreen.client.ui.CursorOverlayView
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
@@ -87,9 +93,44 @@ class MainActivity : ComponentActivity() {
                         runOnUiThread {
                             updateWindowFlagsForStreaming(fullscreen)
                         }
-                    }
+                    },
+                    onToggleAppWindow60Hz = { prefer60Hz ->
+                        runOnUiThread {
+                            applyPreferred60HzWindowMode(prefer60Hz)
+                        }
+                    },
+                    supports60HzWindowMode = hasDistinct60HzDisplayMode()
                 )
             }
+        }
+    }
+
+    private fun hasDistinct60HzDisplayMode(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
+        val modes = windowManager.defaultDisplay?.supportedModes ?: return false
+        val has60 = modes.any { abs(it.refreshRate - 60f) <= 1.2f }
+        val hasHigher = modes.any { it.refreshRate > 65f }
+        return has60 && hasHigher
+    }
+
+    private fun applyPreferred60HzWindowMode(prefer60Hz: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val display = windowManager.defaultDisplay ?: return
+        val currentMode = display.mode ?: return
+        val attrs = window.attributes
+        if (!prefer60Hz) {
+            attrs.preferredDisplayModeId = 0
+            window.attributes = attrs
+            return
+        }
+        val mode60 = display.supportedModes.firstOrNull {
+            it.physicalWidth == currentMode.physicalWidth &&
+                it.physicalHeight == currentMode.physicalHeight &&
+                abs(it.refreshRate - 60f) <= 1.2f
+        }
+        if (mode60 != null) {
+            attrs.preferredDisplayModeId = mode60.modeId
+            window.attributes = attrs
         }
     }
 
@@ -102,6 +143,7 @@ class MainActivity : ComponentActivity() {
             controller.hide(WindowInsetsCompat.Type.systemBars())
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            applyPreferred60HzWindowMode(false)
             controller.show(WindowInsetsCompat.Type.systemBars())
         }
     }
@@ -128,7 +170,9 @@ private fun WiredScreenRoot(
     snapshotProvider: () -> DeviceDiagnosticsSnapshot,
     initialSnapshot: DeviceDiagnosticsSnapshot,
     usbClient: UsbLoopbackClient,
-    onStreamingFullscreenChanged: (Boolean) -> Unit
+    onStreamingFullscreenChanged: (Boolean) -> Unit,
+    onToggleAppWindow60Hz: (Boolean) -> Unit,
+    supports60HzWindowMode: Boolean
 ) {
     var showSplash by remember { mutableStateOf(true) }
     var activeTab by remember { mutableStateOf(ClientTab.CONNECTION) }
@@ -156,7 +200,9 @@ private fun WiredScreenRoot(
             // Không có thanh toolbar cố định che hình; tự động hủy SurfaceView ngay khi ngắt kết nối hoặc Stop Streaming để không bao giờ treo ở frame cũ.
             isLiveVideoActive -> FullscreenLiveVideoView(
                 telemetry = telemetry,
-                usbClient = usbClient
+                usbClient = usbClient,
+                supports60HzWindowMode = supports60HzWindowMode,
+                onToggleAppWindow60Hz = onToggleAppWindow60Hz
             )
 
             else -> {
@@ -204,13 +250,17 @@ private fun WiredScreenRoot(
 @Composable
 private fun FullscreenLiveVideoView(
     telemetry: ClientSessionTelemetry,
-    usbClient: UsbLoopbackClient
+    usbClient: UsbLoopbackClient,
+    supports60HzWindowMode: Boolean,
+    onToggleAppWindow60Hz: (Boolean) -> Unit
 ) {
     var showFloatingPanel by remember { mutableStateOf(false) }
     var showPerfOverlay by remember { mutableStateOf(false) }
+    var prefer60HzWindow by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
+            usbClient.attachCursorOverlaySink(null)
             usbClient.detachVideoSurface(null)
         }
     }
@@ -244,22 +294,72 @@ private fun FullscreenLiveVideoView(
             AndroidView(
                 modifier = Modifier.size(boxWidth, boxHeight),
                 factory = { ctx ->
-                    SurfaceView(ctx).apply {
-                        setBackgroundColor(AndroidColor.TRANSPARENT)
-                        holder.addCallback(object : SurfaceHolder.Callback {
-                            override fun surfaceCreated(holder: SurfaceHolder) {
-                                usbClient.attachVideoSurface(holder.surface)
+                    FrameLayout(ctx).apply {
+                        val surfaceView = SurfaceView(ctx).apply {
+                            setBackgroundColor(AndroidColor.TRANSPARENT)
+                            holder.addCallback(object : SurfaceHolder.Callback {
+                                override fun surfaceCreated(holder: SurfaceHolder) {
+                                    usbClient.attachVideoSurface(holder.surface)
+                                }
+
+                                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                                    usbClient.attachVideoSurface(holder.surface)
+                                }
+
+                                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                    usbClient.detachVideoSurface(holder.surface)
+                                }
+                            })
+                        }
+
+                        val cursorView = CursorOverlayView(ctx).apply {
+                            updateGeometry(
+                                streamW = telemetry.streamWidth,
+                                streamH = telemetry.streamHeight,
+                                srcW = telemetry.sourceWidth,
+                                srcH = telemetry.sourceHeight
+                            )
+                        }
+
+                        tag = cursorView
+
+                        addView(
+                            surfaceView,
+                            FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT
+                            )
+                        )
+                        addView(
+                            cursorView,
+                            FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT
+                            )
+                        )
+
+                        usbClient.attachCursorOverlaySink(object : UsbLoopbackClient.CursorOverlaySink {
+                            override fun onCursorShape(packet: CursorShapePacket) {
+                                cursorView.applyCursorShape(packet)
                             }
 
-                            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                                usbClient.attachVideoSurface(holder.surface)
+                            override fun onCursorState(packet: CursorStatePacket) {
+                                cursorView.applyCursorState(packet)
                             }
 
-                            override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                usbClient.detachVideoSurface(holder.surface)
+                            override fun onCursorReset() {
+                                cursorView.clearCursor()
                             }
                         })
                     }
+                },
+                update = { container ->
+                    (container.tag as? CursorOverlayView)?.updateGeometry(
+                        streamW = telemetry.streamWidth,
+                        streamH = telemetry.streamHeight,
+                        srcW = telemetry.sourceWidth,
+                        srcH = telemetry.sourceHeight
+                    )
                 }
             )
         }
@@ -289,7 +389,7 @@ private fun FullscreenLiveVideoView(
                     fontFamily = FontFamily.Monospace
                 )
                 Text(
-                    text = "Decoder: ${dm.decoderName} (${if (dm.isHardwareDecoder) "HW" else "SW"}) | ${String.format("%.2f ms", dm.averageDecodeMs)}",
+                    text = "Decoder: ${dm.decoderName} (${if (dm.isHardwareDecoder) "HW" else "SW"}) | ${String.format("%.2f ms", dm.averageDecodeMs)} | P95: ${String.format("%.1f ms", dm.frameIntervalP95Ms)}",
                     color = Color(0xFFE2E8F0),
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace
@@ -340,6 +440,18 @@ private fun FullscreenLiveVideoView(
                             color = Color(0xFFE2E8F0)
                         )
                     }
+                    if (supports60HzWindowMode) {
+                        OutlinedButton(onClick = {
+                            prefer60HzWindow = !prefer60HzWindow
+                            onToggleAppWindow60Hz(prefer60HzWindow)
+                        }) {
+                            Text(
+                                text = if (prefer60HzWindow) "Chế độ cửa sổ: Khóa 60Hz (Đang bật)" else "Khớp màn hình 60Hz (Mượt 60 FPS)",
+                                fontSize = 11.5.sp,
+                                color = Color(0xFF86EFAC)
+                            )
+                        }
+                    }
                     OutlinedButton(onClick = { usbClient.manualRequestKeyframe() }) {
                         Text("Làm mới khung hình (IDR)", fontSize = 11.5.sp, color = Color(0xFF93C5FD))
                     }
@@ -370,7 +482,7 @@ private fun SplashView() {
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Màn hình mở rộng H.264 độ trễ thấp qua cáp USB (v0.3)",
+                text = "Màn hình mở rộng H.264 độ trễ thấp qua cáp USB (v0.5)",
                 fontSize = 13.sp,
                 color = Color(0xFF9AA4B2)
             )

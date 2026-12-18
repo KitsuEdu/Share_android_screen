@@ -207,6 +207,38 @@ public sealed record VideoStreamConfiguration(
     DisplaySourceKind SourceKind,
     string SourceName);
 
+public enum CursorTransportMode
+{
+    Auto,
+    Independent,
+    Embedded
+}
+
+public enum FramePacingMode
+{
+    Adaptive,
+    Fixed
+}
+
+public sealed record CursorModeOption(string DisplayName, CursorTransportMode Mode);
+public sealed record FramePacingOption(string DisplayName, FramePacingMode Mode);
+
+public sealed record IndependentCursorState(
+    uint SequenceNumber,
+    bool IsVisible,
+    uint ShapeId,
+    int NormalizedXPermille10, // 0..10000 (0.01% precision across active video content rect)
+    int NormalizedYPermille10, // 0..10000
+    long TimestampUs);
+
+public sealed record IndependentCursorShape(
+    uint ShapeId,
+    int Width,
+    int Height,
+    int HotspotX,
+    int HotspotY,
+    byte[] BgraPixels);
+
 public sealed record HostStreamStatistics(
     double CaptureFps,
     double EncoderFps,
@@ -226,7 +258,14 @@ public sealed record HostStreamStatistics(
     double CpuUsagePercent,
     double ProcessMemoryMb,
     string ActiveEncoderName,
-    bool IsHardwareEncoder);
+    bool IsHardwareEncoder,
+    bool IsGpuPipelineActive = false,
+    double AverageScaleConvertMs = 0.0,
+    double FrameIntervalP50Ms = 0.0,
+    double FrameIntervalP95Ms = 0.0,
+    double FrameIntervalP99Ms = 0.0,
+    double CursorUpdatesPerSec = 0.0,
+    string ActiveCursorMode = "Auto");
 
 public sealed record ClientStreamStatistics(
     double ReceivedFps,
@@ -239,7 +278,9 @@ public sealed record ClientStreamStatistics(
     long DroppedFrames,
     double AppMemoryMb,
     int BatteryPercent,
-    double BatteryTempCelsius);
+    double BatteryTempCelsius,
+    double FrameIntervalP95Ms = 0.0,
+    double DisplayRefreshHz = 60.0);
 
 public sealed record AndroidDeviceInfo(
     string Serial,

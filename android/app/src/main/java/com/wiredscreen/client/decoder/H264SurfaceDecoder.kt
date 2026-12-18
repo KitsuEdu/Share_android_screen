@@ -1,10 +1,11 @@
 package com.wiredscreen.client.decoder
 
 import android.media.MediaCodec
-import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.Process
 import android.view.Surface
 import java.io.ByteArrayOutputStream
@@ -14,6 +15,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.ceil
+import kotlin.math.roundToLong
 
 data class RemoteStreamConfig(
     val sessionId: String,
@@ -27,7 +30,9 @@ data class RemoteStreamConfig(
     val hostEncoderName: String,
     val hostIsHardwareEncoder: Boolean,
     val sourceKind: String,
-    val sourceName: String
+    val sourceName: String,
+    val sourceWidth: Int = 0,
+    val sourceHeight: Int = 0
 )
 
 data class DecoderMetricsSnapshot(
@@ -37,17 +42,20 @@ data class DecoderMetricsSnapshot(
     val decodedFps: Double = 0.0,
     val renderedFps: Double = 0.0,
     val averageDecodeMs: Double = 0.0,
+    val frameIntervalP95Ms: Double = 0.0,
     val queueDepth: Int = 0,
     val droppedFrames: Long = 0L,
     val totalRenderedFrames: Long = 0L
 )
 
 /**
- * Bộ giải mã H.264 phần cứng độ trễ thấp gắn trực tiếp lên [Surface] của [android.view.SurfaceView].
+ * Bộ giải mã H.264 phần cứng độ trễ cực thấp gắn trực tiếp lên [Surface] của [android.view.SurfaceView].
  * - Không bao giờ chạy trên UI thread.
- * - Không chuyển khung hình thành Bitmap (Hardware Composer xuất thẳng).
- * - Có hàng đợi giới hạn (tối đa 6 gói): khi tràn sẽ hủy tới IDR tiếp theo và gửi REQUEST_KEYFRAME về Windows.
- * - Hỗ trợ thay đổi độ phân giải, Surface bị hủy/tạo lại khi Pause/Resume và giải phóng MediaCodec sạch sẽ.
+ * - Không chuyển khung hình thành Bitmap (SurfaceFlinger / Hardware Composer xuất thẳng).
+ * - Không lấy timestamp monotonic của Windows làm playback timestamp để tránh SurfaceFlinger giữ frame;
+ *   dùng synthetic monotonic PTS cục bộ + releaseOutputBuffer(outIndex, 0L) để trình chiếu ngay ở VSync kế tiếp.
+ * - Đo tách biệt rạch ròi giữa Decoded FPS và Presented/Rendered FPS thực tế qua MediaCodec.OnFrameRenderedListener.
+ * - Hàng đợi giới hạn chặt (tối đa 3 gói): triệt tiêu tích lũy độ trễ, phục hồi tức thì bằng IDR khi tràn.
  */
 class H264SurfaceDecoder(
     private val onRequestKeyframe: (reason: String, lastDecodedFrameId: Long) -> Unit,
@@ -56,7 +64,6 @@ class H264SurfaceDecoder(
 ) {
     private data class QueuedAccessUnit(
         val frameId: Long,
-        val ptsUs: Long,
         val isKeyframe: Boolean,
         val annexBData: ByteArray,
         val offset: Int,
@@ -64,7 +71,7 @@ class H264SurfaceDecoder(
     )
 
     private val lifecycleLock = Any()
-    private val packetQueue = ArrayBlockingQueue<QueuedAccessUnit>(6)
+    private val packetQueue = ArrayBlockingQueue<QueuedAccessUnit>(3)
     private val inflightTimestampsNs = ConcurrentHashMap<Long, Long>()
 
     private var activeSurface: Surface? = null
@@ -73,6 +80,7 @@ class H264SurfaceDecoder(
 
     private var mediaCodec: MediaCodec? = null
     private var workerThread: Thread? = null
+    private var renderCallbackThread: HandlerThread? = null
     private val workerRunning = AtomicBoolean(false)
 
     @Volatile
@@ -84,25 +92,40 @@ class H264SurfaceDecoder(
     @Volatile
     private var awaitingKeyframe: Boolean = true
 
+    @Volatile
+    private var frameRenderedCallbackActive: Boolean = false
+
+    private val syntheticPtsSeq = AtomicLong(1L)
     private val droppedFrameCounter = AtomicLong(0L)
     private val totalRenderedCounter = AtomicLong(0L)
     private val lastDecodedFrameId = AtomicLong(0L)
 
-    // Bộ đếm trong cửa sổ 1 giây để tính FPS thực tế
+    // Bộ đếm tách biệt từng công đoạn: Received -> Decoded -> Presented/Rendered thực tế
     private val windowReceived = AtomicLong(0L)
     private val windowDecoded = AtomicLong(0L)
     private val windowRendered = AtomicLong(0L)
+    private val windowReleasedToSurface = AtomicLong(0L)
     private val windowDecodeTimeMicrosSum = AtomicLong(0L)
+
+    private val intervalLock = Any()
+    private val renderedIntervalsMs = ArrayList<Double>(96)
+    private var lastFramePresentedSystemNs: Long = 0L
+
     private var lastMetricsSampleMs: Long = System.currentTimeMillis()
     private var latestSnapshot = DecoderMetricsSnapshot()
 
     fun updateStreamConfig(config: RemoteStreamConfig) {
         synchronized(lifecycleLock) {
             val resolutionChanged = currentConfig?.let {
-                it.codedWidth != config.codedWidth || it.codedHeight != config.codedHeight || it.width != config.width || it.height != config.height
+                it.codedWidth != config.codedWidth ||
+                    it.codedHeight != config.codedHeight ||
+                    it.width != config.width ||
+                    it.height != config.height
             } ?: true
 
             currentConfig = config
+            activeSurface?.let { applySurfaceFrameRateHint(it, config.fps) }
+
             if (resolutionChanged) {
                 stopWorkerAndReleaseCodecLocked()
                 tryStartCodecLocked()
@@ -125,6 +148,7 @@ class H264SurfaceDecoder(
 
     fun attachSurface(surface: Surface) {
         synchronized(lifecycleLock) {
+            currentConfig?.let { applySurfaceFrameRateHint(surface, it.fps) }
             if (activeSurface == surface && mediaCodec != null && workerRunning.get()) {
                 return
             }
@@ -154,12 +178,16 @@ class H264SurfaceDecoder(
             cachedSpsPps = null
             packetQueue.clear()
             inflightTimestampsNs.clear()
+            synchronized(intervalLock) {
+                renderedIntervalsMs.clear()
+                lastFramePresentedSystemNs = 0L
+            }
         }
     }
 
     fun enqueueVideoFrame(
         frameId: Long,
-        ptsUs: Long,
+        @Suppress("UNUSED_PARAMETER") ptsUs: Long,
         isKeyframe: Boolean,
         payloadBuffer: ByteArray,
         offset: Int,
@@ -168,7 +196,6 @@ class H264SurfaceDecoder(
         if (length <= 0) return
         windowReceived.incrementAndGet()
 
-        // Nếu chưa có SPS/PPS cached nhưng gói IDR này có nhúng SPS/PPS in-band, trích xuất tự động ngay
         if (cachedSpsPps == null && isKeyframe) {
             val extracted = extractSpsPpsCombined(payloadBuffer, offset, length)
             if (extracted != null) {
@@ -187,9 +214,9 @@ class H264SurfaceDecoder(
             }
         }
 
-        val unit = QueuedAccessUnit(frameId, ptsUs, isKeyframe, payloadBuffer, offset, length)
+        val unit = QueuedAccessUnit(frameId, isKeyframe, payloadBuffer, offset, length)
         if (!packetQueue.offer(unit)) {
-            // Hàng đợi 6 khung đã đầy -> xả sạch các khung cũ để triệt tiêu trễ tích lũy, chờ IDR mới
+            // Hàng đợi 3 gói đầy -> xả khung cũ ngay để không tích lũy độ trễ, yêu cầu IDR đồng bộ lại
             val cleared = packetQueue.size
             packetQueue.clear()
             droppedFrameCounter.addAndGet((cleared + 1).toLong())
@@ -198,7 +225,7 @@ class H264SurfaceDecoder(
             if (isKeyframe && packetQueue.offer(unit)) {
                 awaitingKeyframe = false
             } else {
-                onRequestKeyframe("Android decode queue overflow backpressure", lastDecodedFrameId.get())
+                onRequestKeyframe("Android low-latency decode queue full", lastDecodedFrameId.get())
             }
         }
     }
@@ -210,23 +237,64 @@ class H264SurfaceDecoder(
 
         val rec = windowReceived.getAndSet(0L)
         val dec = windowDecoded.getAndSet(0L)
-        val ren = windowRendered.getAndSet(0L)
+        val renCb = windowRendered.getAndSet(0L)
+        val relSurf = windowReleasedToSurface.getAndSet(0L)
         val decTimeUs = windowDecodeTimeMicrosSum.getAndSet(0L)
 
+        // Nếu OnFrameRenderedListener phần cứng có tín hiệu thực tế, dùng đúng số frame đã lên màn hình;
+        // chỉ fallback sang số buffer đã xuất ra Surface trên các thiết bị API cũ không bắn callback.
+        val effectiveRendered = if (frameRenderedCallbackActive || renCb > 0L) renCb else relSurf
         val avgMs = if (dec > 0L) (decTimeUs / 1000.0) / dec else 0.0
+
+        val p95Ms = synchronized(intervalLock) {
+            if (renderedIntervalsMs.isEmpty()) {
+                0.0
+            } else {
+                renderedIntervalsMs.sort()
+                val idx = (ceil(renderedIntervalsMs.size * 0.95).toInt() - 1).coerceIn(0, renderedIntervalsMs.size - 1)
+                val v = renderedIntervalsMs[idx]
+                renderedIntervalsMs.clear()
+                v
+            }
+        }
 
         latestSnapshot = DecoderMetricsSnapshot(
             decoderName = activeDecoderName,
             isHardwareDecoder = activeDecoderIsHw,
             receivedFps = rec / elapsedSec,
             decodedFps = dec / elapsedSec,
-            renderedFps = ren / elapsedSec,
+            renderedFps = effectiveRendered / elapsedSec,
             averageDecodeMs = avgMs,
+            frameIntervalP95Ms = p95Ms,
             queueDepth = packetQueue.size,
             droppedFrames = droppedFrameCounter.get(),
             totalRenderedFrames = totalRenderedCounter.get()
         )
         return latestSnapshot
+    }
+
+    private fun applySurfaceFrameRateHint(surface: Surface, targetFps: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && surface.isValid && targetFps > 0) {
+            runCatching {
+                surface.setFrameRate(
+                    targetFps.toFloat(),
+                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
+                )
+            }
+        }
+    }
+
+    private fun recordFramePresentedTimestamp(systemNano: Long) {
+        val tsNs = if (systemNano in 1L until Long.MAX_VALUE) systemNano else System.nanoTime()
+        synchronized(intervalLock) {
+            if (lastFramePresentedSystemNs > 0L && tsNs > lastFramePresentedSystemNs) {
+                val dtMs = (tsNs - lastFramePresentedSystemNs) / 1_000_000.0
+                if (dtMs in 2.0..250.0 && renderedIntervalsMs.size < 240) {
+                    renderedIntervalsMs.add(dtMs)
+                }
+            }
+            lastFramePresentedSystemNs = tsNs
+        }
     }
 
     private fun tryStartCodecLocked(): Boolean {
@@ -237,6 +305,8 @@ class H264SurfaceDecoder(
         val csd = cachedSpsPps ?: return false
 
         try {
+            applySurfaceFrameRateHint(surface, cfg.fps)
+
             val (chosenName, isHw) = selectBestH264Decoder()
             val codec = if (chosenName != null) {
                 MediaCodec.createByCodecName(chosenName)
@@ -246,12 +316,21 @@ class H264SurfaceDecoder(
 
             activeDecoderName = codec.name
             activeDecoderIsHw = isHw
+            frameRenderedCallbackActive = false
+            syntheticPtsSeq.set(1L)
 
             val format = MediaFormat.createVideoFormat(
                 MediaFormat.MIMETYPE_VIDEO_AVC,
                 cfg.codedWidth,
                 cfg.codedHeight
             )
+
+            if (cfg.codedWidth > cfg.width || cfg.codedHeight > cfg.height) {
+                format.setInteger("crop-left", 0)
+                format.setInteger("crop-top", 0)
+                format.setInteger("crop-right", (cfg.width - 1).coerceAtLeast(1))
+                format.setInteger("crop-bottom", (cfg.height - 1).coerceAtLeast(1))
+            }
 
             val (sps, pps) = splitSpsAndPps(csd)
             if (sps != null && pps != null) {
@@ -262,25 +341,42 @@ class H264SurfaceDecoder(
             }
 
             format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, cfg.codedWidth * cfg.codedHeight)
-            format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+            format.setInteger(MediaFormat.KEY_PRIORITY, 0) // Real-time priority
+            format.setInteger(MediaFormat.KEY_OPERATING_RATE, cfg.fps.coerceAtLeast(60))
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             }
 
+            val cbThread = HandlerThread("WiredScreen-FrameRenderedCb", Process.THREAD_PRIORITY_DISPLAY)
+            cbThread.start()
+            renderCallbackThread = cbThread
+
             codec.configure(format, surface, null, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                codec.setOnFrameRenderedListener({ _, _, systemNano ->
+                    frameRenderedCallbackActive = true
+                    windowRendered.incrementAndGet()
+                    totalRenderedCounter.incrementAndGet()
+                    recordFramePresentedTimestamp(systemNano)
+                }, Handler(cbThread.looper))
+            }
             codec.start()
 
             mediaCodec = codec
             packetQueue.clear()
             inflightTimestampsNs.clear()
+            synchronized(intervalLock) {
+                renderedIntervalsMs.clear()
+                lastFramePresentedSystemNs = 0L
+            }
             awaitingKeyframe = true
             workerRunning.set(true)
 
-            val thread = Thread({ runDecodeLoop(codec) }, "WiredScreen-H264Decoder")
+            val thread = Thread({ runDecodeLoop(codec, cfg.fps) }, "WiredScreen-H264Decoder")
             workerThread = thread
             thread.start()
 
-            onLog("Đã khởi tạo MediaCodec: ${codec.name} (HW=$isHw) cho ${cfg.width}x${cfg.height} @ ${cfg.fps}fps.")
+            onLog("MediaCodec Low-Latency sẵn sàng: ${codec.name} (HW=$isHw) cho ${cfg.width}x${cfg.height} (Coded ${cfg.codedWidth}x${cfg.codedHeight}) @ ${cfg.fps}fps.")
             onRequestKeyframe("Decoder initialized ready for IDR", lastDecodedFrameId.get())
             return true
         } catch (ex: Exception) {
@@ -292,13 +388,17 @@ class H264SurfaceDecoder(
         }
     }
 
-    private fun runDecodeLoop(codec: MediaCodec) {
-        Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
+    private fun runDecodeLoop(codec: MediaCodec, targetFps: Int) {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
         val bufferInfo = MediaCodec.BufferInfo()
+        val frameStepUs = (1_000_000.0 / targetFps.coerceAtLeast(1)).roundToLong()
 
         try {
             while (workerRunning.get()) {
-                val unit = packetQueue.poll(4, TimeUnit.MILLISECONDS)
+                // Xả hết các khung đã giải mã xong trước và ngay sau khi nạp để giảm tối đa thời gian nằm chờ trong OMX/C2 output port
+                drainAvailableOutputs(codec, bufferInfo)
+
+                val unit = packetQueue.poll(2, TimeUnit.MILLISECONDS)
                 if (unit != null) {
                     if (awaitingKeyframe && !unit.isKeyframe) {
                         droppedFrameCounter.incrementAndGet()
@@ -306,11 +406,10 @@ class H264SurfaceDecoder(
                         if (unit.isKeyframe) {
                             awaitingKeyframe = false
                         }
-                        feedInputUnit(codec, unit)
+                        feedInputUnit(codec, unit, frameStepUs, bufferInfo)
+                        drainAvailableOutputs(codec, bufferInfo)
                     }
                 }
-
-                drainAvailableOutputs(codec, bufferInfo)
             }
         } catch (_: InterruptedException) {
         } catch (ex: Exception) {
@@ -321,38 +420,43 @@ class H264SurfaceDecoder(
         }
     }
 
-    private fun feedInputUnit(codec: MediaCodec, unit: QueuedAccessUnit) {
-        val inIndex = codec.dequeueInputBuffer(8_000L)
+    private fun feedInputUnit(
+        codec: MediaCodec,
+        unit: QueuedAccessUnit,
+        frameStepUs: Long,
+        bufferInfo: MediaCodec.BufferInfo
+    ) {
+        val inIndex = codec.dequeueInputBuffer(3_000L)
         if (inIndex < 0) {
-            // Bộ đệm phần cứng đang bận -> rút output ngay rồi thử lại 1 lần
-            val tempInfo = MediaCodec.BufferInfo()
-            drainAvailableOutputs(codec, tempInfo)
-            val retryIdx = codec.dequeueInputBuffer(6_000L)
+            drainAvailableOutputs(codec, bufferInfo)
+            val retryIdx = codec.dequeueInputBuffer(4_000L)
             if (retryIdx < 0) {
                 droppedFrameCounter.incrementAndGet()
                 awaitingKeyframe = true
                 onRequestKeyframe("MediaCodec input buffer busy", lastDecodedFrameId.get())
                 return
             }
-            queueIntoBuffer(codec, retryIdx, unit)
+            queueIntoBuffer(codec, retryIdx, unit, frameStepUs)
         } else {
-            queueIntoBuffer(codec, inIndex, unit)
+            queueIntoBuffer(codec, inIndex, unit, frameStepUs)
         }
     }
 
-    private fun queueIntoBuffer(codec: MediaCodec, bufferIndex: Int, unit: QueuedAccessUnit) {
+    private fun queueIntoBuffer(codec: MediaCodec, bufferIndex: Int, unit: QueuedAccessUnit, frameStepUs: Long) {
         val inputBuf = codec.getInputBuffer(bufferIndex) ?: return
         inputBuf.clear()
         val copyLen = minOf(unit.length, inputBuf.remaining())
         inputBuf.put(unit.annexBData, unit.offset, copyLen)
 
         val flags = if (unit.isKeyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-        inflightTimestampsNs[unit.ptsUs] = System.nanoTime()
-        if (inflightTimestampsNs.size > 64) {
+        // Dùng synthetic monotonic PTS cục bộ thay vì đồng hồ khác hệ thống của Windows
+        val localPtsUs = syntheticPtsSeq.getAndIncrement() * frameStepUs
+        inflightTimestampsNs[localPtsUs] = System.nanoTime()
+        if (inflightTimestampsNs.size > 48) {
             inflightTimestampsNs.clear()
         }
 
-        codec.queueInputBuffer(bufferIndex, 0, copyLen, unit.ptsUs, flags)
+        codec.queueInputBuffer(bufferIndex, 0, copyLen, localPtsUs, flags)
         lastDecodedFrameId.set(unit.frameId)
     }
 
@@ -361,9 +465,10 @@ class H264SurfaceDecoder(
             val outIndex = codec.dequeueOutputBuffer(bufferInfo, 0L)
             when {
                 outIndex >= 0 -> {
+                    val nowNs = System.nanoTime()
                     val startNs = inflightTimestampsNs.remove(bufferInfo.presentationTimeUs)
                     if (startNs != null) {
-                        val decodeUs = (System.nanoTime() - startNs) / 1_000L
+                        val decodeUs = (nowNs - startNs) / 1_000L
                         if (decodeUs in 0..500_000) {
                             windowDecodeTimeMicrosSum.addAndGet(decodeUs)
                         }
@@ -371,10 +476,19 @@ class H264SurfaceDecoder(
 
                     windowDecoded.incrementAndGet()
                     val shouldRender = bufferInfo.size > 0
-                    codec.releaseOutputBuffer(outIndex, shouldRender)
-                    if (shouldRender) {
-                        windowRendered.incrementAndGet()
-                        totalRenderedCounter.incrementAndGet()
+                    if (shouldRender && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        // renderTimestampNs = 0L yêu cầu SurfaceFlinger hiển thị ngay ở VSync kế tiếp,
+                        // tuyệt đối không giữ frame trong hàng đợi phát phim theo PTS!
+                        codec.releaseOutputBuffer(outIndex, 0L)
+                        windowReleasedToSurface.incrementAndGet()
+                        if (!frameRenderedCallbackActive) {
+                            recordFramePresentedTimestamp(nowNs)
+                        }
+                    } else {
+                        codec.releaseOutputBuffer(outIndex, shouldRender)
+                        if (shouldRender) {
+                            windowReleasedToSurface.incrementAndGet()
+                        }
                     }
                 }
                 outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
@@ -398,6 +512,11 @@ class H264SurfaceDecoder(
             runCatching { c.release() }
         }
         mediaCodec = null
+
+        renderCallbackThread?.let { ht ->
+            runCatching { ht.quitSafely() }
+        }
+        renderCallbackThread = null
         packetQueue.clear()
         inflightTimestampsNs.clear()
     }
@@ -418,7 +537,6 @@ class H264SurfaceDecoder(
                 !n.startsWith("omx.google.") && !n.startsWith("c2.android.") && !n.contains("sw")
             }
 
-            // Bỏ qua biến thể .secure (DRM) cho luồng màn hình thường
             if (info.name.endsWith(".secure", ignoreCase = true)) {
                 continue
             }
