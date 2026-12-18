@@ -21,6 +21,30 @@ public static class BgraToNv12Converter
         int codedWidth,
         int codedHeight)
     {
+        ArgumentNullException.ThrowIfNull(srcBgra);
+        ArgumentNullException.ThrowIfNull(dstNv12);
+
+        if (srcWidth < 2 || srcHeight < 2 || targetWidth < 2 || targetHeight < 2 || codedWidth < targetWidth || codedHeight < targetHeight)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(srcWidth),
+                $"Kích thước chuyển đổi BGRA->NV12 không hợp lệ: Src={srcWidth}x{srcHeight}, Target={targetWidth}x{targetHeight}, Coded={codedWidth}x{codedHeight}.");
+        }
+
+        int minRowBytes = srcWidth * 4;
+        if (srcRowPitch < minRowBytes)
+        {
+            throw new ArgumentException($"srcRowPitch ({srcRowPitch}) nhỏ hơn kích thước dòng BGRA tối thiểu ({minRowBytes}).", nameof(srcRowPitch));
+        }
+
+        long requiredSrcBytes = ((long)(srcHeight - 1) * srcRowPitch) + minRowBytes;
+        if (srcBgra.LongLength < requiredSrcBytes)
+        {
+            throw new ArgumentException(
+                $"Bộ đệm nguồn BGRA ({srcBgra.Length} bytes) nhỏ hơn dung lượng khung hình yêu cầu ({requiredSrcBytes} bytes cho {srcWidth}x{srcHeight}, pitch={srcRowPitch}).",
+                nameof(srcBgra));
+        }
+
         int yPlaneBytes = codedWidth * codedHeight;
         int totalBytes = yPlaneBytes + (yPlaneBytes / 2);
         if (dstNv12.Length < totalBytes)

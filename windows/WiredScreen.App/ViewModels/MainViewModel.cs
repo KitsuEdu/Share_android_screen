@@ -54,6 +54,10 @@ public sealed class RelayCommand : ICommand
         {
             await _executeAsync();
         }
+        catch (Exception ex)
+        {
+            CrashDiagnosticsService.RecordException("RelayCommand.Execute", ex);
+        }
         finally
         {
             _isExecuting = false;
@@ -271,10 +275,17 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         {
             RunOnUi(async () =>
             {
-                await _streamingCoordinator.StopStreamingAsync("Dừng do lỗi thu/phát hình");
-                CurrentState = ConnectionState.Error;
-                StreamStatusText = $"Lỗi phát hình thực tế: {errMsg}";
-                AppendLog($"LỖI PHÁT HÌNH: {errMsg}");
+                try
+                {
+                    await _streamingCoordinator.StopStreamingAsync("Dừng do lỗi thu/phát hình");
+                    CurrentState = ConnectionState.Error;
+                    StreamStatusText = $"Lỗi phát hình thực tế: {errMsg}";
+                    AppendLog($"LỖI PHÁT HÌNH: {errMsg}");
+                }
+                catch (Exception ex)
+                {
+                    CrashDiagnosticsService.RecordException("StreamingFaultedUiHandler", ex);
+                }
             });
         };
 
@@ -473,7 +484,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     {
         IsBusy = true;
         CurrentState = ConnectionState.Initializing;
-        AppendLog("Khởi động WiredScreen Host v0.3 (Level 3 Real Windows Desktop Streaming)...");
+        AppendLog("Khởi động WiredScreen Host v0.5.1 (Safe Low-Latency Pipeline: Hardware H.264 + 60 FPS Pacing + 165 Hz Independent Cursor)...");
+        if (CrashDiagnosticsService.WasPreviousSessionAbortedDuringStreamInit)
+        {
+            AppendLog($"[KHÔI PHỤC AN TOÀN] Phát hiện phiên trước dừng đột ngột tại [{CrashDiagnosticsService.PreviousAbortedStageSummary}]. Đã kích hoạt Safe Pipeline (CPU Bilinear + Hardware H.264).");
+        }
 
         try
         {
@@ -754,6 +769,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
         catch (Exception ex)
         {
+            CrashDiagnosticsService.RecordException("StartStreamingAsync", ex);
             CurrentState = ConnectionState.Error;
             StreamStatusText = $"Không thể bắt đầu phát hình: {ex.Message}";
             AppendLog($"Lỗi khởi chạy phát hình: {ex.Message}");

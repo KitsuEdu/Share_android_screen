@@ -5,6 +5,7 @@ using System.Runtime.Versioning;
 using System.Text;
 using WiredScreen.Core.Abstractions;
 using WiredScreen.Core.Models;
+using WiredScreen.Core.Services;
 
 namespace WiredScreen.Encoder;
 
@@ -35,11 +36,17 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
     private readonly byte[] _nv12Workspace;
     private readonly long _frameDurationHns;
 
-    // Tái sử dụng IMFMediaBuffer + IMFSample cho đường CPU fallback để không cấp phát 2 MB mỗi frame
-    private IMFMediaBuffer? _reusableCpuInBuffer;
-    private IMFSample? _reusableCpuInSample;
+    // Vòng 4 slot IMFMediaBuffer + IMFSample cho đường CPU -> Async Hardware MFT:
+    // KHÔNG cấp phát 2 MB mỗi frame, đồng thời đảm bảo Async MFT (AMDh264Encoder / NVENC) không bao giờ bị ghi đè mẫu đầu vào đang xử lý bất đồng bộ!
+    private readonly IMFMediaBuffer?[] _cpuInBufferRing = new IMFMediaBuffer?[4];
+    private readonly IMFSample?[] _cpuInSampleRing = new IMFSample?[4];
+    private int _cpuInSlotIndex;
     private IMFMediaBuffer? _reusableCpuOutBuffer;
     private IntPtr _reusableCpuOutSampleUnk;
+
+    private bool _loggedFirstConvert;
+    private bool _loggedFirstSubmit;
+    private bool _loggedFirstEncoded;
 
     // Đường ống GPU-resident D3D11 VideoProcessor -> GPU NV12 Ring -> IMFDXGIDeviceManager
     private IntPtr _sharedD3dDevicePtr;
@@ -127,6 +134,13 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
         {
             TryInitializeGpuVideoProcessorContext(sharedD3dDevicePtr);
         }
+
+        CrashDiagnosticsService.RecordStage(
+            8,
+            "Nv12ConversionInitialized",
+            _gpuPipelineReady
+                ? $"Mode=GPU_D3D11VideoProcessor, Coded={codedWidth}x{codedHeight}"
+                : $"Mode=CPU_Bilinear_BT709_4SlotRing, Coded={codedWidth}x{codedHeight}, WorkspaceBytes={_nv12Workspace.Length}");
     }
 
     public static MediaFoundationH264VideoEncoder Create(
@@ -276,7 +290,8 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
         // Với đường ống GPU D3D11 VideoProcessor (sharedD3dDevicePtr != 0), BẮT BUỘC ưu tiên kích thước căn lề macroblock 16 (ví dụ 1344x800, 1920x1088):
         // đo thực nghiệm trên AMD AMF Hardware MFT cho thấy bề mặt DXGI NV12 không chia hết cho 16 (như 1340x800, 1920x1080) khiến firmware
         // rơi vào nhánh copy/pad nội bộ chậm ~29-31 ms (32 FPS), trong khi bề mặt căn lề 16 chạy thuần phần cứng chỉ mất ~7.1 ms (~135 FPS)!
-        (int CodedW, int CodedH, bool UseGpuMgr)[] attempts = (sharedD3dDevicePtr != IntPtr.Zero && isHw)
+        IntPtr effectiveSharedDevice = CrashDiagnosticsService.EnableExperimentalGpuZeroReadback ? sharedD3dDevicePtr : IntPtr.Zero;
+        (int CodedW, int CodedH, bool UseGpuMgr)[] attempts = (effectiveSharedDevice != IntPtr.Zero && isHw)
             ? [
                 (alignedW, alignedH, true),
                 (targetWidth, targetHeight, true),
@@ -338,7 +353,7 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
 
                     if (MFCreateDXGIDeviceManager(out dxgiToken, out dxgiMgr) == 0 && dxgiMgr is not null)
                     {
-                        if (dxgiMgr.ResetDevice(sharedD3dDevicePtr, dxgiToken) == 0)
+                        if (dxgiMgr.ResetDevice(effectiveSharedDevice, dxgiToken) == 0)
                         {
                             IntPtr pMgrUnk = Marshal.GetIUnknownForObject(dxgiMgr);
                             int hrMgr = mft.ProcessMessage(0x00000002 /* MFT_MESSAGE_SET_D3D_MANAGER */, pMgrUnk);
@@ -413,6 +428,15 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
 
                 IMFMediaEventGenerator? asyncEventGen = isAsyncMft ? (mft as IMFMediaEventGenerator) : null;
 
+                CrashDiagnosticsService.RecordStage(
+                    9,
+                    "MediaFoundationEncoderInitialized",
+                    $"Name={name}, HW={isHw}, Async={isAsyncMft}, Coded={codedW}x{codedH}, GpuMgr={dxgiMgr is not null}");
+                CrashDiagnosticsService.RecordStage(
+                    10,
+                    "EncoderEventGeneratorRegistered",
+                    $"Mode={(asyncEventGen is not null ? "IMFMediaEventGenerator" : "SynchronousMFT")}, CodecAPI=[{codecApiReport}]");
+
                 encoder = new MediaFoundationH264VideoEncoder(
                     activate: activate,
                     mft: mft,
@@ -433,7 +457,7 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
                     suggestedOutputBufferSize: outInfo.cbSize,
                     initialSpsPps: normalizedSeqHeader,
                     codecApiSummary: codecApiReport,
-                    sharedD3dDevicePtr: dxgiMgr is not null ? sharedD3dDevicePtr : IntPtr.Zero,
+                    sharedD3dDevicePtr: dxgiMgr is not null ? effectiveSharedDevice : IntPtr.Zero,
                     dxgiMgr: dxgiMgr,
                     dxgiResetToken: dxgiToken);
                 return true;
@@ -498,9 +522,11 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
             }
 
             _gpuPipelineReady = true;
+            CrashDiagnosticsService.RecordStage(7, "VideoProcessorInitialized", $"D3D11VideoProcessor Coded={CodedWidth}x{CodedHeight}");
         }
-        catch
+        catch (Exception ex)
         {
+            CrashDiagnosticsService.RecordException("TryInitializeGpuVideoProcessorContext", ex);
             ReleaseGpuVideoProcessorResources();
         }
     }
@@ -579,6 +605,19 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
     public void RequestKeyframe()
     {
         _forceNextKeyframe = true;
+    }
+
+    private void RecordFirstSubmitIfNeeded(int hrProcessInput, ulong frameId)
+    {
+        if (!_loggedFirstSubmit)
+        {
+            _loggedFirstSubmit = true;
+            CrashDiagnosticsService.RecordStage(
+                13,
+                "FirstFrameSubmittedToEncoder",
+                $"FrameId={frameId}, Encoder={Name}",
+                hresult: hrProcessInput);
+        }
     }
 
     public IReadOnlyList<EncodedH264AccessUnit> EncodeBgraFrame(CapturedBgraFrame frame, ulong frameId, bool forceKeyframe = false)
@@ -664,24 +703,37 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
             swScaleConvert.Stop();
 
             uint nv12Len = (uint)_nv12Workspace.Length;
-            if (_reusableCpuInBuffer is null || _reusableCpuInSample is null)
+            int cpuSlot = (_cpuInSlotIndex++) % _cpuInBufferRing.Length;
+            IMFMediaBuffer? slotBuf = _cpuInBufferRing[cpuSlot];
+            IMFSample? slotSample = _cpuInSampleRing[cpuSlot];
+            if (slotBuf is null || slotSample is null)
             {
-                MFCreateMemoryBuffer(nv12Len, out _reusableCpuInBuffer);
-                MFCreateSample(out _reusableCpuInSample);
-                _reusableCpuInSample.AddBuffer(_reusableCpuInBuffer);
+                MFCreateMemoryBuffer(nv12Len, out slotBuf);
+                MFCreateSample(out slotSample);
+                slotSample.AddBuffer(slotBuf);
+                _cpuInBufferRing[cpuSlot] = slotBuf;
+                _cpuInSampleRing[cpuSlot] = slotSample;
             }
 
-            _reusableCpuInBuffer.Lock(out IntPtr pDest, out _, out _);
+            slotBuf.Lock(out IntPtr pDest, out _, out _);
             Marshal.Copy(_nv12Workspace, 0, pDest, _nv12Workspace.Length);
-            _reusableCpuInBuffer.Unlock();
-            _reusableCpuInBuffer.SetCurrentLength(nv12Len);
+            slotBuf.Unlock();
+            slotBuf.SetCurrentLength(nv12Len);
 
-            _reusableCpuInSample.SetSampleTime(frame.TimestampUs * 10L);
-            _reusableCpuInSample.SetSampleDuration(_frameDurationHns);
-            sampleToFeed = _reusableCpuInSample;
+            slotSample.SetSampleTime(frame.TimestampUs * 10L);
+            slotSample.SetSampleDuration(_frameDurationHns);
+            sampleToFeed = slotSample;
         }
 
         double scaleConvertMs = swScaleConvert.Elapsed.TotalMilliseconds;
+        if (!_loggedFirstConvert)
+        {
+            _loggedFirstConvert = true;
+            CrashDiagnosticsService.RecordStage(
+                12,
+                "FirstFrameConverted",
+                $"Mode={(usedGpuPath ? "GPU" : "CPU_4SlotRing")}, Src={frame.Width}x{frame.Height}, Target={TargetWidth}x{TargetHeight}, Coded={CodedWidth}x{CodedHeight}, DurationMs={scaleConvertMs:0.00}");
+        }
         var swEncode = Stopwatch.StartNew();
 
         if (forceKeyframe || _forceNextKeyframe)
@@ -701,10 +753,12 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
             else
             {
                 int hrIn = _mft.ProcessInput(_inStreamId, sampleToFeed, 0);
+                RecordFirstSubmitIfNeeded(hrIn, frameId);
                 if (hrIn == unchecked((int)0xC00D36B5)) // MF_E_NOTACCEPTING
                 {
                     DrainAvailablePackets(units, frameId, frame.TimestampUs, swEncode, scaleConvertMs);
-                    if (_mft.ProcessInput(_inStreamId, sampleToFeed, 0) == 0)
+                    int hrRetry = _mft.ProcessInput(_inStreamId, sampleToFeed, 0);
+                    if (hrRetry == 0)
                     {
                         DrainAvailablePackets(units, frameId, frame.TimestampUs, swEncode, scaleConvertMs);
                     }
@@ -736,7 +790,9 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
         if (_asyncNeedInputCreditPending)
         {
             _asyncNeedInputCreditPending = false;
-            if (_mft.ProcessInput(_inStreamId, sampleToFeed, 0) == 0)
+            int hrFastIn = _mft.ProcessInput(_inStreamId, sampleToFeed, 0);
+            RecordFirstSubmitIfNeeded(hrFastIn, frameId);
+            if (hrFastIn == 0)
             {
                 fedThisFrame = true;
             }
@@ -781,7 +837,9 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
             {
                 if (!fedThisFrame)
                 {
-                    if (_mft.ProcessInput(_inStreamId, sampleToFeed, 0) == 0)
+                    int hrEvIn = _mft.ProcessInput(_inStreamId, sampleToFeed, 0);
+                    RecordFirstSubmitIfNeeded(hrEvIn, frameId);
+                    if (hrEvIn == 0)
                     {
                         fedThisFrame = true;
                     }
@@ -888,13 +946,23 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
                             }
 
                             double encMs = encodeSw.Elapsed.TotalMilliseconds;
+                            bool isKey = cleanPoint || hasIdr;
+                            if (!_loggedFirstEncoded)
+                            {
+                                _loggedFirstEncoded = true;
+                                CrashDiagnosticsService.RecordStage(
+                                    14,
+                                    "FirstEncodedFrameReceived",
+                                    $"FrameId={fallbackFrameId}, Bytes={len}, Keyframe={isKey}, EncodeMs={encMs:0.00}");
+                            }
+
                             outputList.Add(new EncodedH264AccessUnit
                             {
                                 Data = pooledPacket,
                                 Length = len,
                                 FrameId = fallbackFrameId,
                                 PresentationTimestampUs = ptsUs,
-                                IsKeyframe = cleanPoint || hasIdr,
+                                IsKeyframe = isKey,
                                 IsCodecConfig = false,
                                 EncodeDurationMs = encMs,
                                 ScaleConvertDurationMs = scaleConvertMs,
@@ -1193,16 +1261,19 @@ public sealed class MediaFoundationH264VideoEncoder : IVideoEncoder
             _reusableCpuOutBuffer = null;
         }
 
-        if (_reusableCpuInSample is not null)
+        for (int i = 0; i < _cpuInSampleRing.Length; i++)
         {
-            Marshal.ReleaseComObject(_reusableCpuInSample);
-            _reusableCpuInSample = null;
-        }
+            if (_cpuInSampleRing[i] is not null)
+            {
+                Marshal.ReleaseComObject(_cpuInSampleRing[i]!);
+                _cpuInSampleRing[i] = null;
+            }
 
-        if (_reusableCpuInBuffer is not null)
-        {
-            Marshal.ReleaseComObject(_reusableCpuInBuffer);
-            _reusableCpuInBuffer = null;
+            if (_cpuInBufferRing[i] is not null)
+            {
+                Marshal.ReleaseComObject(_cpuInBufferRing[i]!);
+                _cpuInBufferRing[i] = null;
+            }
         }
 
         ReleaseGpuVideoProcessorResources();

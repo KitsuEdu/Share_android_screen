@@ -54,8 +54,9 @@
      - Luồng Video H.264 tự hạ ngay về **`Capture = 0.0 FPS` / `Keep-alive = 2.0 FPS` (`0.98 Mbps`)**, **`CPU Windows Host = 0.0% – 0.4%`**.
      - Kênh **Independent Cursor** vẫn duy trì **`166.0 Hz` (`~6 ms`)** mượt tức thì mà không cần mã hóa lại khung hình 1080p!
      - Ngay khi có frame desktop mới, `AutoResetEvent` đánh thức luồng Encode trong **`< 0.1 ms`** lên lại `60 FPS` không trễ nhịp đầu.
-3. **Nhánh Dự phòng `CPU Fallback` (`BgraToNv12Converter` Bilinear + Pooled `IMFSample`)**:
-   - Ngay cả khi không dùng GPU Texture (`GPU = False`), nhờ gỡ bỏ `Thread.Sleep(1)` và tắt `IgnoreTimerResolution`, nhánh CPU Fallback vẫn đạt chuẩn **`60.5 FPS` Host / `60.1 FPS` Android Rendered** (`Capture = 2.82 ms`, `CPU Bilinear CSC = 1.73 ms`, `Encode = 6.09 ms`, `CPU = 14.6%`, `RAM = 107.4 MB`).
+3. **Nhánh Dự phòng `CPU Fallback` (`BgraToNv12Converter` Bilinear + 4-Slot Pooled `IMFSample` — Đang Kích hoạt Mặc định trong `v0.5.1`)**:
+   - Trong `Task 05A.1` (`v0.5.1`), do nhánh chia sẻ trực tiếp cùng một `ID3D11Device` giữa luồng Capture `CopyResource` và các luồng C++ nội bộ của `AMDh264Encoder` gây xung đột bộ nhớ native (`BUG-012`: `0xC0000005` / `0xC0000374`), cờ `EnableExperimentalGpuZeroReadback` đã được đặt mặc định về `false` (**`PENDING FIX`**).
+   - Nhờ giữ nguyên toàn bộ bộ điều nhịp `60 FPS` High-Res Waitable Timer, tắt `IgnoreTimerResolution`, `Dedicated MTA + MMCSS`, kênh **Independent Cursor `165 Hz`** và **Adaptive FPS**, đường ống an toàn `CPU Staging + Bilinear BT.709 (4-Slot Ring) -> Hardware AMDh264Encoder` vẫn đạt chuẩn **`60.1 – 61.1 FPS` thực tế trên Samsung Galaxy Tab S9 FE** (`Capture = ~2.8 ms`, `CPU Bilinear CSC = ~1.7 – 3.2 ms`, `Encode = ~6.1 – 8.2 ms`, `0` crash qua nhiều chu kỳ Start/Stop liên tiếp).
 
 ---
 

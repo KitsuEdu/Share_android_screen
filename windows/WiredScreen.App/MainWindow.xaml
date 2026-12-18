@@ -1,7 +1,7 @@
 ﻿<Window x:Class="WiredScreen.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="WiredScreen Host v0.5 — Truyền màn hình độ trễ thấp (GPU Zero-Readback &amp; Independent Cursor)"
+        Title="WiredScreen Host v0.5.1 — Truyền màn hình độ trễ thấp (Hardware H.264 + 60 FPS Pacing + Independent Cursor)"
         Width="1120"
         Height="860"
         MinWidth="960"
@@ -81,8 +81,8 @@
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Grid.Column="0">
-                    <TextBlock Text="WiredScreen Host v0.5" FontSize="19" FontWeight="Bold" Foreground="#14181F"/>
-                    <TextBlock Text="Truyền hình ảnh H.264 độ trễ thấp (GPU D3D11 VideoProcessor + Independent Low-Latency Cursor qua cáp USB)"
+                    <TextBlock Text="WiredScreen Host v0.5.1" FontSize="19" FontWeight="Bold" Foreground="#14181F"/>
+                    <TextBlock Text="Truyền hình ảnh H.264 phần cứng độ trễ thấp ổn định (60 FPS High-Res Pacing + 165 Hz Independent Cursor qua cáp USB)"
                                Foreground="#5A6472" FontSize="12" Margin="0,2,0,0"/>
                 </StackPanel>
 

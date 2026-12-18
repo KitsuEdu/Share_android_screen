@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using WiredScreen.Core.Abstractions;
 using WiredScreen.Core.Models;
+using WiredScreen.Core.Services;
 using WiredScreen.Core.Protocol;
 
 namespace WiredScreen.Capture;
@@ -94,7 +95,12 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
     public bool SupportsIndependentCursor => true;
 
     private bool IsIndependentCursorActive => _cursorMode is CursorTransportMode.Auto or CursorTransportMode.Independent;
-    private bool IsUsingGpuResidentZeroReadback => _gpuVideoDeviceSupported && !_forceCpuReadback && _rotation == 1 && IsIndependentCursorActive;
+    private bool IsUsingGpuResidentZeroReadback =>
+        CrashDiagnosticsService.EnableExperimentalGpuZeroReadback &&
+        _gpuVideoDeviceSupported &&
+        !_forceCpuReadback &&
+        _rotation == 1 &&
+        IsIndependentCursorActive;
 
     public DxgiDesktopDuplicationCapture(int adapterIndex, int outputIndex, bool forceCpuReadback = false)
     {
@@ -429,24 +435,24 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
             EnsureOutputBuffers(logicalW, logicalH);
 
             uint[] featureLevels = [0xb100, 0xb000, 0xa100, 0xa000];
-            // Thử tạo D3D11 Device hỗ trợ cả BGRA (0x20) + VIDEO_SUPPORT (0x800) để chia sẻ zero-copy với D3D11 VideoProcessor & Hardware MFT
+            uint requestedFlags = CrashDiagnosticsService.EnableExperimentalGpuZeroReadback ? 0x820u : 0x20u;
             hr = D3D11CreateDevice(
                 adapter,
                 driverType: 0,
                 software: IntPtr.Zero,
-                flags: 0x820u,
+                flags: requestedFlags,
                 pFeatureLevels: featureLevels,
                 featureLevels: (uint)featureLevels.Length,
                 sdkVersion: 7,
                 ppDevice: out _d3dDevice,
-                pFeatureLevel: out _,
+                pFeatureLevel: out uint actualFl,
                 ppImmediateContext: out _d3dContext);
 
-            if (hr == 0 && _d3dDevice is not null)
+            if (hr == 0 && _d3dDevice is not null && requestedFlags == 0x820u)
             {
                 _gpuVideoDeviceSupported = true;
             }
-            else
+            else if (hr != 0 || _d3dDevice is null)
             {
                 _gpuVideoDeviceSupported = false;
                 hr = D3D11CreateDevice(
@@ -458,36 +464,50 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
                     featureLevels: (uint)featureLevels.Length,
                     sdkVersion: 7,
                     ppDevice: out _d3dDevice,
-                    pFeatureLevel: out _,
+                    pFeatureLevel: out actualFl,
                     ppImmediateContext: out _d3dContext);
+            }
+            else
+            {
+                _gpuVideoDeviceSupported = false;
             }
 
             if (hr != 0 || _d3dDevice is null || _d3dContext is null)
             {
+                CrashDiagnosticsService.RecordStage(4, "D3D11DeviceInitFailed", $"Adapter={_adapterIndex}", hr);
                 throw new InvalidOperationException($"D3D11CreateDevice thất bại (0x{hr:X8}).");
             }
 
-            // Bật Multithread Protection trên D3D11 Device để dùng an toàn với Media Foundation IMFDXGIDeviceManager
+            // Bật Multithread Protection trên D3D11 Device thông qua QueryInterface tường minh
             if (_d3dDevice is ID3D10Multithread mt)
             {
                 mt.SetMultithreadProtected(1);
             }
 
             _d3dDevicePtr = Marshal.GetIUnknownForObject(_d3dDevice);
+            CrashDiagnosticsService.RecordStage(4, "D3D11DeviceInitialized", $"Adapter={_adapterIndex}, FL=0x{actualFl:X4}, Flags=0x{requestedFlags:X}, GpuZeroReadback={IsUsingGpuResidentZeroReadback}", hr);
 
             var output1 = (IDXGIOutput1)output;
             hr = output1.DuplicateOutput(_d3dDevice, out _duplication);
             if (hr != 0 || _duplication is null)
             {
+                CrashDiagnosticsService.RecordStage(5, "DxgiDuplicationInitFailed", $"Output={_outputIndex}", hr);
                 throw new InvalidOperationException($"DuplicateOutput thất bại (0x{hr:X8}). Màn hình có thể đang ở Secure Desktop (UAC/LockScreen) hoặc đạt giới hạn phiên DXGI.");
             }
+
+            CrashDiagnosticsService.RecordStage(5, "DxgiDuplicationInitialized", $"Output={_outputIndex}, Size={logicalW}x{logicalH}, Rot={_rotation}", hr);
 
             uint rawTexW = (_rotation is 2 or 4) ? (uint)logicalH : (uint)logicalW;
             uint rawTexH = (_rotation is 2 or 4) ? (uint)logicalW : (uint)logicalH;
             EnsureStagingTexture(rawTexW, rawTexH);
-            if (_gpuVideoDeviceSupported && _rotation == 1)
+            if (CrashDiagnosticsService.EnableExperimentalGpuZeroReadback && _gpuVideoDeviceSupported && _rotation == 1)
             {
                 EnsureGpuFrameRing(rawTexW, rawTexH);
+                CrashDiagnosticsService.RecordStage(6, "GpuTexturePoolInitialized", $"RingSlots={_gpuFrameRing.Length}, {rawTexW}x{rawTexH}");
+            }
+            else
+            {
+                CrashDiagnosticsService.RecordStage(6, "CpuStagingTextureInitialized", $"Staging={rawTexW}x{rawTexH} (Safe Pipeline Active)");
             }
 
             _consecutiveAccessLostRecoveries = 0;

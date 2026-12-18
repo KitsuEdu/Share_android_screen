@@ -4,6 +4,7 @@ using System.Runtime.Versioning;
 using WiredScreen.Core.Abstractions;
 using WiredScreen.Core.Models;
 using WiredScreen.Core.Protocol;
+using WiredScreen.Core.Services;
 
 namespace WiredScreen.Encoder.Streaming;
 
@@ -36,6 +37,7 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
     private ulong _streamGeneration;
     private volatile bool _keyframeRequested;
     private volatile bool _resendStreamHeadersRequested;
+    private int _awaitingAndroidFirstFrameAck;
 
     public bool IsStreaming => _pipelineMasterTask is { IsCompleted: false };
     public VideoStreamConfiguration? ActiveConfiguration { get; private set; }
@@ -52,6 +54,22 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
         _perfMonitor = perfMonitor;
         _transport.KeyframeRequestedByClient += OnClientRequestedKeyframe;
         _transport.StateChanged += OnTransportStateChanged;
+        _transport.ClientStatsReceived += OnClientStatsReceived;
+    }
+
+    private void OnClientStatsReceived(object? sender, StreamStatsPayload stats)
+    {
+        if (stats.ReceivedFps > 0 || stats.DecodedFps > 0 || stats.RenderedFps > 0)
+        {
+            if (Interlocked.CompareExchange(ref _awaitingAndroidFirstFrameAck, 0, 1) == 1)
+            {
+                CrashDiagnosticsService.RecordStage(
+                    16,
+                    "AndroidFirstFrameAcknowledged",
+                    $"Gen={_streamGeneration}, Decoder={stats.DecoderName}, RecvFps={stats.ReceivedFps:0.0}, DecFps={stats.DecodedFps:0.0}, RenderFps={stats.RenderedFps:0.0}");
+                CrashDiagnosticsService.ClearStreamInitSentinel("Android client confirmed live decoded/rendered frames (Stage 16)");
+            }
+        }
     }
 
     private void OnClientRequestedKeyframe(object? sender, EventArgs e)
@@ -94,11 +112,26 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
                 throw new InvalidOperationException("Cần kết nối và xác thực USB với máy tính bảng Android trước khi bắt đầu phát hình.");
             }
 
+            CrashDiagnosticsService.BeginStreamInitSentinel(source.Kind.ToString(), targetWidth, targetHeight, fps);
+            CrashDiagnosticsService.RecordStage(
+                1,
+                "StartStreamingRequested",
+                $"Target={targetWidth}x{targetHeight}@{fps}fps, Bitrate={bitrateBps}, EncoderPref={preferredEncoderId ?? "AUTO"}, Cursor={cursorMode}, Pacing={pacingMode}, GpuZeroReadbackFlag={CrashDiagnosticsService.EnableExperimentalGpuZeroReadback}");
+            CrashDiagnosticsService.RecordStage(
+                2,
+                "SourceDisplaySelected",
+                $"Kind={source.Kind}, Id={source.Id}, Native={source.Width}x{source.Height}@{source.RefreshRateHz}Hz, Scale={source.DpiScalePercent}%");
+
             EmitLog($"Đang khởi tạo nguồn thu hình: {source.DisplayName}...");
              IScreenCapture capture = await Task.Run(captureFactory, cancellationToken).ConfigureAwait(false);
              capture.ConfigureCursorMode(cursorMode);
+             CrashDiagnosticsService.RecordStage(
+                 3,
+                 "CaptureInitialized",
+                 $"CaptureType={capture.GetType().Name}, SourceSize={capture.SourceWidth}x{capture.SourceHeight}, IndependentCursor={capture.SupportsIndependentCursor}, SharedD3DPtr=0x{capture.SharedD3D11DevicePtr:X}");
 
              ulong generation = ++_streamGeneration;
+             Interlocked.Exchange(ref _awaitingAndroidFirstFrameAck, 1);
              _keyframeRequested = true;
              _resendStreamHeadersRequested = false;
              _streamCts = new CancellationTokenSource();
@@ -147,6 +180,7 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
                  }
                  catch (Exception ex)
                  {
+                     CrashDiagnosticsService.RecordException("DedicatedEncoderMTA", ex);
                      if (!encoderReadyTcs.Task.IsCompleted)
                      {
                          encoderReadyTcs.TrySetException(ex);
@@ -296,6 +330,8 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
 
             if (ActiveConfiguration is not null)
             {
+                Interlocked.Exchange(ref _awaitingAndroidFirstFrameAck, 0);
+                CrashDiagnosticsService.ClearStreamInitSentinel($"StopStreamingAsync ({reason})");
                 EmitLog($"Đã dừng phát hình và giải phóng tài nguyên DirectX / Encoder ({reason}).");
                 ActiveConfiguration = null;
                 StreamingStateChanged?.Invoke(this, false);
@@ -412,6 +448,10 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
                 catch (OperationCanceledException)
                 {
                 }
+                catch (Exception ex)
+                {
+                    CrashDiagnosticsService.RecordException("CursorWorkerThread", ex);
+                }
                 finally
                 {
                     if (hTimer != IntPtr.Zero) CloseHandle(hTimer);
@@ -454,7 +494,14 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
                     int waitTimeoutMs = isSelfPacedSource ? 4 : 16;
                     if (capture.TryCaptureNextFrame(waitTimeoutMs, out CapturedBgraFrame? captured) && captured is not null)
                     {
-                        Interlocked.Increment(ref windowCapturedCount);
+                        if (Interlocked.Increment(ref windowCapturedCount) == 1 && Volatile.Read(ref lastKnownFrame) is null)
+                        {
+                            CrashDiagnosticsService.RecordStage(
+                                11,
+                                "FirstFrameAcquired",
+                                $"Size={captured.Width}x{captured.Height}, RowPitch={captured.RowPitch}, CaptureMs={captured.CaptureDurationMs:0.00}, GpuTex=0x{captured.GpuTexturePtr:X}");
+                        }
+
                         Interlocked.Add(ref windowCaptureUsSum, (long)(captured.CaptureDurationMs * 1000.0));
                         Volatile.Write(ref lastKnownFrame, captured);
 
@@ -474,6 +521,7 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
             }
             catch (Exception ex)
             {
+                CrashDiagnosticsService.RecordException("CaptureWorkerThread", ex);
                 fatalWorkerError = ex;
                 linkedCts.Cancel();
                 frameReadyEvent.Set();
@@ -660,6 +708,19 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
 
                         prevOutputSentTick = sentTick;
                         totalFramesSent++;
+                        if (totalFramesSent == 1)
+                        {
+                            CrashDiagnosticsService.RecordStage(
+                                15,
+                                "FirstVideoPacketTransmitted",
+                                $"Gen={generation}, Bytes={unit.Length}, Keyframe={unit.IsKeyframe}, PtsUs={unit.PresentationTimestampUs}");
+                        }
+                        else if (totalFramesSent == 30)
+                        {
+                            // Dự phòng xóa sentinel sau 30 frame liên tục nếu Android chưa kịp gửi bản tin thống kê định kỳ 1 giây
+                            CrashDiagnosticsService.ClearStreamInitSentinel("30 video frames transmitted stably without fault");
+                        }
+
                         if (unit.IsKeyframe)
                         {
                             keyframesSent++;
@@ -757,6 +818,7 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
         }
         catch (Exception ex)
         {
+            CrashDiagnosticsService.RecordException("EncodeWorkerLoop", ex);
             fatalWorkerError = ex;
         }
         finally
@@ -890,6 +952,7 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
     {
         _transport.KeyframeRequestedByClient -= OnClientRequestedKeyframe;
         _transport.StateChanged -= OnTransportStateChanged;
+        _transport.ClientStatsReceived -= OnClientStatsReceived;
         await StopStreamingAsync("Application disposing").ConfigureAwait(false);
         _lifecycleLock.Dispose();
     }

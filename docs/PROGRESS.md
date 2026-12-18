@@ -1,8 +1,8 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
 **Cập nhật lần cuối**: `2026-12-18`  
-**Phiên bản hiện tại**: `v0.5.0`  
-**Task vừa hoàn thành**: **TASK 05A — Low Latency & Frame Pacing Optimization** (**HOÀN TẤT 100% — ĐẠT CHUẨN `60.5 FPS` GPU ZERO-READBACK + `166.4 Hz` INDEPENDENT CURSOR TRÊN THIẾT BỊ THẬT, `20/20` xUNIT + JUNIT PASS**)
+**Phiên bản hiện tại**: `v0.5.1`  
+**Task vừa hoàn thành**: **TASK 05A.1 — Critical Regression Fix: Windows Host Crash on Start Streaming** (**KHẮC PHỤC TRIỆT ĐỂ CRASH P0 `0xC0000005` / `0xC0000374` — DUY TRÌ CHUẨN `60.1–61.1 FPS` HARDWARE H.264 + `165 Hz` INDEPENDENT CURSOR, `23/23` xUNIT PASS & 3 CHU KỲ USB START/STOP THỰC TẾ 0 CRASH**)
 
 ---
 
@@ -23,12 +23,23 @@
     - Triển khai `Adaptive FPS` (hạ luồng video về `0–2 FPS`, `0.0–0.4% CPU` khi màn hình tĩnh trong khi chuột vẫn chạy mượt `166 Hz`, thức dậy `< 0.1 ms` lên `60 FPS` khi có chuyển động) kèm tùy chọn `Fixed FPS` trên giao diện.
   - **Giải mã Hiển thị Tức thì trên Android (`releaseOutputBuffer(0L)` + `60 Hz` Cadence)**:
     - Thu gọn hàng đợi Android xuống `3` gói, hiển thị ngay không chờ playback buffer, đo độc lập `Presented/Rendered FPS` (`59.8 – 60.1 FPS`) + `Interval P95` bằng `MediaCodec.OnFrameRenderedListener`, gọi `Surface.setFrameRate(60f)` và bổ sung tùy chọn khóa cửa sổ `60 Hz` trong menu nổi trên tablet `90 Hz`.
+- [x] **Task 05A.1 (`v0.5.1`) — Sửa Lỗi Regression P0 Crash Windows Host Khi Bắt Đầu Phát Hình (`BUG-012`)**:
+  - **Xác định Root Cause chính xác từ Windows Event Viewer & Bài tái hiện đa luồng**:
+    - Thu thập trực tiếp Event `1026` (`.NET Runtime`: `System.AccessViolationException` tại `WiredScreen.Encoder.MediaFoundationH264VideoEncoder+IMFTransform.ProcessInput`) và Event `1000` (`Application Error`: `0xC0000005` trong `coreclr.dll` & `0xC0000374` `STATUS_HEAP_CORRUPTION` trong `ntdll.dll`), đồng thời tái hiện đúng mã thoát `0xC0000374` bằng texture D3D11 tổng hợp khi Luồng Capture gọi `CopyResource` đồng thời với Luồng Encode `VideoProcessorBlt` và các luồng C++ nội bộ của driver `AMDh264Encoder` trên cùng `ID3D11Device`.
+  - **Khôi phục Đường ống An toàn `60 FPS` & Gia cố Bộ nhớ Native**:
+    - Tạm vô hiệu hóa riêng cờ `CrashDiagnosticsService.EnableExperimentalGpuZeroReadback = false` (**`PENDING FIX`** cho tới khi triển khai chia sẻ bề mặt liên thiết bị `IDXGIKeyedMutex` hoặc khóa `IMFDXGIDeviceManager::LockDevice` riêng biệt), khôi phục đường ống **`CPU Staging Readback + Bilinear BT.709 (4-Slot IMFSample Ring) -> Hardware H.264 Encoder (AMDh264Encoder)`**.
+    - Giữ nguyên **toàn bộ các tối ưu ổn định của Task 05A**: mã hóa phần cứng `AMDh264Encoder` gắn PCIe, điều nhịp `60 FPS` bằng `CreateWaitableTimerExW(HIGH_RESOLUTION)` + tắt `IgnoreTimerResolution` + `Dedicated MTA / MMCSS`, kênh **Independent Cursor `165 Hz`**, chế độ **Adaptive FPS**, `ArrayPool<byte>` và giải mã tức thì `releaseOutputBuffer(0L)` trên Android.
+    - Nâng cấp mẫu đầu vào CPU của Async MFT thành **vòng 4 slot `(IMFMediaBuffer, IMFSample)`** và kiểm tra biên dung lượng mảng trước khối `unsafe` trong `BgraToNv12Converter.cs`.
+  - **Chẩn đoán Crash 16 Giai đoạn & Kiểm thử Nghiệm thu 3 Chu kỳ USB Thực tế**:
+    - Bổ sung `CrashDiagnosticsService` ghi nhật ký xoay vòng `256 KB` cho đủ 16 giai đoạn (`STAGE-01` .. `STAGE-16`), bắt toàn bộ `AppDomain`/`Dispatcher`/`TaskScheduler`/Worker exceptions và tự động phục hồi qua `stream-init.sentinel`.
+    - Vượt qua **`23/23` xUnit tests** (Debug & Release, `0 Warning, 0 Error`) và **3 chu kỳ Start/Stop + đổi nguồn & độ phân giải (`1920x1080` Auto Fit, `1340x800` Tab A9 Target, `1920x1080` Moving Counter)** trực tiếp qua USB sang **Samsung Galaxy Tab S9 FE (`SM-X510`)** đạt **`60.1 – 61.1 FPS`**, `0` crash.
 
 ---
 
 ## 2. Trạng thái Nghiệm thu & Hạng mục Chờ Kiểm chứng Tiếp theo
 
-- **Nghiệm thu Trực tiếp của Người dùng cho Task 05A (`TC-26`)**: **`PENDING USER VERIFICATION`** — Hai ứng dụng Windows (`v0.5.0`) và Android (`v0.5.0` trên Galaxy Tab S9 FE) đã mở sẵn và kết nối USB với cấu hình mặc định `Màn hình chính Windows (Level 3) + Auto Fit + 60 FPS + 15 Mbps + Chuột Auto (Independent) + Adaptive FPS`, sẵn sàng để người dùng bấm **Bắt đầu phát hình**.
+- **Nghiệm thu Trực tiếp Desktop Thực tế của Người dùng cho Task 05A.1**: **`PENDING USER VERIFICATION`** — Hai ứng dụng Windows (`v0.5.1`) và Android (`v0.5.0` trên Galaxy Tab S9 FE) đã mở sẵn và kết nối USB với nguồn mặc định `Màn hình chính Windows (Level 3)` để người dùng trực tiếp nhấn **Bắt đầu phát hình** kiểm chứng truyền màn hình thực tế ổn định ở `60 FPS` + con trỏ độc lập `165 Hz`.
+- **Tối ưu `GPU Zero-Readback` (`ID3D11VideoProcessor` chia sẻ trực tiếp với Async Hardware MFT)**: **`PENDING FIX`** (đang tắt an toàn qua feature flag `EnableExperimentalGpuZeroReadback = false`; sẽ nghiên cứu cô lập 2 `ID3D11Device` riêng qua `D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX` ở giai đoạn tối ưu chuyên sâu sau).
 - **Đo Độ trễ Kính-tới-Kính Tuyệt đối (End-to-End Glass-to-Glass Camera Test)**: **`NOT MEASURED`** (chưa dùng camera tốc độ cao bên ngoài; tuyệt đối không lấy USB Ping RTT làm độ trễ hiển thị).
 - **Level 5 (Extend Display trên PC RTX 4060 + Galaxy Tab A9 ở nhà)**: **`PENDING HOME TEST`** theo [docs/HOME_PC_SETUP.md](HOME_PC_SETUP.md).
 - **Bước tiếp theo trong lộ trình**: **Task 06** — Điều khiển cảm ứng (`Touch Input`) từ tablet về màn hình Windows.

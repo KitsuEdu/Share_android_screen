@@ -4,6 +4,19 @@ Mọi thay đổi đáng chú ý của dự án **WiredScreen** được ghi nh�
 
 ---
 
+## [0.5.1] — 2026-12-18 (Task 05A.1 — Critical Regression Fix: Windows Host Crash on Start Streaming)
+
+### Đã sửa lỗi Nghiêm trọng & Gia cố Độ ổn định (Fixed & Hardened)
+- **Khắc phục triệt để lỗi P0 Native Crash (`0xC0000005` / `0xC0000374`) khi nhấn Bắt đầu phát hình Desktop (`BUG-012`)**:
+  - Xác định từ Windows Event Viewer (`Event 1026` & `Event 1000`) và bài tái hiện đa luồng rằng việc chia sẻ trực tiếp cùng một `ID3D11Device` / `ImmediateContext` giữa luồng Capture (`CopyResource`), luồng Encode (`VideoProcessorBlt`) và các luồng C++ nội bộ của Async Hardware MFT (`AMDh264Encoder`) gây lỗi `AccessViolationException` trong `IMFTransform::ProcessInput` và `STATUS_HEAP_CORRUPTION` (`0xC0000374`).
+  - Tạm vô hiệu hóa nhánh chia sẻ GPU trực tiếp (`CrashDiagnosticsService.EnableExperimentalGpuZeroReadback = false`, ghi nhận **`PENDING FIX`**) và khôi phục đường ống **`CPU Staging Readback + Bilinear BT.709 -> Hardware H.264 Encoder (AMDh264Encoder)`** — vẫn đạt trọn vẹn **`~60.1 – 61.1 FPS`** thực tế trên Samsung Galaxy Tab S9 FE nhờ giữ nguyên toàn bộ bộ điều nhịp `60 FPS` High-Res Waitable Timer, tắt `IgnoreTimerResolution`, `Dedicated MTA + MMCSS`, kênh **Independent Cursor `165 Hz`** và **Adaptive FPS**.
+  - Nâng cấp bộ đệm mẫu đầu vào CPU cho Async MFT từ 1 mẫu đơn lên **vòng 4 slot `(IMFMediaBuffer, IMFSample)`** để triệt tiêu nguy cơ ghi đè bộ nhớ khi encoder xử lý bất đồng bộ, đồng thời bổ sung kiểm tra biên dung lượng mảng chặt chẽ trước khối `unsafe` trong `BgraToNv12Converter.cs`.
+- **Chẩn đoán Crash 16 Giai đoạn & Chốt Khôi phục Tự động (`CrashDiagnosticsService`)**:
+  - Ghi nhật ký cục bộ xoay vòng giới hạn `256 KB` (`%LOCALAPPDATA%\WiredScreen\diagnostics\host-streaming-stages.log`, không chứa dữ liệu pixel hay thông tin nhạy cảm) xuyên suốt `STAGE-01` (`StartStreamingRequested`) đến `STAGE-16` (`AndroidFirstFrameAcknowledged`), kết hợp tệp cờ hiệu `stream-init.sentinel` tự phát hiện crash native phiên trước và ép về cấu hình an toàn ở lần mở tiếp theo.
+  - Bổ sung 3 bài kiểm thử xUnit mới (nâng tổng số lên **`23/23` xUnit tests PASS**).
+
+---
+
 ## [0.5.0] — 2026-12-18 (Task 05A — Low Latency & Frame Pacing Optimization)
 
 ### Đã thêm & Tối ưu Hiệu năng (Added & Performance)

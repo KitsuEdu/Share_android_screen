@@ -256,4 +256,129 @@ public sealed class DisplayCaptureEncoderStreamingTests
         await hostTransport.DisconnectAsync("Done");
         await receiverLoop;
     }
+
+    [Fact]
+    public void BgraToNv12Converter_RejectsUndersizedBuffersCleanly_WithoutNativeCrash()
+    {
+        byte[] undersizedSrc = new byte[128];
+        byte[] validDst = new byte[1344 * 800 * 3 / 2];
+
+        Assert.Throws<ArgumentException>(() =>
+            BgraToNv12Converter.ConvertPreservingAspectRatio(
+                srcBgra: undersizedSrc,
+                srcWidth: 1920,
+                srcHeight: 1080,
+                srcRowPitch: 1920 * 4,
+                dstNv12: validDst,
+                targetWidth: 1340,
+                targetHeight: 800,
+                codedWidth: 1344,
+                codedHeight: 800));
+    }
+
+    [Fact]
+    public void CrashDiagnosticsSentinel_RecoversPreviousAbortedStreamInit_AndForcesSafeCpuPipeline()
+    {
+        Assert.False(CrashDiagnosticsService.EnableExperimentalGpuZeroReadback);
+
+        CrashDiagnosticsService.BeginStreamInitSentinel("PhysicalMonitor", 1920, 1080, 60);
+        CrashDiagnosticsService.RecordStage(13, "FirstFrameSubmittedToEncoder", "Simulated crash point");
+        Assert.True(File.Exists(CrashDiagnosticsService.StreamInitSentinelPath));
+
+        CrashDiagnosticsService.EnableExperimentalGpuZeroReadback = true;
+        bool recovered = CrashDiagnosticsService.CheckAndRecoverPreviousCrashSentinel();
+
+        Assert.True(recovered);
+        Assert.True(CrashDiagnosticsService.WasPreviousSessionAbortedDuringStreamInit);
+        Assert.False(CrashDiagnosticsService.EnableExperimentalGpuZeroReadback);
+        Assert.False(File.Exists(CrashDiagnosticsService.StreamInitSentinelPath));
+    }
+
+    [Fact]
+    public async Task Coordinator_SurvivesThreeConsecutiveStartStopCycles_WithResolutionSwitch_ZeroCrash()
+    {
+        await using var hostTransport = new AdbReverseLoopbackTransport(adbClient: null, remoteAndroidPort: 0, localWindowsPort: 0);
+        await hostTransport.StartSessionAsync(string.Empty, StreamProfile.TabA9Target);
+
+        var perf = new PerformanceMonitor();
+        await using var coordinator = new VideoStreamingCoordinator(hostTransport, perf);
+
+        using var simAndroid = new TcpClient();
+        await simAndroid.ConnectAsync(IPAddress.Loopback, hostTransport.BoundLoopbackPort);
+        NetworkStream clientStream = simAndroid.GetStream();
+
+        string nonce = WireFraming.GenerateNonceHex();
+        string authTag = WireFraming.ComputeSessionProofHex(nonce, "AndroidClient", "CLIENT_HELLO");
+        await WireFraming.WriteJsonFrameAsync(
+            clientStream,
+            WireMessageType.Hello,
+            1,
+            new HelloPayload("WiredScreen Android", "0.5.1", "AndroidClient", WireProtocolConstants.ProtocolIdentifier, nonce, authTag));
+
+        WireFrame? ack = await WireFraming.ReadFrameAsync(clientStream);
+        Assert.NotNull(ack);
+        Assert.Equal(WireMessageType.HelloAck, ack!.Type);
+
+        int currentCycleFrames = 0;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+
+        Task receiverLoop = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                WireFrame? f = await WireFraming.ReadFrameAsync(clientStream, cts.Token);
+                if (f is null || f.Type == WireMessageType.Disconnect) break;
+
+                if (f.Type == WireMessageType.Ping)
+                {
+                    await WireFraming.WriteFrameAsync(clientStream, WireMessageType.Pong, f.MessageId, f.Payload, cts.Token);
+                }
+                else if (f.Type == WireMessageType.VideoFrame)
+                {
+                    Interlocked.Increment(ref currentCycleFrames);
+                }
+            }
+        }, cts.Token);
+
+        while (!hostTransport.IsClientAuthenticated && !cts.IsCancellationRequested)
+        {
+            await Task.Delay(10, cts.Token);
+        }
+
+        var testPatternSource = new TestPatternProvider().GetSources()[0];
+        (int W, int H)[] configs =
+        [
+            (1920, 1080),
+            (1340, 800),
+            (1600, 900)
+        ];
+
+        for (int cycle = 0; cycle < configs.Length; cycle++)
+        {
+            Interlocked.Exchange(ref currentCycleFrames, 0);
+            var (w, h) = configs[cycle];
+
+            await coordinator.StartStreamingAsync(
+                source: testPatternSource,
+                captureFactory: () => new SyntheticTestPatternCapture(1920, 1080),
+                targetWidth: w,
+                targetHeight: h,
+                fps: 60,
+                bitrateBps: 15_000_000,
+                pacingMode: FramePacingMode.Fixed);
+
+            var swWait = System.Diagnostics.Stopwatch.StartNew();
+            while (Volatile.Read(ref currentCycleFrames) < 12 && swWait.ElapsedMilliseconds < 5000)
+            {
+                await Task.Delay(25, cts.Token);
+            }
+
+            Assert.True(Volatile.Read(ref currentCycleFrames) >= 12, $"Cycle {cycle + 1} ({w}x{h}) did not transmit >= 12 frames.");
+            await coordinator.StopStreamingAsync($"Cycle {cycle + 1} stop");
+        }
+
+        Assert.False(File.Exists(CrashDiagnosticsService.StreamInitSentinelPath));
+        await hostTransport.DisconnectAsync("Done");
+        await receiverLoop;
+    }
 }
