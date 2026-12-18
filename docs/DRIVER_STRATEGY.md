@@ -1,39 +1,69 @@
-# Chiến lược Virtual Display Driver (DRIVER_STRATEGY)
+# Chiến lược và Đánh giá Virtual Display Driver (DRIVER_STRATEGY)
 
-> **Trạng thái Task 01:** Chỉ nghiên cứu và chốt phương án kiến trúc. **Chưa cài đặt bất kỳ driver nào** lên máy tính công ty theo đúng quy tắc an toàn hệ thống.
-
----
-
-## 1. Yêu cầu Kỹ thuật đối với Màn hình Mở rộng Ảo
-
-Để Windows cho phép chế độ **Extend Display** (kéo cửa sổ độc lập sang màn hình thứ hai khi PC chỉ cắm 1 màn hình vật lý), Windows Display Driver Model (WDDM) cần nhận diện một đầu ra hiển thị ở trạng thái *Connected*. Giải pháp phải đáp ứng các điều kiện:
-
-1. **Đã được ký số hợp lệ bởi Microsoft (WHQL / Attestation Signed)** cho Windows 10 và Windows 11 x64 — tuyệt đối **không** yêu cầu bật `Test Signing Mode` và **không** tắt `Secure Boot`.
-2. Hoạt động ở tầng **User-Mode Driver Framework 2 (UMDF 2 — Indirect Display Driver / IDD)** để một lỗi ở driver không bao giờ gây màn hình xanh (BSOD) cho nhân hệ điều hành.
-3. Hỗ trợ khai báo độ phân giải tùy chỉnh chính xác **`1340 x 800 @ 60 Hz`** (cho Samsung Galaxy Tab A9) cũng như các độ phân giải của Galaxy Tab S9 FE (`1920x1200`, `2304x1440`), và tương thích với **DXGI Desktop Duplication API**.
-4. Có thể bật/tắt (plug/unplug màn hình ảo) động từ ứng dụng người dùng hoặc gỡ bỏ hoàn toàn không để lại rác hệ thống.
+> **Trạng thái trên Máy văn phòng (Environment A):** Đã hoàn tất đánh giá nguồn chính thức và hiện thực hóa đầy đủ adapter `VirtualDisplayProvider` trong module `WiredScreen.Display`. Tuân thủ nghiêm nguyên tắc an toàn doanh nghiệp: **KHÔNG cài đặt driver hệ thống trên máy công ty**, đánh dấu trạng thái thực tế là **`UNVERIFIED (PENDING HOME TEST)`**.
 
 ---
 
-## 2. Đánh giá các Phương án Khả thi
+## 1. Giải pháp Đề xuất Chính thức: `VirtualDrivers/Virtual-Display-Driver` (MttVDD)
 
-| Phương án | Kiến trúc & Chữ ký số | Ưu điểm | Nhược điểm / Lưu ý | Đánh giá |
-|---|---|---|---|---|
-| **1. Virtual-Display-Driver (dựa trên Microsoft IddSampleDriver / Parsec-style IDD, MIT/MPL Open-Source đã ký số)** | UMDF 2 (`IddCx` 1.4+), có bản phát hành đã ký Microsoft Attestation hợp lệ cho Win 10/11 | Hỗ trợ độ phân giải tùy chỉnh qua cấu hình XML/Registry/Named Pipe, tương thích tốt DXGI Desktop Duplication, chạy ổn định trên cả NVIDIA RTX 4060 và AMD Radeon. | Yêu cầu quyền Administrator **một lần duy nhất** khi cài đặt driver trên máy cá nhân ở nhà. | **Phương án Chính (Khuyên dùng cho PC ở nhà ở Task 02)** |
-| **2. Amyuni USB Mobile Monitor Virtual Display** | WDDM Signed Driver | Cài đặt nhanh qua `deviceinstaller64.exe`, điều khiển thêm/bớt màn hình qua lệnh. | Tùy biến độ phân giải lẻ `1340x800` hạn chế hơn so với bản mở dựa trên `IddCx` có cấu hình mode list tùy chỉnh; điều khoản phân phối thương mại chặt hơn (dù dùng cá nhân được). | Phương án Thay thế số 1 |
-| **3. Tự biên dịch `IddSampleDriver` của Microsoft** | UMDF 2 C++ | Chủ động 100% mã nguồn điều khiển IOCTL để cắm/rút màn hình ảo tức thì khi cắm cáp USB tablet. | Muốn chạy trên máy bật Secure Boot mà không bật Test Signing thì cần chứng thư EV Code Signing + nộp Microsoft Partner Center để lấy chữ ký Attestation (tốn chi phí). | Chỉ phù hợp nếu mua EV Cert về sau |
-| **4. HDMI / DisplayPort Dummy Plug (Cục giả lập EDID phần cứng)** | Phần cứng vật lý (~50.000 – 100.000 VNĐ) cắm vào cổng HDMI/DP dư trên card RTX 4060 | **Không cần cài bất kỳ driver nào**, không cần quyền Admin, GPU RTX 4060 coi đây là màn hình vật lý 100%, DXGI Desktop Duplication hoạt động với hiệu năng phần cứng gốc tuyệt đối. | Cần mua một đầu cắm nhỏ; để có đúng `1340x800` cần nạp Custom Resolution trong NVIDIA Control Panel hoặc chọn `1280x800`. | **Phương án Dự phòng cực kỳ an toàn & thực dụng** |
+Sau khi đối chiếu các yêu cầu kỹ thuật của Windows 11 (Secure Boot bật, không dùng Test Signing Mode, hỗ trợ độ phân giải lẻ `1340 x 800 @ 60 Hz` của Samsung Galaxy Tab A9, có thể điều khiển động từ C# và tương thích DXGI Desktop Duplication), giải pháp tốt nhất được chọn là:
+
+| Hạng mục đánh giá | Thông tin kỹ thuật xác thực |
+|---|---|
+| **Tên dự án** | **Virtual Display Driver (VDD / MttVDD)** — thuộc tổ chức **VirtualDrivers** (MikeTheTech & zjoasan) |
+| **Repository chính thức** | `https://github.com/VirtualDrivers/Virtual-Display-Driver` |
+| **Phiên bản đối chiếu** | Nhánh phát hành `v24.12.x` – `v26.x` (kèm `Virtual Driver Control 2.0.x`, nền tảng **Microsoft IddCx 1.4+ / UMDF 2**) |
+| **Giấy phép (License)** | **MIT License** (Mã nguồn mở rõ ràng, cho phép sử dụng cá nhân và tích hợp phần mềm tự do) |
+| **Chữ ký số & Secure Boot** | Các bản release chính thức được ký số hợp lệ (thông qua **SignPath.io Foundation** / chứng thư tin cậy trên Windows 10/11 x64). **Không yêu cầu tắt Secure Boot** và **không cần bật Windows Test Signing Mode**. |
+| **Hỗ trợ `1340 x 800 @ 60 Hz`** | **Có**. Khai báo trực tiếp thẻ `<resolution><width>1340</width><height>800</height><refresh_rate>60</refresh_rate></resolution>` trong `C:\VirtualDisplayDriver\vdd_settings.xml`. |
+| **Khả năng Capture màn hình ảo** | Hoạt động ở tầng WDDM Indirect Display (`IddCx`), xuất hiện như một `IDXGIOutput` chuẩn trên GPU chính (NVIDIA RTX 4060 hoặc AMD Radeon) -> **`DxgiDesktopDuplicationCapture` của WiredScreen thu hình trực tiếp không cần sửa đổi**. |
 
 ---
 
-## 3. Chiến lược Triển khai qua Hai Môi trường (Task 02)
+## 2. Quy trình Kiểm tra Chữ ký, Cài đặt và Gỡ cài đặt (Dành cho PC ở nhà — Environment B)
 
-Thiết kế interface `IDisplayProvider` sẽ hỗ trợ **2 chế độ hoạt động** để dự án không bao giờ bị chặn trên máy tính công ty:
+### 2.1. Kiểm tra chữ ký số trước khi cài đặt
+Trước khi cài bất kỳ gói driver nào tải từ trang GitHub Releases chính thức của `VirtualDrivers/Virtual-Display-Driver`, chạy lệnh PowerShell sau để xác minh chữ ký số hợp lệ (`Status == Valid`):
 
-1. **Chế độ `ExistingMonitorDisplayProvider` (Dùng khi phát triển/test trên máy Văn phòng — Không cần quyền Admin)**:
-   - Máy văn phòng hiện đang có sẵn **2 màn hình vật lý** (`DISPLAY1: 1920x1200` và `DISPLAY2: 1920x1080`).
-   - Khi chạy thử nghiệm pipeline Capture/Streaming tại văn phòng mà không muốn/không được phép cài driver hệ thống, ứng dụng cho phép chọn capture một màn hình phụ có sẵn hoặc vùng cửa sổ thử nghiệm.
-2. **Chế độ `VirtualIddDisplayProvider` (Dùng chính thức trên PC ở nhà — Windows 11 + RTX 4060)**:
-   - Cung cấp bộ script cài đặt và gỡ cài đặt tường minh (`pnputil /add-driver` + `devcon`/SetupAPI, chỉ chạy khi người dùng chủ động xác nhận UAC trên máy ở nhà).
-   - Khai báo sẵn mode `1340 x 800 @ 60 Hz` và `1280 x 800 @ 60 Hz`.
-   - Khi ứng dụng WiredScreen đóng hoặc rút cáp USB quá thời gian chờ, tự động chuyển trạng thái đầu nối ảo về *Disconnected* để Windows thu hồi toàn bộ cửa sổ đang nằm bên tablet về lại màn hình chính (tránh lỗi cửa sổ bị "mất tích" trên màn hình ảo không còn hiển thị).
+```powershell
+Get-AuthenticodeSignature "C:\VirtualDisplayDriver\MttVDD.cat" | Format-List Status, StatusMessage, SignerCertificate
+```
+
+### 2.2. Phương thức cài đặt (Chỉ thực hiện trên PC cá nhân ở nhà với quyền Admin)
+- **Cách 1 (Khuyên dùng — Qua WinGet hoặc bộ cài chính thức)**:
+  ```powershell
+  winget install --id=VirtualDrivers.Virtual-Display-Driver -e
+  ```
+- **Cách 2 (Cài gói Driver-Only sạch qua `nefconw` / `pnputil`)**:
+  1. Đặt tệp cấu hình `C:\VirtualDisplayDriver\vdd_settings.xml` (được tạo tự động bởi `VirtualDisplayProvider.GenerateTabA9VddSettingsXml()`).
+  2. Nạp gói INF vào Driver Store và tạo node thiết bị ảo:
+     ```powershell
+     pnputil /add-driver "C:\VirtualDisplayDriver\MttVDD.inf" /install
+     # Hoặc dùng công cụ đi kèm của gói release (nefconw.exe --create-device-node ... --install-driver)
+     ```
+
+### 2.3. Phương thức gỡ cài đặt sạch sẽ
+1. Đưa số lượng màn hình ảo về `0` hoặc gỡ thiết bị trong Device Manager (`Display adapters -> Virtual Display Driver`).
+2. Xóa gói driver khỏi Windows Driver Store:
+   ```powershell
+   pnputil /enum-drivers | Select-String -Context 2,4 "MttVDD"
+   pnputil /delete-driver oemXX.inf /uninstall /force
+   ```
+3. Xóa thư mục cấu hình `C:\VirtualDisplayDriver`. Toàn bộ hệ thống trở về nguyên trạng 100%.
+
+---
+
+## 3. Cơ chế Điều khiển từ Ứng dụng Windows (`WiredScreen.Display`)
+
+Module [VirtualDisplayProvider.cs](../windows/WiredScreen.Display/VirtualDisplayProvider.cs) đã triển khai sẵn 3 chức năng thực tế:
+
+1. **`InspectDriverStatus()`**: Kiểm tra sự hiện diện thực tế của `C:\VirtualDisplayDriver\vdd_settings.xml` và Named Pipe `\\.\pipe\MTTVirtualDisplayPipe`. Nếu chưa cài (như trên máy công ty hiện tại), báo rõ trạng thái `UNVERIFIED` và khóa mục chọn màn hình ảo kèm lý do minh bạch trên giao diện.
+2. **`GenerateTabA9VddSettingsXml()`**: Sinh cấu hình XML chuẩn chứa sẵn độ phân giải `1340 x 800 @ 60 Hz` (Galaxy Tab A9), `1280 x 800 @ 60 Hz`, `1920 x 1200 @ 60 Hz` và `2304 x 1440 @ 60 Hz` (Galaxy Tab S9 FE) kèm `HardwareCursor = true`.
+3. **`TrySendPipeCommandAsync(command)`**: Giao tiếp bất đồng bộ qua Named Pipe `\\.\pipe\MTTVirtualDisplayPipe` để gửi lệnh điều khiển động (`setmonitorcount 1`, `reload`, hoặc `setmonitorcount 0` khi ngắt kết nối để Windows tự động thu hồi mọi cửa sổ đang nằm trên tablet về lại màn hình chính).
+
+---
+
+## 4. Rủi ro Tương thích & Phương án Dự phòng
+
+- **Rủi ro**: Một số trò chơi có Anti-Cheat cấp nhân hoặc trình phát DRM (`ProtectedContent`) có thể từ chối chạy khi phát hiện adapter `IddCx`, hoặc Windows giữ nhớ vị trí cửa sổ cũ trên màn hình ảo nếu rút cáp đột ngột mà không gỡ màn hình ảo.
+- **Giảm thiểu**: Tự động gửi lệnh tắt màn hình ảo khi ngắt kết nối USB; đồng thời luôn giữ phương án dự phòng phần cứng **HDMI / DisplayPort Dummy Plug (~70.000 VNĐ)** cắm vào cổng dư của card **RTX 4060** ở nhà (hoạt động với `ExistingDisplayProvider` + `DxgiDesktopDuplicationCapture` mà không cần cài bất kỳ phần mềm driver nào).

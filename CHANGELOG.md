@@ -4,22 +4,29 @@ Mọi thay đổi đáng chú ý của dự án **WiredScreen** được ghi nh�
 
 ---
 
+## [0.2.0] — 2026-12-18 (Task 02 + Task 03 + Task 04A: Display Management, Streaming Transport & First Live Screen)
+
+### Đã thêm (Added)
+- **Quản lý Nguồn Hiển thị (`WiredScreen.Display` — Task 02)**:
+  - `ExistingDisplayProvider`: Tự động phát hiện danh sách màn hình vật lý qua DXGI + Win32 GDI/SHCore (phân biệt màn hình chính/phụ, tên màn hình, độ phân giải, tần số quét, tỷ lệ DPI, tọa độ desktop, hướng xoay) và tự làm mới khi Windows thay đổi cấu hình hiển thị.
+  - `VirtualDisplayProvider`: Đánh giá và tích hợp adapter cho trình điều khiển màn hình ảo mã nguồn mở `VirtualDrivers/Virtual-Display-Driver` (`MttVDD`, MIT, IddCx UMDF2 đã ký số) qua `vdd_settings.xml` (`1340x800 @ 60Hz`) và Named Pipe `\\.\pipe\MTTVirtualDisplayPipe`; báo cáo trung thực trạng thái `UNVERIFIED (PENDING HOME TEST)` khi chưa cài trên máy công ty.
+  - `TestPatternProvider` & `SyntheticTestWindow`: Nguồn hình ảnh kiểm thử tổng hợp chuyển động thời gian thực (nền tối/sáng, chữ tiếng Việt nhiều kích thước, lưới mảnh 1px, 8 cột màu, dải gradient, đồng hồ mili-giây, frame counter) dưới cả hai dạng nội bộ (Level 1) và cửa sổ WPF thực tế trên Windows (Level 2).
+- **Thu nhận & Mã hóa H.264 Trực tiếp (`WiredScreen.Capture` & `WiredScreen.Encoder` — Task 04A)**:
+  - `DxgiDesktopDuplicationCapture` (Direct3D 11 + `IDXGIOutput1::DuplicateOutput` xử lý `DXGI_ERROR_WAIT_TIMEOUT`, `DXGI_ERROR_ACCESS_LOST`, `RowPitch`), `Win32WindowCapture` (`PW_RENDERFULLCONTENT`) và `SyntheticTestPatternCapture` (`0` ghi file ra ổ cứng).
+  - `BgraToNv12Converter` (BT.709 Studio Range song song đa nhân, tự căn khung Letterbox/Pillarbox giữ nguyên tỷ lệ khung hình, không méo chữ, không crop) và `MediaFoundationH264VideoEncoder` (Low-Latency, tắt B-frames, ép IDR động qua `ICodecAPI`, chuẩn hóa `SPS/PPS` Annex-B).
+  - `VideoStreamingCoordinator`: Điều nhịp 15/30/60 FPS chính xác, cổng Backpressure loại bỏ khung thô trước khi encode để bảo toàn chuỗi tham chiếu P-frame H.264, tự đồng bộ lại khi Reconnect.
+- **Kênh USB Video Streaming & Giao diện (`WiredScreen.Transport`, `WiredScreen.App`, `Android Client` — Task 03 & 04A)**:
+  - Mở rộng giao thức nhị phân v1 với `STREAM_CONFIG`, `STREAM_START`, `STREAM_STOP`, `VIDEO_CONFIG`, `VIDEO_FRAME` (16-byte binary subheader + raw H.264 Annex-B, 0% JSON/Base64), `REQUEST_KEYFRAME`, `STREAM_STATS`, `STREAM_ERROR`, hàng đợi giới hạn 3 khung và Heartbeat Ping tự động.
+  - Cập nhật giao diện WPF Windows Host v0.2: chọn nguồn hiển thị, độ phân giải, FPS (`15/30/60`), Bitrate (`5..30 Mbps`), chọn Encoder (`Auto` hoặc chỉ định), nút `Start / Stop Streaming` chủ động và bảng thống kê hiệu năng hai đầu theo thời gian thực.
+  - Xây dựng `H264SurfaceDecoder` trên Android (`MediaCodec` phần cứng `c2.exynos.h264.decoder` -> `SurfaceView` toàn màn hình Immersive, giữ đúng tỷ lệ hình ảnh, menu nổi siêu gọn có thể ẩn, performance overlay tùy chọn, xóa sạch frame cũ ngay khi dừng stream hoặc mất kết nối).
+
+### Đã sửa (Fixed)
+- Sửa lỗi COM marshaling `SAFEARRAY` khi đọc blob `SPS/PPS` (`BUG-005`), tối ưu bộ điều nhịp sub-16ms trên Windows để mở khóa chuẩn `60 FPS` thực tế (`BUG-006`) và thêm chốt chống khởi tạo kép `MediaCodec` khi gắn `Surface` (`BUG-007`).
+
+---
+
 ## [0.1.0] — 2026-12-18 (Task 01: Foundation, Hardware Inspection & USB PoC)
 
 ### Đã thêm (Added)
-- **Khởi tạo kiến trúc & Git**:
-  - Cấu trúc dự án đa nền tảng `windows/`, `android/`, `shared/`, `drivers/`, `scripts/`, `docs/`, `releases/` cùng `.gitignore` hoàn chỉnh.
-  - Đặc tả giao thức nhị phân `shared/protocol/wire_protocol_v1.json` (header 24-byte Big-Endian, magic `WSRN`, giới hạn kích thước an toàn 4 MiB) và cấu hình `shared/schemas/device_profiles.json` (`TAB_A9_TARGET`, `AUTO_NATIVE`).
-- **Windows Host v0.1 (`WiredScreen.sln` — .NET 8 LTS / WPF)**:
-  - `WiredScreen.Core`: Bộ model trạng thái, giao diện trừu tượng hóa (`IDeviceDiscovery`, `IVideoEncoderProbe`, `IVideoEncoder`, `ITransport`, `IPerformanceMonitor`), bộ đóng gói framing an toàn với partial read/write, xác thực phiên HMAC-SHA256 và kiểm tra toàn vẹn CRC-32.
-  - `WiredScreen.Encoder`: `WindowsHardwareEncoderProbe` liệt kê GPU qua DXGI, dò an toàn `amfrt64.dll` / `nvEncodeAPI64.dll` bằng `NativeLibrary.TryLoad` và chạy smoke test mã hóa khung hình NV12 tổng hợp `1340x800 @ 60fps, 15 Mbps` trên các Media Foundation H.264 MFT.
-  - `WiredScreen.Transport`: `AdbClient` tự động tìm ADB, lọc thiết bị USB vật lý, chỉ thao tác theo `-s <serial>`, và `AdbReverseLoopbackTransport` chỉ bind vào `127.0.0.1:38451` kèm cơ chế tự gỡ đúng cổng reverse tunnel khi ngắt kết nối.
-  - `WiredScreen.App`: Giao diện desktop WPF tiếng Việt chuyên nghiệp, không chặn UI thread, hiển thị đầy đủ trạng thái kết nối, GPU, encoder, thiết bị USB, Ping RTT, đo băng thông hai chiều và log giới hạn 300 dòng.
-  - `WiredScreen.Tests`: Bộ kiểm thử tự động xUnit kiểm chứng framing bị phân mảnh, CRC-32, phiên giao tiếp hai chiều TCP loopback và smoke test encoder phần cứng.
-- **Android Client v0.1 (`com.wiredscreen.client` — Kotlin / Jetpack Compose)**:
-  - Giao diện landscape tối giản gồm màn hình Splash, bảng điều khiển Kết nối USB, màn hình Chẩn đoán phần cứng & `MediaCodecList` H.264 thực tế, và khung `SurfaceView` chuẩn bị cho giai đoạn video streaming.
-  - `UsbLoopbackClient` kết nối tới `127.0.0.1:38451`, thực hiện xác thực `HELLO`/`HELLO_ACK`, trao đổi `DEVICE_INFO` & `CAPABILITIES`, phản hồi `PING`/`PONG`, kiểm chứng `TEST_DATA` bằng CRC-32 hai chiều, tự động reconnect có giới hạn kèm exponential backoff và giải phóng socket chuẩn theo lifecycle `onStart`/`onStop`.
-  - Cấu hình `network_security_config.xml` khóa lưu lượng cleartext chỉ cho phép `127.0.0.1` / `localhost`.
-- **Tự động hóa & Tài liệu**:
-  - Bộ script PowerShell trong `scripts/` hỗ trợ đường dẫn có khoảng trắng để kiểm tra môi trường, build Windows, chạy Windows, build Android, cài APK an toàn theo bộ lọc thiết bị và chẩn đoán ADB/USB.
-  - Bộ 19 tài liệu quản lý dự án và kỹ thuật bằng tiếng Việt tại thư mục gốc và `docs/`.
+- Khởi tạo cấu trúc dự án đa nền tảng `windows/`, `android/`, `shared/`, `drivers/`, `scripts/`, `docs/`, `releases/`, Git repository và `.gitignore`.
+- Xây dựng Windows Host v0.1, Android Client v0.1, dò GPU/Encoder thực tế và kiểm chứng giao tiếp USB hai chiều (`150.71 Mbps`, `0` lỗi CRC-32) trên Samsung Galaxy Tab S9 FE.

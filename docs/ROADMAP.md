@@ -1,54 +1,44 @@
 # Lộ trình Phát triển Chính thức (ROADMAP)
 
-Dự án **WiredScreen** được chia thành **8 giai đoạn (Tasks/Milestones)** rõ ràng, mỗi giai đoạn có sản phẩm chạy được và tiêu chí hoàn thành (Definition of Done) kiểm chứng được.
-
----
-
-## Tổng quan Lộ trình
+## Tổng quan Trạng thái Lộ trình
 
 ```mermaid
 flowchart TD
-    T1["TASK 01: Foundation, Hardware Inspection & USB PoC (Hiện tại)"] --> T2["TASK 02: Virtual Display & Extend Mode"]
-    T2 --> T3["TASK 03: Production USB Streaming Transport"]
-    T3 --> T4["TASK 04: Video Streaming MVP (DXGI -> H.264 -> SurfaceView)"]
-    T4 --> T5["TASK 05: Performance, Latency & Thermal Optimization"]
-    T5 --> T6["TASK 06: Touch Input & Coordinate Mapping"]
+    T1["TASK 01: Foundation, Hardware Inspection & USB PoC (HOÀN TẤT)"] --> T2["TASK 02: Display Management & Virtual Display Architecture (HOÀN TẤT KIẾN TRÚC / CHỜ CÀI DRIVER TẠI NHÀ)"]
+    T2 --> T3["TASK 03: Production USB Streaming Transport (HOÀN TẤT)"]
+    T3 --> T4A["TASK 04A: First Live Screen — Capture, H.264 Encode, MediaCodec Decode & Fullscreen SurfaceView (HOÀN TẤT)"]
+    T4A --> T4B["TASK 04B / 05: Home Virtual Display Extend Validation & Zero-Copy D3D11 GPU Optimization"]
+    T4B --> T6["TASK 06: Touch Input & Coordinate Mapping"]
     T6 --> T7["TASK 07: UI/UX Polish, System Tray, Profiles & AOAP Study"]
     T7 --> T8["TASK 08: Long-Running Validation & Release v1.0"]
 ```
 
 ---
 
-## Chi tiết Từng Milestone & Definition of Done (DoD)
+## Chi tiết Tiến độ Từng Milestone
 
-### TASK 01 — Foundation & USB Proof of Concept *(Đang hoàn tất)*
-- **Nội dung**: Kiểm tra thực tế môi trường Windows & Android, smoke test H.264 hardware encoder bằng frame tổng hợp, dựng cấu trúc repo + Git, xây dựng Windows Host v0.1 + Android Client v0.1, chứng minh giao tiếp hai chiều qua cáp USB (`127.0.0.1:38451`) và hoàn thiện bộ 19 tài liệu dự án.
-- **DoD**: Cả 2 app build/chạy thành công trên máy thật & Samsung Galaxy Tab S9 FE; handshake HMAC, Ping/Pong, truyền khối dữ liệu hai chiều `0` lỗi CRC-32; dọn sạch tunnel khi ngắt kết nối; clone sang máy khác build lại được ngay.
+### TASK 01 — Foundation & USB Proof of Concept (**HOÀN TẤT**)
+- Kiểm tra môi trường, smoke test encoder phần cứng, khởi tạo Git, xây dựng Windows Host v0.1 & Android Client v0.1, xác minh handshake HMAC + Ping + truyền nhị phân hai chiều `150.71 Mbps` trên Samsung Galaxy Tab S9 FE.
 
-### TASK 02 — Virtual Display
-- **Nội dung**: Đánh giá & tích hợp `IDisplayProvider` cho Virtual Display Driver đã ký số (kèm chế độ fallback dùng màn hình phụ có sẵn để test không cần Admin), bật chế độ Extend Display, cấu hình độ phân giải `1340x800 @ 60Hz`, kiểm tra DXGI nhìn thấy màn hình ảo và tự động thu hồi màn hình an toàn khi ngắt kết nối.
-- **DoD**: Windows nhận diện màn hình mở rộng độc lập, kéo cửa sổ sang được, ngắt kết nối cửa sổ tự quay về màn hình chính.
+### TASK 02 — Display Management & Virtual Display (**HOÀN TẤT PHẦN MỀM — CHỜ CÀI DRIVER TRÊN PC NHÀ**)
+- Đã hoàn thiện `WiredScreen.Display` (`ExistingDisplayProvider`, `VirtualDisplayProvider` tích hợp `MttVDD` IddCx UMDF2 qua XML + Named Pipe `MTTVirtualDisplayPipe`, `TestPatternProvider`, và tự động nhận biết cắm/rút màn hình).
+- Phần cài đặt driver hệ thống `MttVDD` lên Windows 11 được giữ ở trạng thái `PENDING HOME TEST` để bảo toàn tuyệt đối chính sách máy tính công ty.
 
-### TASK 03 — Production USB Transport
-- **Nội dung**: Nâng cấp kênh truyền USB lên kiến trúc tách kênh điều khiển (control/input ưu tiên cao) và kênh video (bounded frame queue, zero-allocation `ArrayPool`, backpressure, giám sát heartbeat tự động khôi phục phiên mượt mà).
-- **DoD**: Chịu được tốc độ bơm gói liên tục 15–30 Mbps không tăng RAM, rút/cắm lại cáp tự khôi phục phiên sạch sẽ.
+### TASK 03 — Production USB Transport (**HOÀN TẤT**)
+- Đã nâng cấp `AdbReverseLoopbackTransport` với giao thức nhị phân mở rộng (`STREAM_CONFIG`, `STREAM_START`, `STREAM_STOP`, `VIDEO_CONFIG`, `VIDEO_FRAME`, `REQUEST_KEYFRAME`, `STREAM_STATS`, `STREAM_ERROR`), hàng đợi giới hạn 3 khung, cổng Backpressure trước khi encode, Heartbeat RTT tự động và phục hồi phiên không rò rỉ tài nguyên.
 
-### TASK 04 — Video Streaming MVP
-- **Nội dung**: Hiện thực `DXGI Desktop Duplication`, chuyển màu NV12 trên GPU, mã hóa H.264 phần cứng (AMF trên máy AMD / NVENC trên máy NVIDIA), đóng gói NAL SPS/PPS/IDR/P-frame truyền qua USB sang Android `MediaCodec` phần cứng và xuất trực tiếp lên `SurfaceView` toàn màn hình.
-- **DoD**: Máy tính bảng hiển thị nội dung độc lập của màn hình thứ hai Windows theo thời gian thực.
+### TASK 04A — First Live Screen MVP (**HOÀN TẤT TRÊN THIẾT BỊ THẬT**)
+- Đã đưa vào hoạt động thực tế toàn bộ đường ống `Windows Capture -> AMDh264Encoder (Hardware) -> USB Loopback -> Android c2.exynos.h264.decoder (Hardware) -> Fullscreen SurfaceView` trên **Samsung Galaxy Tab S9 FE** ở cả 30 FPS và 60 FPS (kiểm chứng trực tiếp với Test Pattern chuyển động và Cửa sổ WPF Windows thực tế, đồng thời hỗ trợ sẵn DXGI Desktop Duplication cho màn hình vật lý chính/phụ).
 
-### TASK 05 — Performance Optimization
-- **Nội dung**: Hiện thực Adaptive FPS (giảm tải khi màn hình tĩnh), Dirty Region detection, tối ưu vẽ con trỏ chuột, tinh chỉnh thông số low-latency GOP/bitrate cho USB 2.0 trên Tab A9, giám sát nhiệt độ pin và bộ nhớ.
-- **DoD**: Đạt ngân sách hiệu năng trên máy mục tiêu (CPU tăng `< 5%`, RAM Host `< 250 MB`, RAM Android `< 200 MB`, độ trễ đầu-cuối `< 50 ms`, không tích lũy độ trễ).
+### TASK 04B & TASK 05 — Home Extend Display Validation & Deep GPU Optimization *(Tiếp theo)*
+- Cài đặt `VirtualDrivers/Virtual-Display-Driver` đã ký số trên PC ở nhà (`Intel i5-12400F + NVIDIA RTX 4060`), xác nhận chế độ **Extend Display `1340 x 800 @ 60 Hz`** thực sự trên **Samsung Galaxy Tab A9 (USB 2.0)**.
+- Tối ưu chuyển màu `BGRA -> NV12` trực tiếp bằng D3D11 Video Processor / Shader trên GPU (giảm CPU xuống sát 0%), hoàn thiện Dirty Rectangles và vẽ con trỏ chuột độ trễ cực thấp.
 
 ### TASK 06 — Touch Input
-- **Nội dung**: Thu nhận sự kiện chạm từ `SurfaceView` trên tablet, quy đổi chính xác tọa độ theo tỷ lệ khung hình & Per-Monitor DPI Scaling của màn hình mở rộng Windows, hỗ trợ chạm đơn (left click), nhấn giữ/hai ngón (right click), kéo thả cửa sổ (drag) và cuộn (scroll).
-- **DoD**: Điều khiển mượt các ứng dụng trên màn hình mở rộng trực tiếp bằng cảm ứng trên tablet mà không làm nhảy sai vị trí chuột ở màn hình chính.
+- Thu nhận cảm ứng trên `SurfaceView`, ánh xạ tọa độ chuẩn theo vùng Letterbox & Per-Monitor DPI về màn hình mở rộng Windows (click, right-click, drag, scroll, multi-touch).
 
 ### TASK 07 — UI/UX & Automation
-- **Nội dung**: Hoàn thiện giao diện Windows (System Tray, tự kết nối khi nhận diện đúng tablet tin cậy, cài đặt bitrate/FPS/độ phân giải), hoàn thiện chế độ Immersive Fullscreen ẩn thanh điều hướng trên Android, và nghiên cứu thực nghiệm giao thức **AOAP (Android Open Accessory Protocol)** để đánh giá khả năng kết nối không cần bật USB Debugging.
-- **DoD**: Trải nghiệm cắm cáp tự nhận liền mạch, báo cáo kết luận thực nghiệm AOAP rõ ràng.
+- System Tray, lưu cấu hình tự động kết nối theo thiết bị và nghiên cứu thực nghiệm AOAP.
 
 ### TASK 08 — Final Testing & Release v1.0
-- **Nội dung**: Kiểm thử tích hợp toàn diện trên **Environment B (Home PC RTX 4060 + Samsung Galaxy Tab A9 qua USB 2.0)**, chạy kiểm thử độ bền liên tục nhiều giờ (soak test), đóng gói bản phát hành Windows + APK ký chuẩn và hoàn tất hướng dẫn sử dụng cuối.
-- **DoD**: Vượt qua toàn bộ test case P0/P1 trên Galaxy Tab A9, phát hành Release v1.0 ổn định.
+- Kiểm thử chạy bền nhiều giờ (8h soak test) trên RTX 4060 + Galaxy Tab A9, đóng gói bộ cài và phát hành `v1.0.0`.

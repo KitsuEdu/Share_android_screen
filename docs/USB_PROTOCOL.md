@@ -1,74 +1,71 @@
-# Đặc tả Giao thức Truyền thông USB (USB_PROTOCOL)
+# Đặc tả Giao thức Truyền thông & Video Streaming USB (USB_PROTOCOL)
 
 ## 1. Kiến trúc Kênh Vận chuyển
 
-Ở giai đoạn nền tảng (Task 01 – Task 06), WiredScreen vận chuyển dữ liệu trực tiếp qua cáp USB vật lý bằng cơ chế **ADB Reverse TCP Loopback**:
+WiredScreen truyền toàn bộ thông điệp điều khiển và luồng video H.264 trực tiếp qua cáp USB vật lý bằng cơ chế **ADB Reverse TCP Loopback**:
 
-1. **Windows Host** mở máy chủ TCP gắn chặt vào địa chỉ `127.0.0.1` (mặc định cổng `38451`). Tuyệt đối **không** lắng nghe trên `0.0.0.0` hoặc IP mạng LAN.
-2. **Windows Host** gọi lệnh chỉ định đích danh thiết bị:
-   ```text
-   adb -s <selected_serial> reverse tcp:38451 tcp:38451
-   ```
-3. **Android Client** mở socket TCP tới `127.0.0.1:38451` (kèm `network_security_config.xml` chặn mọi lưu lượng cleartext ra ngoài loopback). Daemon `adbd` trên tablet chuyển tiếp trực tiếp luồng byte qua USB Bulk Endpoint về `adb.exe` trên PC và đi thẳng vào socket loopback của Windows Host.
-
-Ưu điểm:
-- Hoạt động **100% offline** (ngay cả khi cả PC và Tablet đều bật chế độ Máy bay / rút dây mạng LAN).
-- Không thay đổi cấu hình mạng doanh nghiệp như USB Tethering.
-- Bật `TCP_NODELAY` ở cả hai đầu giúp loại bỏ độ trễ gom gói Nagle.
+1. **Windows Host** chỉ mở `TcpListener` trên địa chỉ nội bộ `127.0.0.1:38451` (`TCP_NODELAY = true`, `SendBuffer = ReceiveBuffer = 1 MiB`). Tuyệt đối **không** bind `0.0.0.0`, không mở cổng mạng công ty, không dùng Wi-Fi/LAN hay USB Tethering.
+2. **Windows Host** tạo đường hầm riêng cho thiết bị đã chọn: `adb -s <serial> reverse tcp:38451 tcp:38451`.
+3. **Android Client** kết nối tới `127.0.0.1:38451` (bị khóa cứng bởi `network_security_config.xml` cấm mọi kết nối cleartext ra ngoài loopback).
 
 ---
 
 ## 2. Cấu trúc Khung dữ liệu Nhị phân (Binary Framing v1)
 
-Mọi thông điệp trên luồng TCP đều bắt đầu bằng **Header cố định 24 bytes** theo thứ tự byte **Big-Endian (Network Byte Order)**, theo sau là phần `Payload` có độ dài từ `0` đến `4,194,304` bytes (4 MiB):
+### 2.1. Header Chung 24 Bytes (Big-Endian)
 
-| Offset | Kích thước | Kiểu dữ liệu | Tên trường | Mô tả |
+| Offset | Kích thước | Kiểu | Trường | Mô tả |
 |---|---|---|---|---|
-| `0` | 4 bytes | `uint32` | `Magic` | Hằng số nhận diện `0x5753524E` (ASCII: `"WSRN"`). |
+| `0` | 4 bytes | `uint32` | `Magic` | `0x5753524E` (`"WSRN"`). |
 | `4` | 1 byte | `uint8` | `Version` | Phiên bản giao thức (`1`). |
-| `5` | 1 byte | `uint8` | `MessageType` | Mã loại thông điệp (`1..10`). |
-| `6` | 2 bytes | `uint16` | `Flags` | Cờ mở rộng (dự phòng cho keyframe/compression, hiện đặt `0`). |
-| `8` | 4 bytes | `uint32` | `MessageId` | Định danh tăng dần của gói tin (hoặc ID đối chiếu phản hồi `PONG` / `TEST_RESULT`). |
-| `12` | 8 bytes | `int64` | `TimestampUnixMs` | Thời điểm gửi tính bằng mili-giây UTC của bên gửi. |
-| `20` | 4 bytes | `uint32` | `PayloadLength` | Kích thước `Payload` tính bằng byte (`0 <= PayloadLength <= 4194304`). |
-| `24` | `N` bytes | `byte[]` | `Payload` | Nội dung thông điệp (UTF-8 JSON cho gói điều khiển hoặc Raw Binary cho gói dữ liệu). |
+| `5` | 1 byte | `uint8` | `MessageType` | Mã loại thông điệp (`1..18`). |
+| `6` | 2 bytes | `uint16` | `Flags` | Bitmask `VideoFrameFlags` (`0x0001 = Keyframe`, `0x0002 = CodecConfig`, `0x0004 = EndOfStream`). |
+| `8` | 4 bytes | `uint32` | `MessageId` | Số thứ tự thông điệp tăng dần hoặc ID đối chiếu `PING`/`PONG`. |
+| `12` | 8 bytes | `int64` | `TimestampUnixMs` | Thời điểm gửi (UTC ms). |
+| `20` | 4 bytes | `uint32` | `PayloadLength` | Độ dài phần payload (`0 .. 4,194,304` bytes — kiểm tra chặt trước khi cấp phát mảng). |
 
-### Xử lý Partial Read / Partial Write
-Vì TCP là giao thức dòng byte (byte-stream) có thể cắt một gói lớn thành nhiều mảnh nhỏ hoặc gộp nhiều gói nhỏ vào cùng một lần đọc qua USB:
-- Cả Windows (`WireFraming.ReadFrameAsync`) và Android (`WireProtocol.readFrame`) đều sử dụng vòng lặp `ReadExact` đọc đủ đúng 24 bytes header trước, kiểm tra tính hợp lệ của `Magic`, `Version` và giới hạn `PayloadLength <= 4 MiB`, sau đó mới cấp phát đúng kích thước và lặp đọc cho tới khi nhận đủ toàn bộ `PayloadLength` bytes.
-- Mọi thao tác ghi lên socket đều được đồng bộ hóa nguyên tử (`SemaphoreSlim` trên C#, `synchronized(writeLock)` trên Kotlin) để header và payload của hai luồng không bao giờ bị đan xen nhau.
+### 2.2. Sub-Header Nhị phân 16 Bytes cho `VIDEO_CONFIG` & `VIDEO_FRAME`
 
----
+Để đạt hiệu năng cao và độ trễ thấp, dữ liệu video **tuyệt đối không mã hóa Base64 và không bọc trong JSON**. Payload của gói `VIDEO_CONFIG (14)` và `VIDEO_FRAME (15)` là mảng byte nhị phân thuần có cấu trúc:
 
-## 3. Bảng Mã Thông điệp (Message Types)
-
-| Mã | Tên | Hướng | Định dạng Payload | Mục đích |
+| Offset trong Payload | Kích thước | Kiểu | Trường | Mô tả |
 |---|---|---|---|---|
-| `1` | `HELLO` | Android -> Windows | JSON (`HelloPayload`) | Khởi tạo phiên, gửi phiên bản ứng dụng, `nonceHex` ngẫu nhiên và `authTagHex`. |
-| `2` | `HELLO_ACK` | Windows -> Android | JSON (`HelloAckPayload`) | Xác nhận phiên, cấp `sessionId`, phản hồi chữ ký `authProofHex` và `selectedProfileId`. |
-| `3` | `DEVICE_INFO` | Hai chiều | JSON (`PeerDeviceInfoPayload`) | Trao đổi tên máy, hệ điều hành, kiến trúc CPU, độ phân giải, DPI và tần số quét. |
-| `4` | `CAPABILITIES` | Hai chiều | JSON (`PeerCapabilitiesPayload`) | Công bố danh sách codec H.264 phần cứng, hỗ trợ low-latency và độ phân giải/FPS tối đa. |
-| `5` | `PING` | Hai chiều | Binary (8 bytes timestamp) | Đo độ trễ khứ hồi (Round-Trip Time) và kiểm tra kết nối sống (keep-alive). |
-| `6` | `PONG` | Hai chiều | Binary (echo 8 bytes) | Phản hồi ngay lập tức gói `PING` giữ nguyên `MessageId` và payload gốc. |
-| `7` | `TEST_DATA` | Hai chiều | Binary (`CRC32 + Flags + Data`) | Khối dữ liệu nhị phân tổng hợp dùng để đo tốc độ truyền tải và kiểm chứng toàn vẹn dữ liệu. |
-| `8` | `TEST_RESULT` | Hai chiều | JSON (`TestResultPayload`) | Báo cáo kết quả kiểm tra `CRC-32`, số byte thực nhận và thời gian xử lý (µs). |
-| `9` | `DISCONNECT` | Hai chiều | JSON (`DisconnectPayload`) | Thông báo đóng phiên chủ động để đầu bên kia giải phóng tài nguyên ngay. |
-| `10` | `ERROR` | Hai chiều | JSON (`ErrorPayload`) | Báo mã lỗi giao thức/xác thực trước khi từ chối hoặc đóng phiên. |
+| `0` | 8 bytes | `uint64` | `FrameId` | Số thứ tự khung hình H.264 (hoặc `StreamGeneration` đối với `VIDEO_CONFIG`). |
+| `8` | 8 bytes | `int64` | `PresentationTimestampUs` | Nhãn thời gian hiển thị tính bằng micro-giây (`µs`) kể từ đầu phiên stream. |
+| `16 .. N` | `PayloadLength - 16` | `byte[]` | `AnnexBNalData` | Chuỗi H.264 Annex-B NAL Units nguyên bản (`00 00 00 01` + SPS/PPS hoặc IDR/P-Slice). |
 
 ---
 
-## 4. Cơ chế Xác thực Phiên Tối thiểu (Handshake Authentication)
+## 3. Danh sách Toàn bộ Thông điệp (`WireMessageType`)
 
-Để ngăn chặn trường hợp một tiến trình cục bộ không liên quan trên PC hoặc trên Android vô tình mở kết nối vào cổng `127.0.0.1:38451` và gửi dữ liệu rác:
-
-1. Android sinh `clientNonce` ngẫu nhiên 128-bit bằng `SecureRandom`, tính `authTag = HMAC-SHA256(DomainKey, "WIREDSCREEN-USB-V1:CLIENT_HELLO:" + clientNonce + ":AndroidClient")` và gửi trong gói `HELLO` (thời gian chờ tối đa 6 giây).
-2. Windows kiểm tra `protocolId == "WIREDSCREEN-USB-V1"` và đối chiếu `authTag`. Nếu sai, Windows trả gói `ERROR("HANDSHAKE_AUTH_FAILED")` và đóng ngay kết nối.
-3. Nếu hợp lệ, Windows cấp `sessionId`, tính `hostProof = HMAC-SHA256(DomainKey, "WIREDSCREEN-USB-V1:HOST_ACK:" + clientNonce + ":" + sessionId)` gửi về trong `HELLO_ACK`.
-4. Android xác minh `hostProof` khớp với `clientNonce` của chính mình trước khi chuyển sang trạng thái `CONNECTED`.
+| Mã | Tên | Hướng | Định dạng | Chức năng |
+|---|---|---|---|---|
+| `1` | `HELLO` | Android -> PC | JSON | Khởi tạo kết nối kèm `nonceHex` và chữ ký `HMAC-SHA256`. |
+| `2` | `HELLO_ACK` | PC -> Android | JSON | Xác nhận phiên, cấp `sessionId` và chữ ký đối ứng của Host. |
+| `3` | `DEVICE_INFO` | Hai chiều | JSON | Đồng bộ tên máy, OS, ABI, độ phân giải, DPI, tần số quét. |
+| `4` | `CAPABILITIES` | Hai chiều | JSON | Đồng bộ danh sách H.264 hardware codec, low-latency, độ phân giải tối đa. |
+| `5` | `PING` | Hai chiều | Binary (8B) | Heartbeat tự động mỗi `2.5s` và đo độ trễ USB RTT. |
+| `6` | `PONG` | Hai chiều | Binary (8B) | Phản hồi tức thì cho gói `PING`. |
+| `7` | `TEST_DATA` | Hai chiều | Binary | Khối dữ liệu nhị phân tổng hợp có gắn `CRC-32` để benchmark băng thông USB. |
+| `8` | `TEST_RESULT` | Hai chiều | JSON | Kết quả đối chiếu `CRC-32` của khối `TEST_DATA`. |
+| `9` | `DISCONNECT` | Hai chiều | JSON | Đóng phiên chủ động và thông báo lý do. |
+| `10` | `ERROR` | Hai chiều | JSON | Báo lỗi giao thức / xác thực phiên. |
+| `11` | `STREAM_CONFIG` | PC -> Android | JSON | Cấu hình luồng video (`width`, `height`, `codedWidth`, `codedHeight`, `fps`, `bitrateBps`, `encoderName`, `sourceName`). |
+| `12` | `STREAM_START` | PC -> Android | JSON | Lệnh chuyển Android sang chế độ hiển thị toàn màn hình `SurfaceView`. |
+| `13` | `STREAM_STOP` | PC -> Android | JSON | Lệnh dừng giải mã, hủy `SurfaceView` xóa sạch frame cũ và về màn hình chờ. |
+| `14` | `VIDEO_CONFIG` | PC -> Android | **Binary** | `16B SubHeader + SPS/PPS Annex-B` cấu hình `csd-0` / `csd-1` cho `MediaCodec`. |
+| `15` | `VIDEO_FRAME` | PC -> Android | **Binary** | `16B SubHeader + H.264 Access Unit` (`Flags & 1` đánh dấu IDR Keyframe). |
+| `16` | `REQUEST_KEYFRAME` | Android -> PC | JSON | Yêu cầu encoder Windows phát ngay khung IDR + SPS/PPS mới (khi mới gắn Surface hoặc phục hồi nghẽn). |
+| `17` | `STREAM_STATS` | Android -> PC | JSON | Báo cáo định kỳ `1s/lần`: FPS nhận/giải mã/hiển thị, tên decoder, thời gian decode, RAM, pin & nhiệt độ tablet. |
+| `18` | `STREAM_ERROR` | Android -> PC | JSON | Báo cáo sự cố khởi tạo hoặc giải mã `MediaCodec` về Host. |
 
 ---
 
-## 5. Xử lý Mất kết nối, Reconnect và Dọn dẹp Tunnel
+## 4. Điều phối Ưu tiên Control vs Video & Chống Tích lũy Độ trễ (Backpressure)
 
-- **Ngắt chủ động**: Bên ngắt gửi gói `DISCONNECT`, đóng socket; Windows Host tự động gọi `adb -s <serial> reverse --remove tcp:38451` để chỉ xóa đúng mapping của ứng dụng, tuyệt đối không ảnh hưởng tới các cổng `adb reverse` của dự án khác.
-- **Đứt kết nối đột ngột (rút cáp / đóng app)**: Lệnh đọc frame phát hiện `EOF` ngay lập tức, hủy các request đang chờ trong `ConcurrentDictionary`, đưa Windows Host về trạng thái chờ kết nối lại; phía Android kích hoạt bộ đếm reconnect tối đa 12 lần với **exponential backoff** (`1s -> 2s -> 4s -> 5s`) và tự dừng khi hết lượt hoặc khi ứng dụng vào `onStop()`.
+1. **Không để Video làm nghẽn Control Messages**:
+   - Các gói `VIDEO_FRAME` không ghi thẳng từ luồng encode xuống socket mà đi qua `BoundedChannel` có sức chứa tối đa **3 khung hình (`MaxVideoQueueCapacity = 3`)**.
+   - Các gói điều khiển (`STREAM_CONFIG`, `STREAM_STOP`, `PING`/`PONG`, `VIDEO_CONFIG`) lấy khóa ghi trực tiếp giữa hai khung video liên tiếp, đảm bảo lệnh dừng stream hay heartbeat luôn được gửi đi trong vài mili-giây.
+2. **Bảo toàn chuỗi tham chiếu H.264 (Reference Frame Integrity)**:
+   - Tại `VideoStreamingCoordinator`, trước khi capture/encode khung mới, nếu `PendingVideoQueueDepth >= 2`, hệ thống **loại bỏ khung hình thô ngay trước khi đưa vào encoder** (`DroppedPreEncodeFrames++`). Nhờ đó chuỗi tham chiếu `P-frame` của H.264 không bị đứt gãy, hình ảnh trên tablet không bao giờ bị nhòe ô vuông (macroblock corruption).
+   - Trong trường hợp hiếm gặp một gói đã encode bị từ chối ở cửa hàng đợi hoặc hàng đợi 6 khung bên Android bị đầy, cờ đồng bộ `REQUEST_KEYFRAME` lập tức kích hoạt `ICodecAPI(CODECAPI_AVEncVideoForceKeyFrame = 1)` để phục hồi hình ảnh nguyên vẹn ngay ở khung kế tiếp.

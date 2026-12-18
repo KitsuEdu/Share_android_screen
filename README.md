@@ -1,16 +1,23 @@
 # WiredScreen
 
-**WiredScreen** là giải pháp phần mềm cá nhân biến máy tính bảng Android thành **màn hình mở rộng độc lập (Extend Display)** thực sự cho máy tính Windows thông qua **một sợi cáp USB Type-C duy nhất**, hoạt động hoàn toàn **offline** với độ trễ thấp.
+**WiredScreen** là giải pháp phần mềm cá nhân biến máy tính bảng Android thành **màn hình mở rộng độc lập (Extend Display)** cho máy tính Windows thông qua **một sợi cáp USB Type-C duy nhất**, hoạt động **100% offline** với mã hóa/giải mã phần cứng H.264 độ trễ thấp.
+
+> **Trạng thái hiện tại (`v0.2.0` — Task 02 + 03 + 04A):** Đã truyền và hiển thị thành công hình ảnh H.264 thời gian thực (`30 FPS` & `60 FPS`) từ Windows sang **Samsung Galaxy Tab S9 FE** qua cáp USB (`AMDh264Encoder` Hardware -> `127.0.0.1:38451` ADB USB -> `c2.exynos.h264.decoder` Hardware -> `Fullscreen SurfaceView`). Phần cài đặt Virtual Display Driver (`MttVDD` IddCx) để tạo màn hình mở rộng ảo độc lập đã hoàn tất kiến trúc adapter và sẵn sàng kiểm chứng trên PC cá nhân ở nhà (`RTX 4060 + Galaxy Tab A9`).
 
 ---
 
 ## 1. Đặc điểm cốt lõi
 
-- **Extend Display thực sự** (lộ trình hoàn thiện qua Task 01 -> Task 08): Windows nhận diện màn hình thứ hai độc lập để kéo thả cửa sổ và di chuyển chuột liên tục giữa PC và tablet.
-- **100% Offline & Riêng tư**: Truyền trực tiếp qua cáp USB (`ADB Reverse Loopback 127.0.0.1` ở giai đoạn đầu, hướng tới `AOAP` ở giai đoạn nâng cao). Không dùng Internet, không dùng Wi-Fi, không phụ thuộc mạng LAN, không dùng USB Tethering, không có cloud/tài khoản/quảng cáo/telemetry.
-- **Tương thích đa phần cứng (Zero Hardcoding)**:
-  - Hỗ trợ tự động phát hiện và kiểm thử thực tế **NVIDIA NVENC**, **AMD AMF**, **Intel Quick Sync**, **Media Foundation Hardware MFT** và **Software H.264 Fallback** mà không nạp cứng DLL gây lỗi chéo hãng.
-  - Phát triển linh hoạt giữa **Environment A (Máy văn phòng — AMD Ryzen 7 5700G + Galaxy Tab S9 FE)** và **Environment B (Máy mục tiêu ở nhà — Intel Core i5-12400F + RTX 4060 + Galaxy Tab A9 1340x800 @ 60Hz qua USB 2.0)**.
+- **Truyền hình ảnh H.264 Phần cứng Trực tiếp qua USB**:
+  - Windows tự động phát hiện và sử dụng **NVIDIA NVENC** (trên RTX 4060 ở nhà), **AMD AMF / `AMDh264Encoder`** (trên Ryzen 7 5700G văn phòng), **Intel Quick Sync** hoặc Software Fallback.
+  - Android giải mã phần cứng trực tiếp bằng `MediaCodec` (`KEY_LOW_LATENCY`) xuất thẳng lên `SurfaceView` toàn màn hình, giữ nguyên tỷ lệ khung hình, không qua `Bitmap`.
+- **Đa nguồn hiển thị chủ động (Không tự động chụp màn hình khi mở app)**:
+  - **Level 1**: Test Pattern kỹ thuật chuyển động nội bộ (kiểm tra chữ tiếng Việt sáng/tối, bảng màu, đồng hồ ms, 0-disk).
+  - **Level 2**: Cửa sổ thử nghiệm Windows thực tế (`SyntheticTestWindow` — thu riêng cửa sổ bằng `Win32WindowCapture`, an toàn tuyệt đối trên máy công ty).
+  - **Level 3 & 4**: Màn hình vật lý phụ hoặc chính qua **Direct3D 11 + DXGI Desktop Duplication** (chỉ thu khi người dùng chủ động chọn và bấm *Bắt đầu phát hình*).
+  - **Level 5**: Adapter `VirtualDisplayProvider` cho trình điều khiển mã nguồn mở `VirtualDrivers/Virtual-Display-Driver` (`MttVDD` IddCx UMDF2 đã ký số — dành cho PC ở nhà).
+- **100% Offline & An toàn Doanh nghiệp**:
+  - Chỉ giao tiếp qua `127.0.0.1:38451` + `adb -s <serial> reverse`. Không mở cổng LAN, không dùng Wi-Fi, không dùng USB Tethering, không có Cloud/Telemetry.
 
 ---
 
@@ -19,102 +26,61 @@
 ```text
 WiredScreen/
 ├── AGENTS.md                 # Quy tắc bắt buộc dành cho AI Agent & Developer
-├── README.md                 # Hướng dẫn cài đặt, build, chạy và chuyển máy
-├── CHANGELOG.md              # Lịch sử phiên bản
-├── .gitignore                # Quy tắc loại trừ file tạm, build output, SDK cục bộ
-├── windows/                  # WiredScreen Host (.NET 8 LTS, WPF, C#, Media Foundation/DXGI)
+├── README.md                 # Hướng dẫn thiết lập, build, phát hình trực tiếp & chuyển máy
+├── CHANGELOG.md              # Lịch sử phiên bản (v0.1.0 -> v0.2.0)
+├── .gitignore                # Loại trừ build cache, APK/EXE, local.properties, dữ liệu nhạy cảm
+├── windows/                  # WiredScreen Host (.NET 8 LTS, WPF, DXGI, Media Foundation)
 │   ├── WiredScreen.sln
 │   ├── WiredScreen.Core/
+│   ├── WiredScreen.Display/
+│   ├── WiredScreen.Capture/
 │   ├── WiredScreen.Encoder/
 │   ├── WiredScreen.Transport/
 │   ├── WiredScreen.App/
 │   └── WiredScreen.Tests/
-├── android/                  # WiredScreen Client (Kotlin, Jetpack Compose, MediaCodec, SurfaceView)
-│   ├── app/
-│   ├── gradle/wrapper/
-│   ├── gradlew / gradlew.bat
-│   ├── build.gradle.kts
-│   └── settings.gradle.kts
-├── shared/                   # Đặc tả giao thức nhị phân v1 & schema profile thiết bị
-├── drivers/                  # Ghi chú chiến lược Virtual Display Driver (Task 02)
-├── scripts/                  # Bộ script PowerShell tự động hóa (hỗ trợ đường dẫn có khoảng trắng)
-├── docs/                     # Bộ 16 tài liệu kiến trúc, giao thức, kiểm thử & tiến độ
-└── releases/                 # Nơi chứa gói phát hành cục bộ (Task 08)
+├── android/                  # WiredScreen Client (Kotlin, Compose, MediaCodec, SurfaceView)
+├── shared/                   # Đặc tả giao thức nhị phân v1 (18 message types) & device profiles
+├── drivers/                  # Ghi chú chiến lược Virtual Display Driver (MttVDD IddCx)
+├── scripts/                  # Bộ script PowerShell 5.1+ tự động hóa build/deploy/diagnostics
+├── docs/                     # Bộ tài liệu kiến trúc, giao thức, benchmark thực tế & tiến độ
+└── releases/                 # Thư mục đóng gói phát hành (Task 08)
 ```
 
 ---
 
-## 3. Yêu cầu công cụ để Build
+## 3. Cách Build, Cài đặt và Phát hình Trực tiếp (First Live Screen)
 
-| Thành phần | Công cụ yêu cầu | Ghi chú |
-|---|---|---|
-| Hệ điều hành | Windows 10/11 64-bit | Không cần quyền Administrator để build hoặc chạy Task 01 |
-| Windows Host | **.NET 8.0 LTS SDK** (`8.0.x`) | Có thể cài toàn máy hoặc bản portable cấp user tại `%LOCALAPPDATA%\Microsoft\dotnet` |
-| Android Client | **JDK 17** (Eclipse Temurin / JBR) | Gradle 8.9 Wrapper đã đi kèm sẵn trong `android/` |
-| Android SDK | **Platform 34**, **Build-Tools 34+**, **Platform-Tools (`adb`)** | Tự động nhận qua `ANDROID_HOME`, `ANDROID_SDK_ROOT` hoặc `%LOCALAPPDATA%\Android\Sdk` |
-
-Kiểm tra nhanh môi trường bằng PowerShell:
+### Bước 1: Kiểm tra môi trường & Build
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\setup\check-environment.ps1
-```
-
----
-
-## 4. Cách Build và Chạy
-
-### 4.1. Build & kiểm thử tự động Windows Host
-
-```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\build\build-windows.ps1
-```
-
-Chạy ứng dụng Windows Host:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\build\run-windows.ps1
-```
-
-### 4.2. Build Android Debug APK
-
-```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\build\build-android.ps1 -RunUnitTests
 ```
 
-File APK đầu ra nằm tại: `android\app\build\outputs\apk\debug\app-debug.apk`.
-
-### 4.3. Cài đặt APK lên máy tính bảng Samsung Galaxy Tab
-
-1. Trên máy tính bảng Samsung Galaxy Tab, bật **Developer Options** -> bật **USB Debugging**.
-2. Cắm cáp USB Type-C vào máy tính và chọn chế độ USB **Truyền tệp (File Transfer / MTP)** nếu được hỏi.
-3. Chấp nhận hộp thoại xác nhận khóa RSA (**Allow USB debugging**) trên màn hình máy tính bảng.
-4. Chạy lệnh triển khai an toàn (tự động lọc đúng máy tính bảng Samsung/Tab, không tác động tới điện thoại khác đang cắm cùng lúc):
+### Bước 2: Cài APK lên máy tính bảng Samsung Galaxy Tab
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\deploy\deploy-android.ps1 -LaunchApp
 ```
 
+### Bước 3: Kết nối USB và Phát hình Trực tiếp
+
+1. Chạy ứng dụng Windows Host:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\scripts\build\run-windows.ps1
+   ```
+2. Chọn máy tính bảng trong mục **Thiết bị USB** và bấm **`1. Kết nối USB (Connect)`**. Chờ trạng thái chuyển sang **`Đã kết nối — Sẵn sàng phát hình (Connected)`**.
+3. Chọn **Nguồn hình ảnh** (ví dụ: *Test Pattern*, *Cửa sổ Windows thực tế*, hoặc *Màn hình phụ DISPLAY1*), chọn **Độ phân giải** (`1340 x 800`), **FPS** (`30 FPS` hoặc `60 FPS`), **Bitrate** (`15 Mbps`), **Encoder** (`Auto Hardware`).
+4. Bấm **`2. Bắt đầu phát hình (Start Streaming)`**:
+   - Máy tính bảng tự động chuyển sang chế độ **toàn màn hình ẩn thanh điều hướng** và hiển thị hình ảnh trực tiếp từ Windows.
+   - Trên máy tính bảng, chạm nút nhỏ **`≡`** ở góc trên phải nếu muốn bật **Thông số hiệu năng (Performance Overlay)** hoặc ngắt kết nối.
+5. Bấm **`Dừng phát hình (Stop Streaming)`** trên PC bất cứ lúc nào để dừng thu hình, giải phóng bộ mã hóa/giải mã và xóa sạch khung hình trên tablet.
+
 ---
 
-## 5. Cách kiểm tra kết nối USB hai chiều (Task 01 PoC)
+## 4. Chuyển Dự án sang Máy tính Ở nhà (RTX 4060 + Galaxy Tab A9)
 
-1. Mở **WiredScreen Host** trên Windows.
-2. Kiểm tra mục **Thông tin GPU**, **H.264 Encoder khả dụng** và chọn đúng máy tính bảng trong danh sách **Thiết bị USB**.
-3. Chọn profile (`TAB_A9_TARGET` hoặc `AUTO_NATIVE`) rồi bấm **Kết nối (Connect)**.
-   - Ứng dụng sẽ mở máy chủ TCP chỉ trên `127.0.0.1:38451` và gắn `adb -s <serial> reverse tcp:38451 tcp:38451` cho riêng thiết bị đã chọn.
-4. Mở ứng dụng **WiredScreen** trên máy tính bảng Android (hoặc bấm **Kiểm tra lại kết nối**).
-5. Hai bên tự động thực hiện **Handshake xác thực HMAC**, đồng bộ thông tin thiết bị & năng lực `MediaCodec H.264` và chuyển sang trạng thái **Đã kết nối hai chiều (Connected)**.
-6. Bấm **Kiểm tra Ping** hoặc **Chẩn đoán & Đo USB (Diagnostics)** trên Windows để đo RTT, tốc độ truyền hai chiều và kiểm chứng toàn vẹn dữ liệu CRC-32.
-
----
-
-## 6. Cách tiếp tục dự án trên máy tính khác (ví dụ PC ở nhà)
-
-Dự án được thiết kế **không chứa bất kỳ đường dẫn tuyệt đối hay cấu hình gắn cứng theo máy nào**:
-
-1. Sao chép hoặc `git clone` repository sang máy tính mới.
-2. Cài đặt **.NET 8.0 LTS SDK**, **JDK 17** và **Android SDK (API 34 + Platform-Tools)** nếu máy mới chưa có.
-3. Chạy `.\scripts\setup\check-environment.ps1` để xác nhận công cụ.
-   - Không cần sửa thủ công `local.properties`: script `build-android.ps1` tự động sinh `android/local.properties` cục bộ dựa trên `ANDROID_HOME` hoặc `%LOCALAPPDATA%\Android\Sdk` của máy mới.
-   - Trên PC ở nhà dùng **NVIDIA RTX 4060**, module `WindowsHardwareEncoderProbe` sẽ tự động phát hiện GPU NVIDIA qua DXGI và kiểm thử encoder phần cứng tương ứng mà không cần đổi mã nguồn.
-4. Nếu sử dụng AI Agent để làm tiếp Task 02+, yêu cầu Agent đọc `AGENTS.md` và `docs/PROGRESS.md` trước khi bắt đầu.
+1. `git clone` hoặc chép thư mục dự án sang PC ở nhà (cài sẵn `.NET 8.0 LTS SDK`, `JDK 17`, `Android SDK Platform 34 + Platform-Tools`).
+2. Không cần chỉnh sửa bất kỳ đường dẫn nào trong mã nguồn: chạy `build-windows.ps1` và `build-android.ps1` để biên dịch lại sạch sẽ; hệ thống tự động ưu tiên **NVIDIA NVENC** trên card **RTX 4060**.
+3. Để kích hoạt **Extend Display độc lập** khi PC ở nhà chỉ có 1 màn hình vật lý, xem hướng dẫn cài đặt `VirtualDrivers/Virtual-Display-Driver` (`MttVDD` đã ký số) với cấu hình `1340 x 800 @ 60 Hz` trong [docs/DRIVER_STRATEGY.md](docs/DRIVER_STRATEGY.md).

@@ -9,15 +9,15 @@
 | BL-05 | Xây dựng Windows Host v0.1 (.NET 8 WPF tiếng Việt, dò phần cứng, quản lý ADB reverse an toàn) | P0 | Task 01 | **Done** | BL-02, BL-04 |
 | BL-06 | Xây dựng Android Client v0.1 (Kotlin Compose landscape, chẩn đoán `MediaCodecList`, `SurfaceView`) | P0 | Task 01 | **Done** | BL-04 |
 | BL-07 | Kiểm thử thực tế giao tiếp hai chiều & đo thông lượng USB trên Samsung Galaxy Tab S9 FE | P0 | Task 01 | **Done** | BL-05, BL-06 |
-| BL-08 | Tích hợp `IDisplayProvider` (Virtual Display Driver ký số + chế độ fallback màn hình sẵn có) | P0 | Task 02 | Todo | Task 01 |
-| BL-09 | Tự động cấu hình Windows Display Topology sang chế độ Extend (`1340x800@60Hz`) và dọn sạch khi ngắt | P0 | Task 02 | Todo | BL-08 |
-| BL-10 | Kênh vận chuyển streaming dùng `ArrayPool<byte>`, Bounded Frame Queue (chống dồn ứ độ trễ) & Backpressure | P0 | Task 03 | Todo | Task 01 |
-| BL-11 | Thu nhận khung hình màn hình mở rộng bằng `DXGI Desktop Duplication` + chuyển đổi màu GPU `BGRA -> NV12` | P0 | Task 04 | Todo | BL-08 |
-| BL-12 | Pipeline mã hóa H.264 phần cứng thời gian thực (tự chọn NVIDIA NVENC / AMD AMF / QSV / MF Fallback) | P0 | Task 04 | Todo | BL-02, BL-11 |
-| BL-13 | Giải mã H.264 phần cứng trên Android `MediaCodec` (`KEY_LOW_LATENCY`) xuất thẳng ra `SurfaceView` | P0 | Task 04 | Todo | BL-10, BL-12 |
-| BL-14 | Tối ưu Adaptive FPS & Dirty Region Detection (giảm tải CPU/GPU khi màn hình tĩnh, không loop bận) | P1 | Task 05 | Todo | BL-11, BL-12 |
+| BL-08 | Xây dựng `WiredScreen.Display`: `ExistingDisplayProvider`, `TestPatternProvider` & `VirtualDisplayProvider` (`MttVDD` IddCx) | P0 | Task 02 | **Done** *(Chờ cài driver trên PC nhà)* | Task 01 |
+| BL-09 | Cài đặt & kiểm chứng thực tế tạo màn hình mở rộng độc lập `1340x800@60Hz` với `MttVDD` trên PC RTX 4060 ở nhà | P0 | Task 02 / 04B | **Pending Home Test** | BL-08 |
+| BL-10 | Nâng cấp USB Transport: tách gói Control/Video, `BoundedChannel(3)`, Pre-Encode Backpressure & Heartbeat | P0 | Task 03 | **Done** | Task 01 |
+| BL-11 | Xây dựng `WiredScreen.Capture`: `DxgiDesktopDuplicationCapture`, `Win32WindowCapture` & `SyntheticTestPatternCapture` | P0 | Task 04A | **Done** | BL-08 |
+| BL-12 | Xây dựng `MediaFoundationH264VideoEncoder` (Low-Latency, 0 B-frames, IDR động) & `BgraToNv12Converter` giữ tỷ lệ | P0 | Task 04A | **Done** | BL-02, BL-11 |
+| BL-13 | Xây dựng `H264SurfaceDecoder` trên Android (`MediaCodec` HW -> `SurfaceView` toàn màn hình, xóa sạch frame cũ khi dừng) | P0 | Task 04A | **Done** | BL-10, BL-12 |
+| BL-14 | Tối ưu chuyển đổi `BGRA -> NV12` trực tiếp bằng D3D11 GPU Video Processor / Shader & Dirty Rectangles nâng cao | P1 | Task 05 | Todo | BL-11, BL-12 |
 | BL-15 | Tách hoặc tối ưu hiển thị con trỏ chuột độ trễ thấp và giám sát nhiệt độ pin / bộ nhớ 8 giờ | P1 | Task 05 | Todo | BL-13 |
 | BL-16 | Truyền và ánh xạ tọa độ cảm ứng (DPI-aware): chạm đơn, chạm phải, kéo cửa sổ, cuộn trang, đa điểm | P1 | Task 06 | Todo | BL-13 |
-| BL-17 | Hoàn thiện System Tray, Immersive Fullscreen trên Android, lưu profile thiết bị & tự động kết nối lại | P2 | Task 07 | Todo | BL-16 |
+| BL-17 | Hoàn thiện System Tray, lưu profile thiết bị & tự động kết nối lại mượt mà | P2 | Task 07 | Todo | BL-16 |
 | BL-18 | Nghiên cứu & thử nghiệm Android Open Accessory Protocol (AOAP) không cần bật USB Debugging | P2 | Task 07 | Todo | BL-10 |
-| BL-19 | Kiểm chứng toàn diện trên máy mục tiêu ở nhà (Core i5-12400F + RTX 4060 + Galaxy Tab A9 USB 2.0) & đóng gói v1.0 | P0 | Task 08 | Todo | BL-15, BL-16 |
+| BL-19 | Kiểm chứng toàn diện trên máy mục tiêu ở nhà (Core i5-12400F + RTX 4060 + Galaxy Tab A9 USB 2.0) & đóng gói v1.0 | P0 | Task 08 | Todo | BL-09, BL-15, BL-16 |

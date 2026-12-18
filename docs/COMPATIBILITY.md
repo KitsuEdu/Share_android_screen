@@ -1,32 +1,31 @@
 # Ma trận Tương thích Phần cứng & Hệ điều hành (COMPATIBILITY)
 
-## 1. Tương thích GPU & Video Encoder trên Windows
+## 1. Tương thích GPU & Live H.264 Video Encoder trên Windows
 
-| Hãng / Dòng GPU | Môi trường đại diện | Cách phát hiện | Encoder ưu tiên | Trạng thái xác minh | Ghi chú tương thích |
+| Hãng / Dòng GPU | Môi trường đại diện | Cách phát hiện | Encoder ưu tiên | Trạng thái xác minh thực tế | Ghi chú kỹ thuật |
 |---|---|---|---|---|---|
-| **AMD Radeon (iGPU / dGPU)** | **Environment A (Office)**: Ryzen 7 5700G + Radeon Graphics (`0x1638`) | DXGI Vendor `0x1002` + `NativeLibrary.TryLoad("amfrt64.dll")` | `AMDh264Encoder` (Media Foundation HW / AMF v1.4.31.0) | **Đã kiểm chứng thực tế (PASS)** | Hỗ trợ trực tiếp `1340x800 @ 30/60fps` không cần pad; căn lề `1344x800` tăng thêm ~14% tốc độ. |
-| **NVIDIA GeForce (RTX / GTX)** | **Environment B (Home)**: GeForce RTX 4060 (8 GB VRAM) | DXGI Vendor `0x10DE` + `NativeLibrary.TryLoad("nvEncodeAPI64.dll")` | NVIDIA NVENC H.264 MFT / NVENC SDK Low-Latency | Sẵn sàng kiến trúc *(Chờ đo trên máy nhà)* | Tuyệt đối không nạp cứng `nvEncodeAPI64.dll` khi chạy trên máy AMD. |
-| **Intel Graphics (UHD / Iris / Arc)** | Máy tính xách tay / PC văn phòng khác | DXGI Vendor `0x8086` | Intel Quick Sync H.264 MFT | Hỗ trợ tự động qua MF | Tự động xếp ưu tiên sau dGPU rời nếu máy có cả iGPU + dGPU. |
-| **CPU Software Fallback** | Mọi máy Windows 10/11 64-bit | `MFTEnumEx` (`H264 Encoder MFT`) | Microsoft Software `H264 Encoder MFT` | **Đã kiểm chứng thực tế (PASS)** | Đảm bảo ứng dụng luôn hoạt động ngay cả khi driver GPU bị lỗi encoder. |
+| **AMD Radeon (iGPU / dGPU)** | **Environment A (Office)**: Ryzen 7 5700G + Radeon Graphics (`0x1638`) | DXGI Vendor `0x1002` + `NativeLibrary.TryLoad("amfrt64.dll")` | **`AMDh264Encoder`** (Media Foundation Hardware / AMF v1.4.31.0) | **ĐÃ STREAM TRỰC TIẾP 30 & 60 FPS (PASS)** | Phát trực tiếp `1340x800 @ 30/60 FPS, 15 Mbps` sang tablet với 0 B-frames, Low-Latency ON; tự pad `1344x800` kèm SPS crop `1340x800` bên trong phần cứng. |
+| **NVIDIA GeForce (RTX / GTX)** | **Environment B (Home)**: GeForce RTX 4060 (8 GB VRAM) | DXGI Vendor `0x10DE` + `NativeLibrary.TryLoad("nvEncodeAPI64.dll")` | **NVIDIA NVENC H.264 Hardware MFT** | Kiến trúc Auto-Select sẵn sàng *(Chờ đo trên máy nhà)* | Tự động được xếp hạng ưu tiên cao nhất (`PriorityRank = 0`) ngay khi chạy trên PC RTX 4060 mà không sửa code. |
+| **Intel Graphics (UHD / Iris / Arc)** | Laptop / PC Intel iGPU | DXGI Vendor `0x8086` | Intel Quick Sync H.264 MFT | Hỗ trợ tự động qua MF | Tự xếp sau card rời nếu máy có cả iGPU + dGPU. |
+| **CPU Software Fallback** | Mọi máy Windows 10/11 64-bit | `MFTEnumEx` (`H264 Encoder MFT`) | Microsoft Software `H264 Encoder MFT` | **Đã kiểm chứng thực tế (PASS)** | Có thể chọn thủ công trong danh sách Encoder trên UI để đối chiếu hoặc dự phòng khi lỗi driver GPU. |
 
 ---
 
-## 2. Tương thích Máy tính bảng Android
+## 2. Tương thích Máy tính bảng Android & Hardware Video Decoder
 
-| Hạng mục | Samsung Galaxy Tab A9 (Mục tiêu chính) | Samsung Galaxy Tab S9 FE (Thiết bị phát triển) | Giải pháp tương thích trong mã nguồn |
+| Hạng mục | Samsung Galaxy Tab A9 (Mục tiêu chính) | Samsung Galaxy Tab S9 FE (Thiết bị phát triển) | Giải pháp tương thích đã triển khai |
 |---|---|---|---|
-| **Mã thiết bị / SoC** | MediaTek Helio G99 (`arm64-v8a`) | Exynos 1380 (`SM-X510`, `s5e8835`, `arm64-v8a`) | Không dùng mã native gắn cứng vi kiến trúc riêng; ưu tiên Kotlin + chuẩn Android `MediaCodec`. |
-| **Độ phân giải Landscape** | **`1340 x 800` px** (tỷ lệ ~16.75:10) | **`2304 x 1440` px** (tỷ lệ 16:10, 280 dpi) | Giao diện Jetpack Compose dùng trọng số linh hoạt (`weight`, `fillMaxSize`, cuộn dọc), không hardcode pixel; có sẵn cả 2 profile `TAB_A9_TARGET` và `AUTO_NATIVE`. |
-| **Tần số quét màn hình** | `60 Hz` | `90 Hz` (hỗ trợ `90 / 60 / 30 Hz`) | Đọc động `Display.refreshRate` và công bố trong gói `DEVICE_INFO`. |
-| **Phiên bản Android** | Android 13 / 14 / 15+ | **Android 16 (API 36)** (đã xác minh thực tế) | Thiết lập `minSdk = 26`, `compileSdk = 34`, kiểm tra điều kiện phiên bản `Build.VERSION.SDK_INT` cho các cờ API 29/30+. |
-| **Hardware H.264 Decoder** | `c2.mtk.avc.decoder` (MediaTek HW) | `c2.exynos.h264.decoder` (Exynos HW — đã xác minh hỗ trợ `LowLatency` & `1340x800@60`) | Duyệt động `MediaCodecList(ALL_CODECS)` theo MIME `video/avc` + `isHardwareAccelerated`, không hardcode tên `c2.exynos.*` hay `c2.mtk.*`. |
-| **Chuẩn USB** | **USB 2.0** (Type-C connector) | USB 2.0 (Type-C connector trên dòng FE) | Khống chế bitrate mục tiêu `15 Mbps` (dư an toàn dưới ngưỡng ~130–150 Mbps đo thực tế qua cáp USB). |
-| **Tính năng USB Accessory** | Hỗ trợ chuẩn Android | Đã xác nhận có `android.hardware.usb.accessory` | Có thể nghiên cứu mở rộng AOAP ở Task 07. |
+| **Mã thiết bị / SoC** | MediaTek Helio G99 (`arm64-v8a`) | Exynos 1380 (`SM-X510`, `s5e8835`, `arm64-v8a`) | Quét động `MediaCodecList(ALL_CODECS)`, tự chọn hardware decoder không phải `.secure`. |
+| **Độ phân giải Landscape** | **`1340 x 800` px** | **`2304 x 1440` px** (280 dpi) | `FullscreenLiveVideoView` dùng `BoxWithConstraints` giữ chuẩn tỷ lệ khung hình (Aspect-Ratio Fit), căn giữa trên nền đen, không kéo méo hình và 0% crop. |
+| **Tần số quét màn hình** | `60 Hz` | `90 Hz` (hỗ trợ `90 / 60 / 30 Hz`) | Hoạt động mượt ở cả luồng `30 FPS` và `60 FPS`. |
+| **Phiên bản Android** | Android 13 / 14 / 15+ | **Android 16 (API 36)** (đã xác minh thực tế) | `minSdk = 26`, bật `KEY_LOW_LATENCY = 1` trên API 30+, ẩn System Bars bằng `WindowInsetsControllerCompat`. |
+| **Hardware H.264 Decoder** | `c2.mtk.avc.decoder` (MediaTek HW) | **`c2.exynos.h264.decoder`** (ĐÃ GIẢI MÃ LIVE STREAM 60 FPS PASS) | Tách riêng `SPS -> csd-0` và `PPS -> csd-1`, xuất thẳng từ `MediaCodec` ra `SurfaceView` không qua `Bitmap`. |
+| **Chuẩn USB** | **USB 2.0** (Type-C) | USB 2.0 (Type-C) | Bitrate mặc định `15 Mbps` (chọn được `5..30 Mbps`) nằm gọn an toàn trong băng thông ~130–150 Mbps của cổng USB 2.0. |
 
 ---
 
-## 3. Tương thích Hệ điều hành & Môi trường Doanh nghiệp
+## 3. Tương thích Màn hình Mở rộng Ảo (Virtual Display)
 
-- **Windows**: Tương thích Windows 10 (1903+) và Windows 11 64-bit (đã kiểm chứng thực tế trên Windows 11 Pro Build `26300`).
-- **Chế độ USB của Android**: Hoạt động tốt trên cả chế độ `MTP + ADB` lẫn `PTP + ADB` (thực tế trên Tab S9 FE đang chạy ổn định ở `sys.usb.state = ptp,adb`).
-- **Mạng & Tường lửa**: Do chỉ bind `127.0.0.1` và đi qua đường hầm USB của ADB, ứng dụng không kích hoạt cảnh báo mở cổng mạng LAN của Windows Defender Firewall và không bị ảnh hưởng bởi VPN doanh nghiệp / Tailscale đang chạy trên máy.
+- **Driver đề xuất**: `VirtualDrivers/Virtual-Display-Driver` (`MttVDD`, MIT License, Microsoft `IddCx` UMDF2, đã ký số không cần tắt Secure Boot).
+- **Trên máy công ty (Office)**: Tôn trọng chính sách không cài driver hệ thống -> dùng `TestPatternProvider`, `Win32WindowCapture` (`SyntheticTestWindow`) hoặc màn hình phụ vật lý có sẵn (`DISPLAY1: 1920x1200`) qua `ExistingDisplayProvider` + `DxgiDesktopDuplicationCapture`.
+- **Trên PC ở nhà (Home RTX 4060)**: Cài đặt `MttVDD` với cấu hình `1340 x 800 @ 60 Hz` do `VirtualDisplayProvider.GenerateTabA9VddSettingsXml()` sinh sẵn, hoặc dùng dự phòng **HDMI/DP Dummy Plug**.
