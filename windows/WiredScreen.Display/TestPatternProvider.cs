@@ -20,7 +20,7 @@ public sealed class TestPatternProvider : IDisplayProvider
         [
             new DisplaySourceDescriptor(
                 Id: InternalPatternSourceId,
-                DisplayName: "Nguồn thử nghiệm 1: Test Pattern chuyển động nội bộ (Level 1)",
+                DisplayName: "Test Pattern chuyển động nội bộ (Level 1)",
                 Kind: DisplaySourceKind.SyntheticTestPattern,
                 DeviceName: "InternalGenerator",
                 IsPrimary: false,
@@ -35,7 +35,7 @@ public sealed class TestPatternProvider : IDisplayProvider
 
             new DisplaySourceDescriptor(
                 Id: TestWindowSourceId,
-                DisplayName: "Nguồn thử nghiệm 2: Cửa sổ Windows thực tế (Test Window — Level 2)",
+                DisplayName: "Cửa sổ thử nghiệm Windows (Level 2)",
                 Kind: DisplaySourceKind.SyntheticTestWindow,
                 DeviceName: "WiredScreenTestWindow",
                 IsPrimary: false,

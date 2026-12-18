@@ -29,6 +29,34 @@ public sealed class DisplayCaptureEncoderStreamingTests
         Assert.Contains("<width>1340</width>", vddXml);
         Assert.Contains("<height>800</height>", vddXml);
         Assert.Contains("<refresh_rate>60</refresh_rate>", vddXml);
+
+        // Xác nhận Màn hình chính Windows (IsPrimary) được ưu tiên xếp đầu tiên làm mặc định cho Level 3
+        DisplaySourceDescriptor firstAvailable = sources.First(s => s.IsAvailable);
+        Assert.Equal(DisplaySourceKind.PhysicalMonitor, firstAvailable.Kind);
+        Assert.True(firstAvailable.IsPrimary);
+    }
+
+    [Theory]
+    [InlineData(1280, 720)]
+    [InlineData(1340, 800)]
+    [InlineData(1600, 900)]
+    [InlineData(1920, 1080)]
+    public void EncoderAndBilinearScaler_SupportAllTargetDesktopResolutions_UsingSyntheticSource(int outW, int outH)
+    {
+        // Sử dụng nguồn tổng hợp 1920x1080 (tuyệt đối không chụp desktop công ty trong test tự động)
+        using var synthetic1080p = new SyntheticTestPatternCapture(1920, 1080);
+        using var encoder = MediaFoundationH264VideoEncoder.Create(outW, outH, fps: 60, bitrateBps: 15_000_000, preferredEncoderId: "AUTO");
+
+        int emitted = 0;
+        for (ulong f = 1; f <= 12; f++)
+        {
+            Assert.True(synthetic1080p.TryCaptureNextFrame(20, out var frame));
+            var packets = encoder.EncodeBgraFrame(frame!, f, forceKeyframe: f == 1);
+            emitted += packets.Count;
+        }
+
+        Assert.True(emitted > 0);
+        Assert.NotNull(encoder.GetCachedSpsPpsAnnexB());
     }
 
     [Fact]

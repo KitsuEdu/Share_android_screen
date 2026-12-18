@@ -322,7 +322,7 @@ class UsbLoopbackClient(
             val authTag = WireProtocol.computeSessionProofHex(nonceHex, "AndroidClient", "CLIENT_HELLO")
             val helloJson = JSONObject()
                 .put("appName", "WiredScreen Android Client")
-                .put("appVersion", "0.2.0")
+                .put("appVersion", "0.3.0")
                 .put("role", "AndroidClient")
                 .put("protocolId", WireProtocol.PROTOCOL_IDENTIFIER)
                 .put("nonceHex", nonceHex)

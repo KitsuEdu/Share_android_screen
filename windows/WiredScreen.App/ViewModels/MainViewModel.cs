@@ -111,11 +111,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     public ObservableCollection<DisplaySourceDescriptor> DisplaySources { get; } = [];
     public ObservableCollection<ResolutionOption> ResolutionOptions { get; } =
     [
+        new("Tự động khớp tỷ lệ (Auto Fit)", 0, 0, UseSourceNative: true),
+        new("1920 x 1080 (Full HD 16:9)", 1920, 1080),
+        new("1600 x 900 (HD+ 16:9)", 1600, 900),
         new("1340 x 800 (Mục tiêu Galaxy Tab A9)", 1340, 800),
         new("1280 x 800 (WXGA 16:10)", 1280, 800),
-        new("1280 x 720 (HD 16:9)", 1280, 720),
-        new("1920 x 1200 (FHD+ 16:10)", 1920, 1200),
-        new("Theo kích thước nguồn gốc (Native)", 0, 0, UseSourceNative: true)
+        new("1280 x 720 (HD 16:9)", 1280, 720)
     ];
 
     public ObservableCollection<FpsOption> FpsOptions { get; } =
@@ -164,10 +165,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         _streamingCoordinator = new VideoStreamingCoordinator(_transport, _perfMonitor);
 
         _selectedProfile = Profiles[0];
-        _selectedResolution = ResolutionOptions[0];
-        _selectedFps = FpsOptions[1];     // Khởi đầu 30 FPS theo yêu cầu
-        _selectedBitrate = BitrateOptions[2]; // 15 Mbps
-        _selectedEncoderOption = EncoderOptions[0];
+        _selectedResolution = ResolutionOptions[0]; // Auto Fit
+        _selectedFps = FpsOptions[2];               // 60 FPS mục tiêu
+        _selectedBitrate = BitrateOptions[2];       // 15 Mbps
+        _selectedEncoderOption = EncoderOptions[0]; // Auto Hardware
 
         _transport.LogEmitted += (_, msg) => AppendLog(msg);
         _transport.StateChanged += (_, st) => RunOnUi(() => ApplyTransportState(st));
@@ -235,9 +236,19 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                 HostPerfStatsText =
                     $"Host: Cap {hStats.CaptureFps:0.0} | Enc {hStats.EncoderFps:0.0} | Out {hStats.OutputFps:0.0} FPS | " +
                     $"Cap {hStats.AverageCaptureMs:0.00} ms / Enc {hStats.AverageEncodeMs:0.00} ms | " +
-                    $"{hStats.ActualBitrateMbps:0.00} Mbps (Frame {hStats.LastFrameBytes / 1024.0:0.0} KB) | " +
+                    $"{hStats.ActualBitrateMbps:0.00} Mbps (Frame {hStats.LastFrameBytes / 1024.0:F1} KB) | " +
                     $"Queue {hStats.QueueDepth} / Drop {hStats.DroppedPreEncodeFrames} | " +
                     $"CPU {hStats.CpuUsagePercent:0.0}% | RAM {hStats.ProcessMemoryMb:0.0} MB | {hStats.ActiveEncoderName} [{encTag}]";
+            });
+        };
+        _streamingCoordinator.StreamingFaulted += (_, errMsg) =>
+        {
+            RunOnUi(async () =>
+            {
+                await _streamingCoordinator.StopStreamingAsync("Dừng do lỗi thu/phát hình");
+                CurrentState = ConnectionState.Error;
+                StreamStatusText = $"Lỗi phát hình thực tế: {errMsg}";
+                AppendLog($"LỖI PHÁT HÌNH: {errMsg}");
             });
         };
 
@@ -245,7 +256,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
         RefreshDevicesCommand = new RelayCommand(RefreshDevicesAsync, () => !IsBusy);
         RefreshDisplaysCommand = new RelayCommand(() => { RefreshDisplaySources(); return Task.CompletedTask; }, () => !IsBusy);
-        OpenTestWindowCommand = new RelayCommand(() => { EnsureTestWindowVisible(); return Task.CompletedTask; });
+        OpenTestWindowCommand = new RelayCommand(
+            () => { EnsureTestWindowVisible(); return Task.CompletedTask; },
+            () => !IsBusy && SelectedDisplaySource?.Kind == DisplaySourceKind.SyntheticTestWindow);
         ConnectCommand = new RelayCommand(ConnectAsync, CanConnect);
         DisconnectCommand = new RelayCommand(DisconnectSessionAsync, () => _transport.IsRunning && !IsBusy);
         StartStreamingCommand = new RelayCommand(StartStreamingAsync, CanStartStreaming);
@@ -339,9 +352,21 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
             {
                 _selectedDisplaySource = value;
                 OnPropertyChanged();
-                if (value is not null && !value.IsAvailable)
+                if (value is not null)
                 {
-                    StreamStatusText = $"Nguồn '{value.DisplayName}' chưa khả dụng: {value.StatusReason}";
+                    if (value.Kind != DisplaySourceKind.SyntheticTestWindow && _testWindow is not null)
+                    {
+                        CloseTestWindowIfOpen();
+                    }
+
+                    if (!value.IsAvailable)
+                    {
+                        StreamStatusText = $"Nguồn '{value.DisplayName}' chưa khả dụng: {value.StatusReason}";
+                    }
+                    else if (!_streamingCoordinator.IsStreaming)
+                    {
+                        StreamStatusText = $"Đã chọn nguồn: {value.DisplayName} — Nhấn '2. Bắt đầu phát hình' để truyền sang Tablet";
+                    }
                 }
                 RefreshCommandStates();
             }
@@ -400,11 +425,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     public string VirtualDriverStatusText { get => _virtualDriverStatusText; private set { _virtualDriverStatusText = value; OnPropertyChanged(); } }
     public string LogText { get => _logText; private set { _logText = value; OnPropertyChanged(); } }
 
-    public async Task InitializeAsync()
+    public async Task InitializeAsync(bool autoConnectUsb = false)
     {
         IsBusy = true;
         CurrentState = ConnectionState.Initializing;
-        AppendLog("Khởi động WiredScreen Host v0.2 (Display Management + Live H.264 USB Streaming)...");
+        AppendLog("Khởi động WiredScreen Host v0.3 (Level 3 Real Windows Desktop Streaming)...");
 
         try
         {
@@ -461,6 +486,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
 
         await RefreshDevicesAsync();
+
+        if (autoConnectUsb && CanConnect())
+        {
+            AppendLog("Tự động thiết lập kênh USB Loopback (chờ người dùng chủ động nhấn '2. Bắt đầu phát hình')...");
+            await ConnectAsync();
+        }
     }
 
     public void RefreshDisplaySources()
@@ -477,11 +508,23 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         VirtualDriverStatus vdd = _displayCatalog.VirtualProvider.InspectDriverStatus();
         VirtualDriverStatusText = $"{vdd.DriverProjectName}: {vdd.VerificationStatus}";
 
-        // Mặc định chọn Test Pattern an toàn (không tự động chọn hay capture màn hình công việc khi mở app)
-        SelectedDisplaySource = DisplaySources.FirstOrDefault(s => s.Id == prevId)
+        // Đặt Màn hình chính Windows (Level 3 — xác định động qua hệ thống IsPrimary) làm nguồn chọn mặc định.
+        // Tuyệt đối không tự động bắt đầu capture cho tới khi người dùng nhấn Start Streaming.
+        SelectedDisplaySource = DisplaySources.FirstOrDefault(s => s.Id == prevId && s.IsAvailable)
+            ?? DisplaySources.FirstOrDefault(s => s.Kind == DisplaySourceKind.PhysicalMonitor && s.IsPrimary && s.IsAvailable)
             ?? DisplaySources.FirstOrDefault(s => s.IsAvailable);
 
-        AppendLog($"Đã cập nhật {DisplaySources.Count} nguồn hiển thị (Màn hình vật lý khả dụng: {DisplaySources.Count(d => d.Kind == DisplaySourceKind.PhysicalMonitor && d.IsAvailable)}).");
+        AppendLog($"Đã cập nhật {DisplaySources.Count} nguồn hiển thị (Mặc định: {SelectedDisplaySource?.DisplayName ?? "N/A"}).");
+    }
+
+    private void CloseTestWindowIfOpen()
+    {
+        if (_testWindow is not null)
+        {
+            SyntheticTestWindow win = _testWindow;
+            _testWindow = null;
+            win.Close();
+        }
     }
 
     private nint EnsureTestWindowVisible()
@@ -632,9 +675,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                 nint hwnd = EnsureTestWindowVisible();
                 chosenSource = chosenSource with { WindowHandle = hwnd };
             }
+            else
+            {
+                // Đảm bảo cửa sổ thử nghiệm Level 2 không bao giờ tự mở hay nằm chắn trên màn hình khi phát Level 3
+                CloseTestWindowIfOpen();
+            }
 
-            int streamW = SelectedResolution.UseSourceNative ? Math.Max(640, chosenSource.Width) : SelectedResolution.Width;
-            int streamH = SelectedResolution.UseSourceNative ? Math.Max(360, chosenSource.Height) : SelectedResolution.Height;
+            (int streamW, int streamH) = SelectedResolution.UseSourceNative
+                ? ComputeAutoFitStreamSize(chosenSource.Width, chosenSource.Height)
+                : (SelectedResolution.Width, SelectedResolution.Height);
             int fps = SelectedFps.Fps;
             int bitrate = SelectedBitrate.BitrateBps;
             string encoderId = SelectedEncoderOption.Id;
@@ -650,7 +699,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
         catch (Exception ex)
         {
-            CurrentState = _transport.IsClientAuthenticated ? ConnectionState.Connected : ConnectionState.Error;
+            CurrentState = ConnectionState.Error;
             StreamStatusText = $"Không thể bắt đầu phát hình: {ex.Message}";
             AppendLog($"Lỗi khởi chạy phát hình: {ex.Message}");
         }
@@ -658,6 +707,25 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         {
             IsBusy = false;
         }
+    }
+
+    private static (int Width, int Height) ComputeAutoFitStreamSize(int sourceWidth, int sourceHeight)
+    {
+        int srcW = Math.Max(640, sourceWidth);
+        int srcH = Math.Max(360, sourceHeight);
+
+        const int maxAutoWidth = 1920;
+        const int maxAutoHeight = 1200;
+
+        if (srcW <= maxAutoWidth && srcH <= maxAutoHeight)
+        {
+            return (srcW & ~1, srcH & ~1);
+        }
+
+        double scale = Math.Min((double)maxAutoWidth / srcW, (double)maxAutoHeight / srcH);
+        int fitW = Math.Max(640, ((int)Math.Round(srcW * scale)) & ~1);
+        int fitH = Math.Max(360, ((int)Math.Round(srcH * scale)) & ~1);
+        return (fitW, fitH);
     }
 
     private async Task StopStreamingUserAsync()

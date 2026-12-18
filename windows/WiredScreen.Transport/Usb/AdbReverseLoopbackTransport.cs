@@ -195,7 +195,7 @@ public sealed class AdbReverseLoopbackTransport : ITransport
         var ack = new HelloAckPayload(
             Accepted: true,
             SessionId: sessionId,
-            HostAppVersion: "0.2.0",
+            HostAppVersion: "0.3.0",
             ClientNonceEchoHex: hello.NonceHex,
             AuthProofHex: hostProof,
             SelectedProfileId: _activeProfile.Id,

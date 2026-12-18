@@ -6,11 +6,16 @@ using WiredScreen.Core.Abstractions;
 namespace WiredScreen.Capture;
 
 /// <summary>
-/// Thu nhận khung hình màn hình vật lý hoặc màn hình ảo IddCx bằng Direct3D 11 + DXGI Desktop Duplication API (<c>IDXGIOutput1::DuplicateOutput</c>).
-/// - Xử lý chính xác <c>DXGI_ERROR_WAIT_TIMEOUT</c> (màn hình tĩnh -> không sinh frame trùng lặp, không ngốn CPU).
-/// - Tự động phục hồi khi gặp <c>DXGI_ERROR_ACCESS_LOST</c> (đổi độ phân giải / chuyển desktop).
-/// - Xử lý đúng <c>RowPitch</c> khi copy từ Staging Texture sang bộ đệm BGRA tái sử dụng.
-/// - Giải phóng sạch toàn bộ COM / Direct3D11 resources khi dừng stream.
+/// Thu nhận toàn bộ màn hình Windows (chính, phụ hoặc ảo) bằng Direct3D 11 + DXGI Desktop Duplication API (<c>IDXGIOutput1::DuplicateOutput</c>).
+/// Hoàn thiện cho Task 04B (Level 3 Real Desktop Streaming):
+/// - Ghép chính xác con trỏ chuột phần cứng (Hardware Cursor) từ <c>IDXGIOutputDuplication::GetFramePointerShape</c>
+///   (hỗ trợ đủ 3 định dạng: 32-bit Color Alpha, 1-bit Monochrome AND/XOR I-beam, và 32-bit Masked Color XOR).
+/// - Không bao giờ vẽ trùng 2 con trỏ: khi hệ thống dùng Software Cursor vẽ sẵn trong frame, DXGI đặt <c>PointerPosition.Visible = 0</c>.
+/// - Cập nhật vị trí con trỏ thời gian thực ngay cả khi màn hình desktop hoàn toàn đứng yên (<c>LastPresentTime == 0 &amp;&amp; LastMouseUpdateTime != 0</c>)
+///   mà không cần đọc lại texture từ GPU.
+/// - Đọc vị trí con trỏ ban đầu qua Win32 <c>GetCursorInfo</c> (Per-Monitor DPI V2) khi người dùng chưa nhích chuột ở giây đầu tiên.
+/// - Hỗ trợ xoay màn hình (<c>DXGI_MODE_ROTATION</c> 0/90/180/270), tự động phục hồi khi đổi độ phân giải hoặc gặp <c>DXGI_ERROR_ACCESS_LOST</c>.
+/// - Tuyệt đối không ghi hình ảnh ra ổ cứng, không can thiệp DRM/Secure Desktop.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
@@ -18,6 +23,10 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
     private const int DXGI_ERROR_WAIT_TIMEOUT = unchecked((int)0x887A0027);
     private const int DXGI_ERROR_ACCESS_LOST = unchecked((int)0x887A0026);
     private const int DXGI_ERROR_INVALID_CALL = unchecked((int)0x887A0001);
+
+    private const uint DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME = 0x00000001;
+    private const uint DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR = 0x00000002;
+    private const uint DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR = 0x00000004;
 
     private readonly uint _adapterIndex;
     private readonly uint _outputIndex;
@@ -27,15 +36,32 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
     private ID3D11DeviceContext? _d3dContext;
     private IDXGIOutputDuplication? _duplication;
     private ID3D11Texture2D? _stagingTexture;
-    private byte[] _buffer = Array.Empty<byte>();
 
+    private byte[] _desktopBuffer = Array.Empty<byte>();
+    private byte[] _compositedBuffer = Array.Empty<byte>();
+
+    // Trạng thái con trỏ phần cứng DXGI
+    private byte[] _pointerShapeBuffer = Array.Empty<byte>();
+    private int _pointerShapeValidBytes;
+    private DXGI_OUTDUPL_POINTER_SHAPE_INFO _pointerShapeInfo;
+    private bool _hasDxgiMouseState;
+    private bool _pointerVisible;
+    private int _pointerX;
+    private int _pointerY;
+
+    private int _desktopLeft;
+    private int _desktopTop;
     private int _width;
     private int _height;
+    private uint _stagingWidth;
+    private uint _stagingHeight;
+    private int _rotation = 1; // 1=Identity, 2=Rotate90, 3=Rotate180, 4=Rotate270
     private ulong _frameIndex;
     private bool _hasCapturedAtLeastOneFrame;
+    private int _consecutiveAccessLostRecoveries;
     private bool _disposed;
 
-    public string EngineName => "Direct3D 11 + DXGI Desktop Duplication";
+    public string EngineName => "Direct3D 11 + DXGI Desktop Duplication (Hardware Cursor Composited)";
     public int SourceWidth => _width;
     public int SourceHeight => _height;
 
@@ -59,7 +85,6 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
 
         IDXGIAdapter1? adapter = null;
         IDXGIOutput? output = null;
-        IDXGIOutput1? output1 = null;
 
         try
         {
@@ -80,10 +105,14 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
                 throw new InvalidOperationException("Màn hình đã chọn hiện không gắn vào Windows Desktop.");
             }
 
-            _width = Math.Max(64, outDesc.DesktopCoordinates.Right - outDesc.DesktopCoordinates.Left);
-            _height = Math.Max(64, outDesc.DesktopCoordinates.Bottom - outDesc.DesktopCoordinates.Top);
+            _desktopLeft = outDesc.DesktopCoordinates.Left;
+            _desktopTop = outDesc.DesktopCoordinates.Top;
+            _rotation = outDesc.Rotation is >= 1 and <= 4 ? outDesc.Rotation : 1;
 
-            // D3D_DRIVER_TYPE_UNKNOWN = 0 (bắt buộc khi truyền pAdapter cụ thể), D3D11_CREATE_DEVICE_BGRA_SUPPORT = 0x20
+            int logicalW = Math.Max(64, outDesc.DesktopCoordinates.Right - outDesc.DesktopCoordinates.Left);
+            int logicalH = Math.Max(64, outDesc.DesktopCoordinates.Bottom - outDesc.DesktopCoordinates.Top);
+            EnsureOutputBuffers(logicalW, logicalH);
+
             uint[] featureLevels = [0xb100, 0xb000, 0xa100, 0xa000];
             hr = D3D11CreateDevice(
                 adapter,
@@ -102,14 +131,17 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
                 throw new InvalidOperationException($"D3D11CreateDevice thất bại (0x{hr:X8}).");
             }
 
-            output1 = (IDXGIOutput1)output;
+            var output1 = (IDXGIOutput1)output;
             hr = output1.DuplicateOutput(_d3dDevice, out _duplication);
             if (hr != 0 || _duplication is null)
             {
-                throw new InvalidOperationException($"DuplicateOutput thất bại (0x{hr:X8}). Kiểm tra xem màn hình có đang ở giao diện UAC/LockScreen hoặc vượt giới hạn phiên DXGI không.");
+                throw new InvalidOperationException($"DuplicateOutput thất bại (0x{hr:X8}). Màn hình có thể đang ở Secure Desktop (UAC/LockScreen) hoặc đạt giới hạn phiên DXGI.");
             }
 
-            EnsureStagingTexture((uint)_width, (uint)_height);
+            uint rawTexW = (_rotation is 2 or 4) ? (uint)logicalH : (uint)logicalW;
+            uint rawTexH = (_rotation is 2 or 4) ? (uint)logicalW : (uint)logicalH;
+            EnsureStagingTexture(rawTexW, rawTexH);
+            _consecutiveAccessLostRecoveries = 0;
         }
         finally
         {
@@ -119,9 +151,23 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
         }
     }
 
-    private void EnsureStagingTexture(uint width, uint height)
+    private void EnsureOutputBuffers(int width, int height)
     {
-        if (_stagingTexture is not null && _width == (int)width && _height == (int)height && _buffer.Length == (int)(width * height * 4))
+        int byteCount = width * height * 4;
+        if (_width == width && _height == height && _desktopBuffer.Length == byteCount && _compositedBuffer.Length == byteCount)
+        {
+            return;
+        }
+
+        _width = width;
+        _height = height;
+        _desktopBuffer = new byte[byteCount];
+        _compositedBuffer = new byte[byteCount];
+    }
+
+    private void EnsureStagingTexture(uint rawWidth, uint rawHeight)
+    {
+        if (_stagingTexture is not null && _stagingWidth == rawWidth && _stagingHeight == rawHeight)
         {
             return;
         }
@@ -134,8 +180,8 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
 
         var desc = new D3D11_TEXTURE2D_DESC
         {
-            Width = width,
-            Height = height,
+            Width = rawWidth,
+            Height = rawHeight,
             MipLevels = 1,
             ArraySize = 1,
             Format = 87, // DXGI_FORMAT_B8G8R8A8_UNORM
@@ -149,12 +195,15 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
         int hr = _d3dDevice!.CreateTexture2D(ref desc, IntPtr.Zero, out _stagingTexture);
         if (hr != 0 || _stagingTexture is null)
         {
-            throw new InvalidOperationException($"Không thể tạo D3D11 Staging Texture {width}x{height} (0x{hr:X8}).");
+            throw new InvalidOperationException($"Không thể tạo D3D11 Staging Texture {rawWidth}x{rawHeight} (0x{hr:X8}).");
         }
 
-        _width = (int)width;
-        _height = (int)height;
-        _buffer = new byte[_width * _height * 4];
+        _stagingWidth = rawWidth;
+        _stagingHeight = rawHeight;
+
+        int orientedW = (_rotation is 2 or 4) ? (int)rawHeight : (int)rawWidth;
+        int orientedH = (_rotation is 2 or 4) ? (int)rawWidth : (int)rawHeight;
+        EnsureOutputBuffers(orientedW, orientedH);
     }
 
     public unsafe bool TryCaptureNextFrame(int timeoutMs, out CapturedBgraFrame? frame)
@@ -168,15 +217,18 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
         }
 
         var sw = Stopwatch.StartNew();
-        int hr = _duplication!.AcquireNextFrame((uint)Math.Max(1, timeoutMs), out DXGI_OUTDUPL_FRAME_INFO frameInfo, out IDXGIResource? desktopResource);
+        uint waitMs = !_hasCapturedAtLeastOneFrame ? (uint)Math.Max(100, timeoutMs) : (uint)Math.Max(1, timeoutMs);
+        int hr = _duplication!.AcquireNextFrame(waitMs, out DXGI_OUTDUPL_FRAME_INFO frameInfo, out IDXGIResource? desktopResource);
 
         if (hr == DXGI_ERROR_WAIT_TIMEOUT)
         {
-            // Màn hình không có thay đổi mới -> trả về false để pipeline nghỉ, không đốt CPU/USB vô ích.
-            // Riêng khung đầu tiên nếu vừa gắn vào mà màn hình đang tĩnh, vẫn trả về bản lưu nếu đã có.
-            if (_hasCapturedAtLeastOneFrame && _frameIndex == 0)
+            // Ngay cả khi DWM không có sự kiện frame mới (desktop đứng yên), kiểm tra xem con trỏ hệ thống có dịch chuyển
+            // ở giai đoạn trước khi DXGI gửi sự kiện chuột đầu tiên hay không
+            if (_hasCapturedAtLeastOneFrame && !_hasDxgiMouseState && TryPollFallbackWin32CursorChanged())
             {
-                frame = BuildCapturedFrame(sw.Elapsed.TotalMilliseconds, isDuplicate: true);
+                byte[] outBuf = ComposeOutputBufferWithCursor();
+                sw.Stop();
+                frame = BuildCapturedFrame(outBuf, sw.Elapsed.TotalMilliseconds, isDuplicate: false);
                 return true;
             }
 
@@ -185,6 +237,12 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
 
         if (hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_INVALID_CALL)
         {
+            _consecutiveAccessLostRecoveries++;
+            if (_consecutiveAccessLostRecoveries > 6)
+            {
+                throw new InvalidOperationException($"Mất quyền truy cập DXGI Desktop Duplication liên tiếp (0x{hr:X8}).");
+            }
+
             InitializeDuplication();
             return false;
         }
@@ -194,76 +252,483 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
             return false;
         }
 
-        bool acquired = true;
         try
         {
-            // Ngay cả khi AcquireNextFrame trả S_OK nhưng chỉ có sự kiện chuột ẩn/LastPresentTime == 0 ở một số nhịp, kiểm tra an toàn
-            if (frameInfo.LastPresentTime == 0 && _hasCapturedAtLeastOneFrame && frameInfo.TotalMetadataBufferSize == 0)
+            bool desktopChanged = (frameInfo.LastPresentTime != 0) || !_hasCapturedAtLeastOneFrame;
+            bool cursorShapeChanged = frameInfo.PointerShapeBufferSize > 0;
+            bool cursorPosChanged = frameInfo.LastMouseUpdateTime != 0;
+
+            if (cursorShapeChanged)
+            {
+                UpdateDxgiPointerShape(frameInfo.PointerShapeBufferSize);
+            }
+
+            if (cursorPosChanged)
+            {
+                _hasDxgiMouseState = true;
+                _pointerVisible = frameInfo.PointerPosition.Visible != 0;
+                _pointerX = frameInfo.PointerPosition.Position.X;
+                _pointerY = frameInfo.PointerPosition.Position.Y;
+            }
+
+            if (!desktopChanged && !cursorShapeChanged && !cursorPosChanged)
             {
                 return false;
             }
 
-            var gpuTexture = (ID3D11Texture2D)desktopResource;
-            gpuTexture.GetDesc(out D3D11_TEXTURE2D_DESC texDesc);
-
-            EnsureStagingTexture(texDesc.Width, texDesc.Height);
-            _d3dContext!.CopyResource(_stagingTexture!, gpuTexture);
-
-            int hrMap = _d3dContext.Map(_stagingTexture!, 0, 1 /* D3D11_MAP_READ */, 0, out D3D11_MAPPED_SUBRESOURCE mapped);
-            if (hrMap != 0 || mapped.pData == IntPtr.Zero)
+            if (desktopChanged)
             {
-                return false;
-            }
+                var gpuTexture = (ID3D11Texture2D)desktopResource;
+                gpuTexture.GetDesc(out D3D11_TEXTURE2D_DESC texDesc);
 
-            try
-            {
-                int dstStride = _width * 4;
-                int srcPitch = (int)mapped.RowPitch;
-                byte* srcBase = (byte*)mapped.pData;
+                EnsureStagingTexture(texDesc.Width, texDesc.Height);
+                _d3dContext!.CopyResource(_stagingTexture!, gpuTexture);
 
-                fixed (byte* dstBase = _buffer)
+                int hrMap = _d3dContext.Map(_stagingTexture!, 0, 1 /* D3D11_MAP_READ */, 0, out D3D11_MAPPED_SUBRESOURCE mapped);
+                if (hrMap != 0 || mapped.pData == IntPtr.Zero)
                 {
-                    if (srcPitch == dstStride)
-                    {
-                        Buffer.MemoryCopy(srcBase, dstBase, _buffer.Length, _buffer.Length);
-                    }
-                    else
-                    {
-                        for (int y = 0; y < _height; y++)
-                        {
-                            Buffer.MemoryCopy(srcBase + (y * srcPitch), dstBase + (y * dstStride), dstStride, dstStride);
-                        }
-                    }
+                    return false;
                 }
-            }
-            finally
-            {
-                _d3dContext.Unmap(_stagingTexture!, 0);
+
+                try
+                {
+                    CopyStagingSurfaceToDesktopBuffer((byte*)mapped.pData, (int)mapped.RowPitch, (int)texDesc.Width, (int)texDesc.Height);
+                }
+                finally
+                {
+                    _d3dContext.Unmap(_stagingTexture!, 0);
+                }
+
+                _hasCapturedAtLeastOneFrame = true;
             }
 
-            _hasCapturedAtLeastOneFrame = true;
+            byte[] finalBuffer = ComposeOutputBufferWithCursor();
             sw.Stop();
-            frame = BuildCapturedFrame(sw.Elapsed.TotalMilliseconds, isDuplicate: false);
+            frame = BuildCapturedFrame(finalBuffer, sw.Elapsed.TotalMilliseconds, isDuplicate: false);
             return true;
         }
         finally
         {
-            if (desktopResource is not null)
-            {
-                Marshal.ReleaseComObject(desktopResource);
-            }
+            Marshal.ReleaseComObject(desktopResource);
+            _duplication?.ReleaseFrame();
+        }
+    }
 
-            if (acquired)
+    private unsafe void CopyStagingSurfaceToDesktopBuffer(byte* srcBase, int srcPitch, int rawW, int rawH)
+    {
+        fixed (byte* dstBase = _desktopBuffer)
+        {
+            if (_rotation == 1) // Identity (phổ biến nhất: copy theo từng dòng cực nhanh)
             {
-                _duplication?.ReleaseFrame();
+                int dstStride = _width * 4;
+                if (srcPitch == dstStride)
+                {
+                    Buffer.MemoryCopy(srcBase, dstBase, _desktopBuffer.Length, _desktopBuffer.Length);
+                }
+                else
+                {
+                    for (int y = 0; y < _height; y++)
+                    {
+                        Buffer.MemoryCopy(srcBase + (y * srcPitch), dstBase + (y * dstStride), dstStride, dstStride);
+                    }
+                }
+            }
+            else if (_rotation == 3) // 180 độ
+            {
+                int dstStride = _width * 4;
+                for (int y = 0; y < _height; y++)
+                {
+                    uint* sRow = (uint*)(srcBase + ((_height - 1 - y) * srcPitch));
+                    uint* dRow = (uint*)(dstBase + (y * dstStride));
+                    for (int x = 0; x < _width; x++)
+                    {
+                        dRow[x] = sRow[_width - 1 - x];
+                    }
+                }
+            }
+            else if (_rotation == 2) // 90 độ
+            {
+                int dstStride = _width * 4;
+                for (int y = 0; y < _height; y++)
+                {
+                    uint* dRow = (uint*)(dstBase + (y * dstStride));
+                    for (int x = 0; x < _width; x++)
+                    {
+                        int sx = y;
+                        int sy = rawH - 1 - x;
+                        if ((uint)sx < (uint)rawW && (uint)sy < (uint)rawH)
+                        {
+                            dRow[x] = *(uint*)(srcBase + (sy * srcPitch) + (sx * 4));
+                        }
+                    }
+                }
+            }
+            else if (_rotation == 4) // 270 độ
+            {
+                int dstStride = _width * 4;
+                for (int y = 0; y < _height; y++)
+                {
+                    uint* dRow = (uint*)(dstBase + (y * dstStride));
+                    for (int x = 0; x < _width; x++)
+                    {
+                        int sx = rawW - 1 - y;
+                        int sy = x;
+                        if ((uint)sx < (uint)rawW && (uint)sy < (uint)rawH)
+                        {
+                            dRow[x] = *(uint*)(srcBase + (sy * srcPitch) + (sx * 4));
+                        }
+                    }
+                }
             }
         }
     }
 
-    private CapturedBgraFrame BuildCapturedFrame(double durationMs, bool isDuplicate) =>
+    private unsafe void UpdateDxgiPointerShape(uint requiredSize)
+    {
+        if (_duplication is null || requiredSize == 0 || requiredSize > 4 * 1024 * 1024)
+        {
+            return;
+        }
+
+        if (_pointerShapeBuffer.Length < requiredSize)
+        {
+            _pointerShapeBuffer = new byte[requiredSize];
+        }
+
+        fixed (byte* pBuf = _pointerShapeBuffer)
+        {
+            int hr = _duplication.GetFramePointerShape(
+                (uint)_pointerShapeBuffer.Length,
+                (IntPtr)pBuf,
+                out uint actualRequired,
+                out DXGI_OUTDUPL_POINTER_SHAPE_INFO shapeInfo);
+
+            if (hr == 0 && actualRequired > 0)
+            {
+                _pointerShapeValidBytes = (int)actualRequired;
+                _pointerShapeInfo = shapeInfo;
+            }
+        }
+    }
+
+    private byte[] ComposeOutputBufferWithCursor()
+    {
+        if (_hasDxgiMouseState)
+        {
+            // Khi DXGI quản lý trạng thái chuột: nếu Visible == false (chuột ở màn hình khác hoặc đã là Software Cursor trong frame),
+            // trả thẳng _desktopBuffer không vẽ đè thêm để tránh hiện tượng 2 con trỏ.
+            if (!_pointerVisible || _pointerShapeValidBytes <= 0 || _pointerShapeInfo.Width == 0 || _pointerShapeInfo.Height == 0)
+            {
+                return _desktopBuffer;
+            }
+
+            Buffer.BlockCopy(_desktopBuffer, 0, _compositedBuffer, 0, _desktopBuffer.Length);
+            BlendDxgiHardwareCursor(_compositedBuffer);
+            return _compositedBuffer;
+        }
+
+        // Trước khi người dùng nhích chuột lần đầu tiên trong phiên DXGI, dùng Win32 GetCursorInfo để hiển thị ngay con trỏ hiện tại
+        if (TryCompositeInitialWin32Cursor())
+        {
+            return _compositedBuffer;
+        }
+
+        return _desktopBuffer;
+    }
+
+    private void BlendDxgiHardwareCursor(byte[] targetBgra)
+    {
+        int curW = (int)_pointerShapeInfo.Width;
+        int curH = _pointerShapeInfo.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME
+            ? (int)(_pointerShapeInfo.Height / 2)
+            : (int)_pointerShapeInfo.Height;
+        int pitch = (int)_pointerShapeInfo.Pitch;
+
+        if (curW <= 0 || curH <= 0 || pitch <= 0)
+        {
+            return;
+        }
+
+        int drawX = _pointerX;
+        int drawY = _pointerY;
+
+        int startCx = Math.Max(0, -drawX);
+        int startCy = Math.Max(0, -drawY);
+        int endCx = Math.Min(curW, _width - drawX);
+        int endCy = Math.Min(curH, _height - drawY);
+
+        if (startCx >= endCx || startCy >= endCy)
+        {
+            return;
+        }
+
+        int dstStride = _width * 4;
+
+        if (_pointerShapeInfo.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR)
+        {
+            for (int cy = startCy; cy < endCy; cy++)
+            {
+                int srcRow = cy * pitch;
+                int dstRow = (drawY + cy) * dstStride;
+
+                for (int cx = startCx; cx < endCx; cx++)
+                {
+                    int sIdx = srcRow + (cx * 4);
+                    if (sIdx + 3 >= _pointerShapeValidBytes) break;
+
+                    int a = _pointerShapeBuffer[sIdx + 3];
+                    if (a == 0) continue;
+
+                    int dIdx = dstRow + ((drawX + cx) * 4);
+                    int sB = _pointerShapeBuffer[sIdx + 0];
+                    int sG = _pointerShapeBuffer[sIdx + 1];
+                    int sR = _pointerShapeBuffer[sIdx + 2];
+
+                    if (a == 255)
+                    {
+                        targetBgra[dIdx + 0] = (byte)sB;
+                        targetBgra[dIdx + 1] = (byte)sG;
+                        targetBgra[dIdx + 2] = (byte)sR;
+                        targetBgra[dIdx + 3] = 255;
+                    }
+                    else
+                    {
+                        int invA = 255 - a;
+                        targetBgra[dIdx + 0] = (byte)Math.Min(255, ((sB * a + targetBgra[dIdx + 0] * invA + 127) / 255));
+                        targetBgra[dIdx + 1] = (byte)Math.Min(255, ((sG * a + targetBgra[dIdx + 1] * invA + 127) / 255));
+                        targetBgra[dIdx + 2] = (byte)Math.Min(255, ((sR * a + targetBgra[dIdx + 2] * invA + 127) / 255));
+                        targetBgra[dIdx + 3] = 255;
+                    }
+                }
+            }
+        }
+        else if (_pointerShapeInfo.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME)
+        {
+            int xorOffset = curH * pitch;
+            for (int cy = startCy; cy < endCy; cy++)
+            {
+                int andRow = cy * pitch;
+                int xorRow = xorOffset + (cy * pitch);
+                int dstRow = (drawY + cy) * dstStride;
+
+                for (int cx = startCx; cx < endCx; cx++)
+                {
+                    int byteOffset = cx >> 3;
+                    byte bitMask = (byte)(0x80 >> (cx & 7));
+
+                    if (xorRow + byteOffset >= _pointerShapeValidBytes) break;
+
+                    bool andBit = (_pointerShapeBuffer[andRow + byteOffset] & bitMask) != 0;
+                    bool xorBit = (_pointerShapeBuffer[xorRow + byteOffset] & bitMask) != 0;
+
+                    int dIdx = dstRow + ((drawX + cx) * 4);
+                    if (!andBit && !xorBit)
+                    {
+                        targetBgra[dIdx + 0] = 0;
+                        targetBgra[dIdx + 1] = 0;
+                        targetBgra[dIdx + 2] = 0;
+                        targetBgra[dIdx + 3] = 255;
+                    }
+                    else if (!andBit && xorBit)
+                    {
+                        targetBgra[dIdx + 0] = 255;
+                        targetBgra[dIdx + 1] = 255;
+                        targetBgra[dIdx + 2] = 255;
+                        targetBgra[dIdx + 3] = 255;
+                    }
+                    else if (andBit && xorBit)
+                    {
+                        targetBgra[dIdx + 0] = (byte)(255 - targetBgra[dIdx + 0]);
+                        targetBgra[dIdx + 1] = (byte)(255 - targetBgra[dIdx + 1]);
+                        targetBgra[dIdx + 2] = (byte)(255 - targetBgra[dIdx + 2]);
+                        targetBgra[dIdx + 3] = 255;
+                    }
+                }
+            }
+        }
+        else if (_pointerShapeInfo.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR)
+        {
+            for (int cy = startCy; cy < endCy; cy++)
+            {
+                int srcRow = cy * pitch;
+                int dstRow = (drawY + cy) * dstStride;
+
+                for (int cx = startCx; cx < endCx; cx++)
+                {
+                    int sIdx = srcRow + (cx * 4);
+                    if (sIdx + 3 >= _pointerShapeValidBytes) break;
+
+                    int mask = _pointerShapeBuffer[sIdx + 3];
+                    int sB = _pointerShapeBuffer[sIdx + 0];
+                    int sG = _pointerShapeBuffer[sIdx + 1];
+                    int sR = _pointerShapeBuffer[sIdx + 2];
+                    int dIdx = dstRow + ((drawX + cx) * 4);
+
+                    if (mask == 0)
+                    {
+                        targetBgra[dIdx + 0] = (byte)sB;
+                        targetBgra[dIdx + 1] = (byte)sG;
+                        targetBgra[dIdx + 2] = (byte)sR;
+                        targetBgra[dIdx + 3] = 255;
+                    }
+                    else
+                    {
+                        targetBgra[dIdx + 0] = (byte)(targetBgra[dIdx + 0] ^ sB);
+                        targetBgra[dIdx + 1] = (byte)(targetBgra[dIdx + 1] ^ sG);
+                        targetBgra[dIdx + 2] = (byte)(targetBgra[dIdx + 2] ^ sR);
+                        targetBgra[dIdx + 3] = 255;
+                    }
+                }
+            }
+        }
+    }
+
+    private int _lastFallbackWin32X = int.MinValue;
+    private int _lastFallbackWin32Y = int.MinValue;
+
+    private bool TryPollFallbackWin32CursorChanged()
+    {
+        var ci = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
+        if (!GetCursorInfo(ref ci) || (ci.flags & 1) == 0)
+        {
+            return false;
+        }
+
+        if (ci.ptScreenPos.X != _lastFallbackWin32X || ci.ptScreenPos.Y != _lastFallbackWin32Y)
+        {
+            _lastFallbackWin32X = ci.ptScreenPos.X;
+            _lastFallbackWin32Y = ci.ptScreenPos.Y;
+            return true;
+        }
+
+        return false;
+    }
+
+    private bool TryCompositeInitialWin32Cursor()
+    {
+        var ci = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
+        if (!GetCursorInfo(ref ci) || (ci.flags & 1 /* CURSOR_SHOWING */) == 0 || ci.hCursor == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        int relX = ci.ptScreenPos.X - _desktopLeft;
+        int relY = ci.ptScreenPos.Y - _desktopTop;
+        if (relX < -32 || relY < -32 || relX >= _width + 32 || relY >= _height + 32)
+        {
+            return false; // Chuột đang nằm ở màn hình khác
+        }
+
+        int hotspotX = 0;
+        int hotspotY = 0;
+        if (GetIconInfo(ci.hCursor, out ICONINFO iconInfo))
+        {
+            hotspotX = iconInfo.xHotspot;
+            hotspotY = iconInfo.yHotspot;
+            if (iconInfo.hbmMask != IntPtr.Zero) DeleteObject(iconInfo.hbmMask);
+            if (iconInfo.hbmColor != IntPtr.Zero) DeleteObject(iconInfo.hbmColor);
+        }
+
+        int drawX = relX - hotspotX;
+        int drawY = relY - hotspotY;
+
+        Buffer.BlockCopy(_desktopBuffer, 0, _compositedBuffer, 0, _desktopBuffer.Length);
+
+        // Dựng vùng nhỏ 64x64 để vẽ icon con trỏ bằng DrawIconEx mà không cần cấp phát DIB toàn màn hình
+        const int padSize = 64;
+        IntPtr memDc = CreateCompatibleDC(IntPtr.Zero);
+        if (memDc == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        try
+        {
+            var bmi = new BITMAPINFO
+            {
+                bmiHeader = new BITMAPINFOHEADER
+                {
+                    biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
+                    biWidth = padSize,
+                    biHeight = -padSize,
+                    biPlanes = 1,
+                    biBitCount = 32,
+                    biCompression = 0
+                }
+            };
+
+            IntPtr dib = CreateDIBSection(memDc, ref bmi, 0, out IntPtr pBits, IntPtr.Zero, 0);
+            if (dib == IntPtr.Zero || pBits == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            IntPtr old = SelectObject(memDc, dib);
+            try
+            {
+                int dstStride = _width * 4;
+                byte[] patch = new byte[padSize * padSize * 4];
+
+                // Chép nền màn hình dưới chân con trỏ vào patch 64x64
+                for (int py = 0; py < padSize; py++)
+                {
+                    int sy = drawY + py;
+                    if ((uint)sy >= (uint)_height) continue;
+                    for (int px = 0; px < padSize; px++)
+                    {
+                        int sx = drawX + px;
+                        if ((uint)sx >= (uint)_width) continue;
+                        int sOff = (sy * dstStride) + (sx * 4);
+                        int pOff = (py * padSize + px) * 4;
+                        patch[pOff + 0] = _compositedBuffer[sOff + 0];
+                        patch[pOff + 1] = _compositedBuffer[sOff + 1];
+                        patch[pOff + 2] = _compositedBuffer[sOff + 2];
+                        patch[pOff + 3] = 255;
+                    }
+                }
+
+                Marshal.Copy(patch, 0, pBits, patch.Length);
+                DrawIconEx(memDc, 0, 0, ci.hCursor, 0, 0, 0, IntPtr.Zero, 0x0003 /* DI_NORMAL */);
+                Marshal.Copy(pBits, patch, 0, patch.Length);
+
+                // Ghi ngược vùng 64x64 đã vẽ con trỏ về _compositedBuffer
+                for (int py = 0; py < padSize; py++)
+                {
+                    int sy = drawY + py;
+                    if ((uint)sy >= (uint)_height) continue;
+                    for (int px = 0; px < padSize; px++)
+                    {
+                        int sx = drawX + px;
+                        if ((uint)sx >= (uint)_width) continue;
+                        int dOff = (sy * dstStride) + (sx * 4);
+                        int pOff = (py * padSize + px) * 4;
+                        _compositedBuffer[dOff + 0] = patch[pOff + 0];
+                        _compositedBuffer[dOff + 1] = patch[pOff + 1];
+                        _compositedBuffer[dOff + 2] = patch[pOff + 2];
+                        _compositedBuffer[dOff + 3] = 255;
+                    }
+                }
+
+                _lastFallbackWin32X = ci.ptScreenPos.X;
+                _lastFallbackWin32Y = ci.ptScreenPos.Y;
+                return true;
+            }
+            finally
+            {
+                SelectObject(memDc, old);
+                DeleteObject(dib);
+            }
+        }
+        finally
+        {
+            DeleteDC(memDc);
+        }
+    }
+
+    private CapturedBgraFrame BuildCapturedFrame(byte[] activeBuffer, double durationMs, bool isDuplicate) =>
         new()
         {
-            Buffer = _buffer,
+            Buffer = activeBuffer,
             Width = _width,
             Height = _height,
             RowPitch = _width * 4,
@@ -298,6 +763,9 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
             Marshal.ReleaseComObject(_d3dDevice);
             _d3dDevice = null;
         }
+
+        _stagingWidth = 0;
+        _stagingHeight = 0;
     }
 
     public void Dispose()
@@ -311,7 +779,7 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
         ReleaseResources();
     }
 
-    #region Direct3D 11 & DXGI 1.2 Interop
+    #region Direct3D 11, DXGI 1.2 & Win32 Cursor Interop
 
     [DllImport("dxgi.dll", ExactSpelling = true)]
     [PreserveSig]
@@ -330,6 +798,72 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
         [MarshalAs(UnmanagedType.Interface)] out ID3D11Device? ppDevice,
         out uint pFeatureLevel,
         [MarshalAs(UnmanagedType.Interface)] out ID3D11DeviceContext? ppImmediateContext);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorInfo(ref CURSORINFO pci);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO piconinfo);
+
+    [DllImport("user32.dll")]
+    private static extern bool DrawIconEx(IntPtr hdc, int xLeft, int yTop, IntPtr hIcon, int cxWidth, int cyWidth, uint istepIfAniCur, IntPtr hbrFlickerFreeDraw, uint diFlags);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteDC(IntPtr hdc);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
+
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr SelectObject(IntPtr hdc, IntPtr h);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr ho);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CURSORINFO
+    {
+        public int cbSize;
+        public int flags;
+        public IntPtr hCursor;
+        public POINT ptScreenPos;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ICONINFO
+    {
+        public bool fIcon;
+        public int xHotspot;
+        public int yHotspot;
+        public IntPtr hbmMask;
+        public IntPtr hbmColor;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BITMAPINFOHEADER
+    {
+        public uint biSize;
+        public int biWidth;
+        public int biHeight;
+        public ushort biPlanes;
+        public ushort biBitCount;
+        public uint biCompression;
+        public uint biSizeImage;
+        public int biXPelsPerMeter;
+        public int biYPelsPerMeter;
+        public uint biClrUsed;
+        public uint biClrImportant;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BITMAPINFO
+    {
+        public BITMAPINFOHEADER bmiHeader;
+        public uint bmiColors;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT
@@ -396,6 +930,16 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct DXGI_OUTDUPL_POINTER_SHAPE_INFO
+    {
+        public uint Type;
+        public uint Width;
+        public uint Height;
+        public uint Pitch;
+        public POINT HotSpot;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct DXGI_OUTDUPL_FRAME_INFO
     {
         public long LastPresentTime;
@@ -447,12 +991,10 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
     [ComImport, Guid("00cddea8-939b-4b83-a340-a685226666cc"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IDXGIOutput1
     {
-        // IDXGIObject (4)
         [PreserveSig] int SetPrivateData([In] ref Guid name, uint dataSize, IntPtr pData);
         [PreserveSig] int SetPrivateDataInterface([In] ref Guid name, [MarshalAs(UnmanagedType.IUnknown)] object pUnknown);
         [PreserveSig] int GetPrivateData([In] ref Guid name, ref uint pDataSize, IntPtr pData);
         [PreserveSig] int GetParent([In] ref Guid riid, out IntPtr ppParent);
-        // IDXGIOutput (15)
         [PreserveSig] int GetDesc(out DXGI_OUTPUT_DESC pDesc);
         [PreserveSig] int GetDisplayModeList(uint enumFormat, uint flags, ref uint pNumModes, IntPtr pDesc);
         [PreserveSig] int FindClosestMatchingMode(IntPtr pModeToMatch, IntPtr pClosestMatch, [MarshalAs(UnmanagedType.IUnknown)] object? pConcernedDevice);
@@ -465,7 +1007,6 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
         [PreserveSig] int SetDisplaySurface([MarshalAs(UnmanagedType.IUnknown)] object pScanoutSurface);
         [PreserveSig] int GetDisplaySurfaceData([MarshalAs(UnmanagedType.IUnknown)] object pDestination);
         [PreserveSig] int GetFrameStatistics(IntPtr pStats);
-        // IDXGIOutput1 (4)
         [PreserveSig] int GetDisplayModeList1(uint enumFormat, uint flags, ref uint pNumModes, IntPtr pDesc);
         [PreserveSig] int FindClosestMatchingMode1(IntPtr pModeToMatch, IntPtr pClosestMatch, [MarshalAs(UnmanagedType.IUnknown)] object? pConcernedDevice);
         [PreserveSig] int GetDisplaySurfaceData1([MarshalAs(UnmanagedType.IUnknown)] object pDestination);
@@ -483,7 +1024,7 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
         [PreserveSig] int AcquireNextFrame(uint timeoutInMilliseconds, out DXGI_OUTDUPL_FRAME_INFO pFrameInfo, [MarshalAs(UnmanagedType.Interface)] out IDXGIResource? ppDesktopResource);
         [PreserveSig] int GetFrameDirtyRects(uint dirtyRectsBufferSize, IntPtr pDirtyRectsBuffer, out uint pDirtyRectsBufferSizeRequired);
         [PreserveSig] int GetFrameMoveRects(uint moveRectsBufferSize, IntPtr pMoveRectBuffer, out uint pMoveRectsBufferSizeRequired);
-        [PreserveSig] int GetFramePointerShape(uint pointerShapeBufferSize, IntPtr pPointerShapeBuffer, out uint pPointerShapeBufferSizeRequired, IntPtr pPointerShapeInfo);
+        [PreserveSig] int GetFramePointerShape(uint pointerShapeBufferSize, IntPtr pPointerShapeBuffer, out uint pPointerShapeBufferSizeRequired, out DXGI_OUTDUPL_POINTER_SHAPE_INFO pPointerShapeInfo);
         [PreserveSig] int MapDesktopSurface(IntPtr pLockedRect);
         [PreserveSig] int UnMapDesktopSurface();
         [PreserveSig] int ReleaseFrame();
@@ -514,29 +1055,23 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
     [ComImport, Guid("6f15aaf2-d208-4e89-9ab4-489535d34f9c"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface ID3D11Texture2D
     {
-        // ID3D11DeviceChild (4)
         [PreserveSig] void GetDevice(out IntPtr ppDevice);
         [PreserveSig] int GetPrivateData([In] ref Guid guid, ref uint pDataSize, IntPtr pData);
         [PreserveSig] int SetPrivateData([In] ref Guid guid, uint dataSize, IntPtr pData);
         [PreserveSig] int SetPrivateDataInterface([In] ref Guid guid, [MarshalAs(UnmanagedType.IUnknown)] object? pData);
-        // ID3D11Resource (3)
         [PreserveSig] void GetType(out uint pResourceDimension);
         [PreserveSig] void SetEvictionPriority(uint evictionPriority);
         [PreserveSig] uint GetEvictionPriority();
-        // ID3D11Texture2D (1)
         [PreserveSig] void GetDesc(out D3D11_TEXTURE2D_DESC pDesc);
     }
 
     [ComImport, Guid("c0bfa96c-e089-44fb-8eaf-26f8796190da"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface ID3D11DeviceContext
     {
-        // ID3D11DeviceChild (4)
         [PreserveSig] void GetDevice(out IntPtr ppDevice);
         [PreserveSig] int GetPrivateData([In] ref Guid guid, ref uint pDataSize, IntPtr pData);
         [PreserveSig] int SetPrivateData([In] ref Guid guid, uint dataSize, IntPtr pData);
         [PreserveSig] int SetPrivateDataInterface([In] ref Guid guid, [MarshalAs(UnmanagedType.IUnknown)] object? pData);
-        // ID3D11DeviceContext methods up to Map/Unmap/CopyResource:
-        // Index 7..13 (7 methods) -> Map is slot 14, Unmap is slot 15! Let's match exact D3D11DeviceContext vtable!
         [PreserveSig] void VSSetConstantBuffers(uint startSlot, uint numBuffers, IntPtr ppConstantBuffers);
         [PreserveSig] void PSSetShaderResources(uint startSlot, uint numViews, IntPtr ppShaderResourceViews);
         [PreserveSig] void PSSetShader(IntPtr pPixelShader, IntPtr ppClassInstances, uint numClassInstances);

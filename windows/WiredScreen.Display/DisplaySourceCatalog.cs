@@ -19,8 +19,8 @@ public sealed class DisplaySourceCatalog
         VirtualProvider = new VirtualDisplayProvider();
         _providers =
         [
-            new TestPatternProvider(),
             new ExistingDisplayProvider(),
+            new TestPatternProvider(),
             VirtualProvider
         ];
     }

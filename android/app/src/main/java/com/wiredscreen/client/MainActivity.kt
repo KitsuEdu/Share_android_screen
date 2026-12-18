@@ -370,7 +370,7 @@ private fun SplashView() {
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Màn hình mở rộng H.264 độ trễ thấp qua cáp USB (v0.2)",
+                text = "Màn hình mở rộng H.264 độ trễ thấp qua cáp USB (v0.3)",
                 fontSize = 13.sp,
                 color = Color(0xFF9AA4B2)
             )

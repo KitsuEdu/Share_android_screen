@@ -100,7 +100,9 @@ public sealed class ExistingDisplayProvider : IDisplayProvider
                                                 friendlyMonitorName.Contains("Virtual", StringComparison.OrdinalIgnoreCase) ||
                                                 friendlyMonitorName.Contains("Idd", StringComparison.OrdinalIgnoreCase);
 
-                            string roleTag = isPrimary ? "Màn hình chính" : "Màn hình phụ";
+                            string roleTag = looksVirtual
+                                ? "Màn hình ảo (Level 5)"
+                                : (isPrimary ? "Màn hình chính Windows (Level 3)" : "Màn hình phụ vật lý (Level 4)");
                             string label = $"{roleTag}: {friendlyMonitorName} ({devName.Replace("\\\\.\\", string.Empty)})";
 
                             results.Add(new DisplaySourceDescriptor(
@@ -137,9 +139,9 @@ public sealed class ExistingDisplayProvider : IDisplayProvider
             Marshal.ReleaseComObject(factory);
         }
 
-        // Ưu tiên liệt kê Màn hình phụ trước Màn hình chính để phục vụ Extend Display an toàn
+        // Ưu tiên liệt kê Màn hình chính Windows (Level 3) lên đầu, tiếp theo là Màn hình phụ vật lý (Level 4)
         return results
-            .OrderBy(d => d.IsPrimary ? 1 : 0)
+            .OrderBy(d => d.IsPrimary ? 0 : 1)
             .ThenBy(d => d.DeviceName, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }

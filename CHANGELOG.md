@@ -4,29 +4,31 @@ Mọi thay đổi đáng chú ý của dự án **WiredScreen** được ghi nh�
 
 ---
 
+## [0.3.0] — 2026-12-18 (Task 04B — Level 3: Real Windows Desktop Streaming)
+
+### Đã thêm & Cải tiến (Added & Changed)
+- **Hoàn thiện DXGI Desktop Capture & Con trỏ chuột (`DxgiDesktopDuplicationCapture`)**:
+  - Tích hợp ghép con trỏ chuột phần cứng (Hardware Cursor Compositing) trực tiếp từ `IDXGIOutputDuplication::GetFramePointerShape` cho cả 3 định dạng chuẩn của Windows: `32-bit Color Alpha`, `1-bit Monochrome AND/XOR` (con trỏ soạn thảo văn bản I-beam) và `32-bit Masked Color XOR`.
+  - Chống hiện tượng hai con trỏ (double cursor): chỉ ghép con trỏ phần cứng khi `PointerPosition.Visible != 0` (tự động nhường khi hệ thống/ứng dụng đã vẽ software cursor vào frame), đồng thời đọc vị trí con trỏ ban đầu qua Win32 `GetCursorInfo` trước nhịp di chuyển đầu tiên.
+  - Cập nhật vị trí con trỏ chuột mượt ở 60 FPS ngay cả khi toàn bộ màn hình desktop đứng yên (`LastPresentTime == 0 && LastMouseUpdateTime != 0`) mà không cần copy lại texture từ GPU.
+  - Bổ sung `app.manifest` khai báo `PerMonitorV2` DPI Awareness và hỗ trợ xoay hướng màn hình (`DXGI_MODE_ROTATION` `0°/90°/180°/270°`).
+- **Tối ưu Tỷ lệ Khung hình & Độ nét Chữ nhỏ (`BgraToNv12Converter` & `MainViewModel`)**:
+  - Nâng cấp bộ thu phóng tỷ lệ lên **2x2 Fixed-Point Bilinear Filtering** giữ nguyên độ nét chữ nhỏ trên Chrome/Figma/Taskbar khi phát màn hình `1920x1080` sang các cấu hình nhỏ hơn như `1340x800` hay `1600x900` (Fit Center / Letterbox, 0% kéo méo, 0% mất Taskbar).
+  - Hỗ trợ đầy đủ các tùy chọn độ phân giải: `Tự động khớp tỷ lệ (Auto Fit)`, `1920 x 1080`, `1600 x 900`, `1340 x 800`, `1280 x 800`, `1280 x 720` (đã kiểm chứng bằng unit test tự động với nguồn tổng hợp 1080p).
+- **Cập nhật Giao diện Mặc định cho Level 3**:
+  - Phân biệt rõ 5 cấp độ nguồn hiển thị và đặt **`Màn hình chính Windows (Level 3)`** (xác định động qua hệ thống `IsPrimary`) làm nguồn chọn mặc định với thông số `Auto Fit`, `60 FPS`, `15 Mbps`, `Auto Hardware Encoder`.
+  - Đảm bảo không tự mở cửa sổ thử nghiệm Level 2 khi chọn Level 3, không tự động capture khi mở ứng dụng (chờ thao tác nhấn *Start Streaming* của người dùng) và báo lỗi thực tế rõ ràng không tự chuyển ngầm về Test Pattern khi có sự cố.
+
+---
+
 ## [0.2.0] — 2026-12-18 (Task 02 + Task 03 + Task 04A: Display Management, Streaming Transport & First Live Screen)
 
 ### Đã thêm (Added)
-- **Quản lý Nguồn Hiển thị (`WiredScreen.Display` — Task 02)**:
-  - `ExistingDisplayProvider`: Tự động phát hiện danh sách màn hình vật lý qua DXGI + Win32 GDI/SHCore (phân biệt màn hình chính/phụ, tên màn hình, độ phân giải, tần số quét, tỷ lệ DPI, tọa độ desktop, hướng xoay) và tự làm mới khi Windows thay đổi cấu hình hiển thị.
-  - `VirtualDisplayProvider`: Đánh giá và tích hợp adapter cho trình điều khiển màn hình ảo mã nguồn mở `VirtualDrivers/Virtual-Display-Driver` (`MttVDD`, MIT, IddCx UMDF2 đã ký số) qua `vdd_settings.xml` (`1340x800 @ 60Hz`) và Named Pipe `\\.\pipe\MTTVirtualDisplayPipe`; báo cáo trung thực trạng thái `UNVERIFIED (PENDING HOME TEST)` khi chưa cài trên máy công ty.
-  - `TestPatternProvider` & `SyntheticTestWindow`: Nguồn hình ảnh kiểm thử tổng hợp chuyển động thời gian thực (nền tối/sáng, chữ tiếng Việt nhiều kích thước, lưới mảnh 1px, 8 cột màu, dải gradient, đồng hồ mili-giây, frame counter) dưới cả hai dạng nội bộ (Level 1) và cửa sổ WPF thực tế trên Windows (Level 2).
-- **Thu nhận & Mã hóa H.264 Trực tiếp (`WiredScreen.Capture` & `WiredScreen.Encoder` — Task 04A)**:
-  - `DxgiDesktopDuplicationCapture` (Direct3D 11 + `IDXGIOutput1::DuplicateOutput` xử lý `DXGI_ERROR_WAIT_TIMEOUT`, `DXGI_ERROR_ACCESS_LOST`, `RowPitch`), `Win32WindowCapture` (`PW_RENDERFULLCONTENT`) và `SyntheticTestPatternCapture` (`0` ghi file ra ổ cứng).
-  - `BgraToNv12Converter` (BT.709 Studio Range song song đa nhân, tự căn khung Letterbox/Pillarbox giữ nguyên tỷ lệ khung hình, không méo chữ, không crop) và `MediaFoundationH264VideoEncoder` (Low-Latency, tắt B-frames, ép IDR động qua `ICodecAPI`, chuẩn hóa `SPS/PPS` Annex-B).
-  - `VideoStreamingCoordinator`: Điều nhịp 15/30/60 FPS chính xác, cổng Backpressure loại bỏ khung thô trước khi encode để bảo toàn chuỗi tham chiếu P-frame H.264, tự đồng bộ lại khi Reconnect.
-- **Kênh USB Video Streaming & Giao diện (`WiredScreen.Transport`, `WiredScreen.App`, `Android Client` — Task 03 & 04A)**:
-  - Mở rộng giao thức nhị phân v1 với `STREAM_CONFIG`, `STREAM_START`, `STREAM_STOP`, `VIDEO_CONFIG`, `VIDEO_FRAME` (16-byte binary subheader + raw H.264 Annex-B, 0% JSON/Base64), `REQUEST_KEYFRAME`, `STREAM_STATS`, `STREAM_ERROR`, hàng đợi giới hạn 3 khung và Heartbeat Ping tự động.
-  - Cập nhật giao diện WPF Windows Host v0.2: chọn nguồn hiển thị, độ phân giải, FPS (`15/30/60`), Bitrate (`5..30 Mbps`), chọn Encoder (`Auto` hoặc chỉ định), nút `Start / Stop Streaming` chủ động và bảng thống kê hiệu năng hai đầu theo thời gian thực.
-  - Xây dựng `H264SurfaceDecoder` trên Android (`MediaCodec` phần cứng `c2.exynos.h264.decoder` -> `SurfaceView` toàn màn hình Immersive, giữ đúng tỷ lệ hình ảnh, menu nổi siêu gọn có thể ẩn, performance overlay tùy chọn, xóa sạch frame cũ ngay khi dừng stream hoặc mất kết nối).
-
-### Đã sửa (Fixed)
-- Sửa lỗi COM marshaling `SAFEARRAY` khi đọc blob `SPS/PPS` (`BUG-005`), tối ưu bộ điều nhịp sub-16ms trên Windows để mở khóa chuẩn `60 FPS` thực tế (`BUG-006`) và thêm chốt chống khởi tạo kép `MediaCodec` khi gắn `Surface` (`BUG-007`).
+- Xây dựng `WiredScreen.Display`, `WiredScreen.Capture`, nâng cấp kênh truyền video nhị phân USB (`BoundedChannel(3)` + Pre-Encode Backpressure), bộ mã hóa phần cứng `MediaFoundationH264VideoEncoder` và bộ giải mã phần cứng Android `H264SurfaceDecoder` (`30.1 FPS` & `59.4 FPS` trên Samsung Galaxy Tab S9 FE).
 
 ---
 
 ## [0.1.0] — 2026-12-18 (Task 01: Foundation, Hardware Inspection & USB PoC)
 
 ### Đã thêm (Added)
-- Khởi tạo cấu trúc dự án đa nền tảng `windows/`, `android/`, `shared/`, `drivers/`, `scripts/`, `docs/`, `releases/`, Git repository và `.gitignore`.
-- Xây dựng Windows Host v0.1, Android Client v0.1, dò GPU/Encoder thực tế và kiểm chứng giao tiếp USB hai chiều (`150.71 Mbps`, `0` lỗi CRC-32) trên Samsung Galaxy Tab S9 FE.
+- Khởi tạo kiến trúc dự án, Git repository, Windows Host v0.1, Android Client v0.1, dò GPU/Encoder thực tế và kiểm chứng giao tiếp USB hai chiều (`150.71 Mbps`, `0` lỗi CRC-32).

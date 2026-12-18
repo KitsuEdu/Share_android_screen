@@ -33,6 +33,7 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
     public event EventHandler<string>? LogEmitted;
     public event EventHandler<HostStreamStatistics>? StatisticsUpdated;
     public event EventHandler<bool>? StreamingStateChanged;
+    public event EventHandler<string>? StreamingFaulted;
 
     public VideoStreamingCoordinator(ITransport transport, IPerformanceMonitor perfMonitor)
     {
@@ -409,7 +410,8 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            EmitLog($"Lỗi trong vòng lặp phát hình: {ex.Message}");
+            EmitLog($"Lỗi thực tế trong vòng lặp phát hình: {ex.Message}");
+            StreamingFaulted?.Invoke(this, ex.Message);
         }
 
         void PublishStatsIfDue()

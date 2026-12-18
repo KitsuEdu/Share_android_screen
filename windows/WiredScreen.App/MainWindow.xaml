@@ -1,7 +1,7 @@
 ﻿<Window x:Class="WiredScreen.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="WiredScreen Host v0.2 — Truyền hình ảnh trực tiếp qua USB (Offline Loopback)"
+        Title="WiredScreen Host v0.3 — Truyền màn hình Windows trực tiếp qua USB (Offline Loopback)"
         Width="1080"
         Height="780"
         MinWidth="960"
@@ -80,7 +80,7 @@
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Grid.Column="0">
-                    <TextBlock Text="WiredScreen Host v0.2" FontSize="19" FontWeight="Bold" Foreground="#14181F"/>
+                    <TextBlock Text="WiredScreen Host v0.3" FontSize="19" FontWeight="Bold" Foreground="#14181F"/>
                     <TextBlock Text="Truyền hình ảnh H.264 độ trễ thấp sang máy tính bảng Android qua cáp USB (100% Offline Loopback)"
                                Foreground="#5A6472" FontSize="12" Margin="0,2,0,0"/>
                 </StackPanel>
@@ -303,7 +303,7 @@
                        Foreground="#5A6472"
                        FontSize="11"/>
             <TextBlock Grid.Column="1"
-                       Text="Phiên bản 0.2.0 (Task 02 + 03 + 04A)"
+                       Text="Phiên bản 0.3.0 (Task 04B — Level 3 Desktop Streaming)"
                        Foreground="#5A6472"
                        FontSize="11"/>
         </Grid>

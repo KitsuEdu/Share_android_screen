@@ -55,7 +55,7 @@ public sealed class VirtualDisplayProvider : IDisplayProvider
             [
                 new DisplaySourceDescriptor(
                     Id: "VIRTUAL:VDD_PENDING",
-                    DisplayName: "Màn hình mở rộng ảo (Virtual Display 1340x800)",
+                    DisplayName: "Màn hình ảo (Level 5 — Virtual Display 1340x800)",
                     Kind: DisplaySourceKind.VirtualDisplay,
                     DeviceName: "MttVDD",
                     IsPrimary: false,

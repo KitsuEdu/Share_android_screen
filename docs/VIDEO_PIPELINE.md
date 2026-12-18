@@ -48,16 +48,17 @@ flowchart LR
 ## 2. Chi tiết Kỹ thuật Từng Tầng Đã Triển khai
 
 ### 2.1. Quản lý Nguồn & Thu nhận Khung hình (`WiredScreen.Display` + `WiredScreen.Capture`)
-- **`ExistingDisplayProvider` + `DxgiDesktopDuplicationCapture`**:
-  - Liệt kê toàn bộ màn hình vật lý qua `IDXGIFactory1` + `EnumDisplayDevices`/`GetDpiForMonitor` (độ phân giải, tần số quét, tỷ lệ DPI, tọa độ desktop, phân biệt màn hình chính/phụ).
-  - Thu nhận khung hình bằng Direct3D 11 + `IDXGIOutput1::DuplicateOutput`, xử lý chuẩn `RowPitch` khi ánh xạ bề mặt.
-  - Khi màn hình tĩnh (`DXGI_ERROR_WAIT_TIMEOUT`), **không sinh frame trùng lặp ở 60 FPS** và không dùng vòng lặp bận chiếm CPU; tự động khởi tạo lại khi gặp `DXGI_ERROR_ACCESS_LOST`.
+- **`ExistingDisplayProvider` + `DxgiDesktopDuplicationCapture` (Hoàn thiện Level 3 ở v0.3.0)**:
+  - Liệt kê toàn bộ màn hình vật lý qua `IDXGIFactory1` + `EnumDisplayDevices`/`GetDpiForMonitor` (độ phân giải, tần số quét, tỷ lệ DPI với `PerMonitorV2` manifest, tọa độ desktop, hướng xoay, xác định động màn hình chính `IsPrimary`).
+  - Thu nhận khung hình bằng Direct3D 11 + `IDXGIOutput1::DuplicateOutput`, xử lý chuẩn `RowPitch` và xoay hướng tấm nền (`0°/90°/180°/270°`).
+  - **Ghép con trỏ chuột phần cứng (Hardware Cursor Compositing)**: Đọc `IDXGIOutputDuplication::GetFramePointerShape` để vẽ chính xác cả 3 loại con trỏ Windows (`Color Alpha`, `Monochrome AND/XOR I-beam`, `Masked Color`), cập nhật chuyển động chuột ngay cả khi desktop đứng yên mà không cần đọc lại GPU texture, và tự tắt ghép khi `Visible == 0` để không bao giờ xuất hiện 2 con trỏ.
+  - Khi cả màn hình và chuột đều đứng yên (`DXGI_ERROR_WAIT_TIMEOUT`), pipeline nghỉ hoàn toàn không đốt CPU/USB; tự phục hồi khi gặp `DXGI_ERROR_ACCESS_LOST`.
 - **`Win32WindowCapture`**: Thu nhận trực tiếp nội dung một cửa sổ Windows thực tế (`HWND` của `SyntheticTestWindow`) bằng `PW_RENDERFULLCONTENT` mà không làm lộ các cửa sổ công việc khác trên màn hình máy công ty.
 - **`SyntheticTestPatternCapture`**: Sinh mẫu kiểm thử trực tiếp trong bộ nhớ RAM (nền tối/sáng, chữ tiếng Việt nhiều kích thước, lưới mảnh 1px, 8 cột màu, dải gradient, đồng hồ mili-giây, frame counter và vật thể chuyển động nhanh).
 
 ### 2.2. Chuyển đổi Không gian màu & Giữ Tỷ lệ Khung hình (`BgraToNv12Converter`)
 - Chuyển đổi `BGRA32 -> NV12 (YUV 4:2:0)` theo hệ số màu **BT.709 Studio Range (`Y: 16..235, UV: 16..240`)** bằng số học dấu phẩy tĩnh song song trên nhiều nhân CPU (`Parallel.For`), không cấp phát bộ nhớ động mỗi frame.
-- Tự động tính khung **Letterbox / Pillarbox giữ nguyên tỷ lệ (Aspect-Ratio Preserving)** khi kích thước nguồn khác với độ phân giải phát (ví dụ màn hình `1920x1080` phát sang cấu hình `1340x800`), đồng thời hỗ trợ căn lề macroblock (`codedWidth x codedHeight`) khi phần cứng yêu cầu bội số 16.
+- Sử dụng **2x2 Fixed-Point Bilinear Filtering** khi thu phóng độ phân giải (ví dụ màn hình `1920x1080` phát sang cấu hình `1340x800` hoặc `1600x900`), giữ độ mịn của chữ nhỏ trên Chrome/Figma và tự căn khung **Fit Center / Letterbox** không kéo giãn, không cắt mất Taskbar hay các cạnh màn hình.
 
 ### 2.3. Bộ mã hóa H.264 Phần cứng (`MediaFoundationH264VideoEncoder`)
 - Tự động ưu tiên phần cứng theo thứ tự: **NVIDIA NVENC -> AMD AMF (`AMDh264Encoder`) -> Intel Quick Sync -> Media Foundation Hardware khác -> Software `H264 Encoder MFT`** (ghi nhận trung thực tên và loại encoder thực tế đang chạy).
