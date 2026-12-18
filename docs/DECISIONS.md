@@ -21,12 +21,17 @@
 
 ---
 
-## ADR-005: Chọn `VirtualDrivers/Virtual-Display-Driver` (MttVDD — MIT, IddCx UMDF2) cho Màn hình Mở rộng Ảo
-- **Quyết định**: Chọn dự án mã nguồn mở `VirtualDrivers/Virtual-Display-Driver` (`MttVDD`) làm trình điều khiển màn hình ảo mục tiêu trên Windows 11 và xây dựng `VirtualDisplayProvider` tương tác qua `vdd_settings.xml` + Named Pipe `\\.\pipe\MTTVirtualDisplayPipe`.
-- **Lý do**: Giấy phép MIT minh bạch, kiến trúc User-Mode `IddCx` an toàn không gây BSOD, bản phát hành chính thức đã được ký số hợp lệ (không cần tắt Secure Boot hay bật Test Signing Mode), hỗ trợ khai báo chính xác độ phân giải `1340 x 800 @ 60 Hz` của Samsung Galaxy Tab A9 và tương thích trực tiếp với `DxgiDesktopDuplicationCapture`. Không tự cài trên máy công ty để tuân thủ tuyệt đối quy định bảo mật.
+## ADR-005: Chọn `VirtualDrivers/Virtual-Display-Driver` (MttVDD — MIT, IddCx UMDF2) với Chính sách Version Pinning Nghiêm ngặt
+- **Quyết định**: Khóa cố định phiên bản `26.12.3` (full commit `baae153a41ab5f2fae47a29268456116ecc12599`, gói `VirtualDisplayDriver-x64.Driver.Only.zip`, SHA-256 `9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066`) trong `VERSION.lock.json` với `"installationApproved": false` mặc định; từ chối cài trên máy công ty (`REJECTED`) và chỉ cho phép cài thủ công có điều kiện trên máy cá nhân ở nhà (`APPROVE WITH CONDITIONS`).
 
 ---
 
 ## ADR-006: Loại bỏ Khung hình Trước Khi Mã hóa (Pre-Encode Frame Drop) để Bảo toàn Chuỗi Tham chiếu H.264
 - **Quyết định**: Giới hạn hàng đợi truyền USB xuống tối đa 3 khung (`BoundedChannel(3)`) và kiểm tra ngưỡng `PendingVideoQueueDepth >= 2` **trước khi đưa khung hình BGRA mới vào bộ mã hóa H.264**.
 - **Lý do**: Trong H.264 Low-Latency (IPPP..., không dùng B-frame), mỗi P-frame đều tham chiếu tới khung đã mã hóa liền trước. Nếu mã hóa xong rồi mới vứt bỏ một P-frame trong hàng đợi mạng, toàn bộ các P-frame sau đó sẽ giải mã sai gây vỡ hình cho tới kỳ IDR tiếp theo. Việc chặn ngay trước cửa encoder giúp chuỗi tham chiếu H.264 liền mạch 100% đồng thời ngăn chặn triệt để hiện tượng dồn ứ độ trễ trên USB 2.0.
+
+---
+
+## ADR-007: Vô hiệu hóa Kênh Điều khiển Named Pipe `MTTVirtualDisplayPipe` & Bắt buộc Display Topology Snapshot
+- **Quyết định**: Gỡ bỏ hoàn toàn việc gửi lệnh qua `\\.\pipe\MTTVirtualDisplayPipe` khỏi `VirtualDisplayProvider`, đồng thời xây dựng `DisplayTopologySnapshotService` + `scripts/recovery/recover-display.ps1` (mặc định Dry Run, khóa `machineFingerprintSha256`).
+- **Lý do**: Kiểm toán trực tiếp `MttVDD/Driver.cpp:2399` ở bản `26.12.3` cho thấy Named Pipe được tạo với SDDL `D:(A;;GA;;;WD)` (cho phép mọi tiến trình `Everyone` gọi lệnh đổi cấu hình/reload driver không kiểm tra quyền Admin), và bản `26.12.3` chưa tích hợp bản vá watchdog `e0fc5ef` (Issue `#531`). Việc dùng cấu hình XML tĩnh tối giản kết hợp Windows CCD API + Snapshot khôi phục theo máy giúp triệt tiêu bề mặt tấn công IPC và bảo vệ tuyệt đối 2 màn hình vật lý.

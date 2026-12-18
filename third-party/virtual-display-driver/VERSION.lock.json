@@ -1,0 +1,66 @@
+{
+  "name": "Virtual Display Driver",
+  "repository": "https://github.com/VirtualDrivers/Virtual-Display-Driver",
+  "version": "26.12.3",
+  "commit": "baae153a41ab5f2fae47a29268456116ecc12599",
+  "packageName": "VirtualDisplayDriver-x64.Driver.Only.zip",
+  "packageSizeBytes": 189381,
+  "architecture": "x64",
+  "driverVersionInf": "26.12.3.103",
+  "driverDateInf": "12/03/2026",
+  "hardwareIds": [
+    "Root\\MttVDD",
+    "MttVDD"
+  ],
+  "sha256": "9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066",
+  "sha256Verification": {
+    "locallyComputedFromDownloadedPackage": "9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066",
+    "githubReleaseApiAssetDigest": "9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066",
+    "separateAuthorSignedChecksumFilePublished": false,
+    "digestMatchesGithubReleaseMetadata": true
+  },
+  "extractedFileSha256": {
+    "MttVDD.cat": "ee3501e3120210e16cf198b57cac55b23f4ad41a58f597199d99c47d6a5f5ac8",
+    "MttVDD.dll": "b0e39e6ea01171f1dca7b047d09100400f40883ce6a4fe1b37eb80ac095d7828",
+    "MttVDD.inf": "2cb2bbf71a3174bc37e5e12be245eb8b767b6b3aac0ab2b36da55ccc61f943b9",
+    "vdd_settings.xml": "f2d9d56cb62ab7f406b47b0c351aebe8b22486e7567953d591f69d439e03a535"
+  },
+  "catalogMemberHashes": {
+    "MttVDD.dll_PE_SHA256": "a43bd31dae0adb8353bda999fd6f6d2f9c6d9c8c2919c1d9437121282abe667a",
+    "MttVDD.dll_PE_SHA1": "983a6eb83bb736f2bf911fcab7296bbecabe6026",
+    "MttVDD.inf_SHA256": "2cb2bbf71a3174bc37e5e12be245eb8b767b6b3aac0ab2b36da55ccc61f943b9",
+    "MttVDD.inf_SHA1": "b1a5c748413b40eefb9af2a8805c0084b1eb690c"
+  },
+  "publisher": "CN=SignPath Foundation, O=SignPath Foundation, L=Lewes, S=Delaware, C=US",
+  "issuer": "CN=GlobalSign GCC R45 CodeSigning CA 2020, O=GlobalSign nv-sa, C=BE",
+  "certificateThumbprint": "3CF8CF26D8BA266C3A483AB7D26D4A818E317D76",
+  "certificateNotBeforeUtc": "2024-12-17T11:24:26Z",
+  "certificateNotAfterUtc": "2027-09-07T17:23:55Z",
+  "timestamper": "CN=DigiCert SHA256 RSA4096 Timestamp Responder 2026 1, O=\"DigiCert, Inc.\", C=US",
+  "signatureStatus": "VALID_AUTHENTICODE",
+  "catalogVerified": true,
+  "whqlStatus": "NOT_WHQL_ATTESTED",
+  "securityReviewStatus": "HOME_APPROVED_WITH_CONDITIONS__OFFICE_REJECTED",
+  "environmentPolicy": {
+    "officeWorkstation": "REJECTED",
+    "homePersonalPc": "APPROVE_WITH_CONDITIONS"
+  },
+  "installationApproved": false,
+  "automaticUpdate": false,
+  "automaticDownload": false,
+  "namedPipeControlApproved": false,
+  "reviewDate": "2026-12-18",
+  "knownIssues": [
+    "ISSUE-531: IddCx ~5s DDI watchdog (WUDFVerifierFailure 0x10f / 0x10e) in AssignSwapChain/UnassignSwapChain when toggling 'second screen only' or heavy mode switches; fixed upstream AFTER 26.12.3 in commit e0fc5effefc23bf79b1b9f61123b3fc42e9397ba (2026-12-03T10:39:32Z).",
+    "MODE-LIMIT: Unbounded XML mode lists can exceed IddCx target mode limits; fixed upstream AFTER 26.12.3 in commit 99ff2c3b5e3bbb7d98f0f38f5553fe50cc126ae8 (2026-12-03T11:01:08Z). Keep vdd_settings.xml mode count minimal (<= 4 modes, 1 global refresh rate).",
+    "PIPE-DACL-EVERYONE: Driver.cpp line 2399 creates \\\\.\\pipe\\MTTVirtualDisplayPipe with SDDL 'D:(A;;GA;;;WD)' granting Generic All to Everyone (WD), while only SETREENCODECOUNT checks IsPipeClientAdministrator(). WiredScreen disables Named Pipe control and uses read-only PnP/CCD detection + offline XML configuration.",
+    "NOT-WHQL: Signed via SignPath Foundation (GlobalSign GCC R45 CodeSigning CA 2020) for UMDF2 user-mode loading, not Microsoft WHQL Hardware Compatibility attested."
+  ],
+  "requiredConditions": [
+    "NEVER install on Office / Corporate workstation (Environment A).",
+    "Only install manually on Home Personal PC (Environment B: Core i5-12400F + RTX 4060) after explicit user approval (installationApproved = true) and verify-vdd-package.ps1 returning VERIFIED or REVIEW_REQUIRED with 0 integrity mismatches.",
+    "Capture a mandatory display topology snapshot (SaveDisplaySnapshot) of the 2 physical monitors BEFORE installing or enabling the virtual display.",
+    "Use Driver-Only package (VirtualDisplayDriver-x64.Driver.Only.zip) offline; do NOT install VirtualDriverControl-2.0.1-x64.exe and do NOT install Virtual Audio Driver.",
+    "Keep vdd_settings.xml minimal (1 virtual monitor, <= 4 SDR resolutions: 1340x800@60, 1280x800@60, 1280x720@60, 1920x1080@60, 1 global refresh rate 60 Hz) and NEVER switch Windows into virtual-display-only mode ('Second screen only') to avoid Issue #531 watchdog."
+  ]
+}

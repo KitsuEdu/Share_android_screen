@@ -98,6 +98,15 @@ appsettings.Local.json
 releases/*.exe
 releases/*.msi
 releases/*.zip
+
+# Local Untracked Vendor Snapshots, Driver Packages & Display Topology Backups
+.local/
+*.display-snapshot.json
+third-party/**/*.zip
+third-party/**/*.dll
+third-party/**/*.sys
+third-party/**/*.cat
+third-party/**/*.exe
 releases/*.apk
 releases/.gitkeep
 !releases/README.md

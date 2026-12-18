@@ -50,10 +50,12 @@ flowchart LR
 1. **`WiredScreen.Core`**:
    - Chứa các abstraction nền tảng (`IDeviceDiscovery`, `IDisplayProvider`, `IScreenCapture`, `IVideoEncoderProbe`, `IVideoEncoder`, `ITransport`, `IPerformanceMonitor`).
    - Định nghĩa giao thức nhị phân `WireFraming` (24-byte header chung + 16-byte video binary subheader), kiểm tra giới hạn payload 4 MiB trước khi cấp phát, `CRC-32`, xác thực phiên `HMAC-SHA256` và giám sát CPU/RAM (`PerformanceMonitor`).
-2. **`WiredScreen.Display` *(Mới — Task 02)***:
+2. **`WiredScreen.Display` *(Nâng cấp bảo mật — Task 04D.1)***:
    - `ExistingDisplayProvider`: Quét `IDXGIFactory1` + Win32 `EnumDisplayDevices` / `GetDpiForMonitor` để đọc toàn bộ màn hình vật lý (tên, độ phân giải, tần số quét, tỷ lệ DPI, tọa độ desktop, hướng xoay, màn hình chính/phụ).
-   - `VirtualDisplayProvider`: Adapter điều khiển trình điều khiển mã nguồn mở `VirtualDrivers/Virtual-Display-Driver` (`MttVDD` IddCx UMDF2) qua `vdd_settings.xml` và Named Pipe `\\.\pipe\MTTVirtualDisplayPipe`; báo cáo trung thực trạng thái `UNVERIFIED` khi chưa cài trên máy công ty.
-   - `TestPatternProvider` & `DisplaySourceCatalog`: Cung cấp các nguồn kiểm thử chủ động an toàn và hợp nhất danh mục nguồn hiển thị.
+   - `VddPackageVerifier`: Kiểm tra chỉ đọc 100% offline gói driver khóa phiên bản (`VERSION.lock.json`), đối chiếu SHA-256, `DriverVer` INF, chữ ký Authenticode X.509 và tư cách thành viên của `MttVDD.dll` + `MttVDD.inf` bên trong danh mục `MttVDD.cat` qua WinTrust `CryptCAT*`.
+   - `DisplayTopologySnapshotService`: Chụp, xác thực (khóa `machineFingerprintSha256` chống áp chéo máy), phát hiện màn hình ảo mồ côi và lập kế hoạch khôi phục an toàn (Dry Run mặc định) cho cấu hình 2 màn hình vật lý qua Windows CCD (`QueryDisplayConfig`).
+   - `VirtualDisplayProvider`: Nhận diện PnP `Root\MttVDD` qua `SetupAPI`/`CfgMgr32` (đã loại bỏ hoàn toàn kênh `MTTVirtualDisplayPipe` có SDDL `D:(A;;GA;;;WD)` không an toàn), cung cấp 10 trạng thái sẵn sàng Level 5 trung thực và bảo vệ cứng không cho phép thay đổi độ phân giải/vị trí của màn hình vật lý.
+   - `TestPatternProvider` & `DisplaySourceCatalog`: Cung cấp các nguồn kiểm thử chủ động an toàn và hợp nhất danh mục 5 cấp độ nguồn hiển thị.
 3. **`WiredScreen.Capture` *(Mới — Task 04A)***:
    - `DxgiDesktopDuplicationCapture`: Thu hình màn hình vật lý/ảo qua Direct3D 11 + `IDXGIOutput1::DuplicateOutput`, xử lý `DXGI_ERROR_WAIT_TIMEOUT` (nghỉ khi màn hình tĩnh), tự phục hồi `DXGI_ERROR_ACCESS_LOST`, xử lý đúng `RowPitch` và giải phóng sạch COM resources.
    - `Win32WindowCapture`: Thu hình trực tiếp cửa sổ thử nghiệm Windows thực tế (`HWND`) bằng `PW_RENDERFULLCONTENT` không dính dữ liệu công việc.

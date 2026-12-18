@@ -24,8 +24,10 @@
 
 ---
 
-## 3. Tương thích Màn hình Mở rộng Ảo (Virtual Display)
+## 3. Tương thích Màn hình Mở rộng Thứ Ba — Level 5 (Extend Display)
 
-- **Driver đề xuất**: `VirtualDrivers/Virtual-Display-Driver` (`MttVDD`, MIT License, Microsoft `IddCx` UMDF2, đã ký số không cần tắt Secure Boot).
-- **Trên máy công ty (Office)**: Tôn trọng chính sách không cài driver hệ thống -> dùng `TestPatternProvider`, `Win32WindowCapture` (`SyntheticTestWindow`) hoặc màn hình phụ vật lý có sẵn (`DISPLAY1: 1920x1200`) qua `ExistingDisplayProvider` + `DxgiDesktopDuplicationCapture`.
-- **Trên PC ở nhà (Home RTX 4060)**: Cài đặt `MttVDD` với cấu hình `1340 x 800 @ 60 Hz` do `VirtualDisplayProvider.GenerateTabA9VddSettingsXml()` sinh sẵn, hoặc dùng dự phòng **HDMI/DP Dummy Plug**.
+- **Phiên bản Driver đã khóa**: `VirtualDrivers/Virtual-Display-Driver` tag **`26.12.3`** (commit `baae153a41ab5f2fae47a29268456116ecc12599`, gói `VirtualDisplayDriver-x64.Driver.Only.zip`, ký bởi `SignPath Foundation`, không cần tắt Secure Boot).
+- **Trên máy công ty (Office — 2 màn hình vật lý)**: Phán quyết bảo mật **`REJECTED`** cho việc cài đặt `MttVDD` `26.12.3`. Đã nghiệm thu hoàn chỉnh Level 1, 2, 3 (Mirror màn chính) và Level 4 (Mirror màn phụ vật lý).
+- **Trên PC cá nhân ở nhà (Home RTX 4060 — 2 màn hình vật lý + Galaxy Tab A9)**:
+  - **Phương án 1 (`APPROVE WITH CONDITIONS`)**: Cài thủ công gói offline `Driver.Only` `26.12.3` sau khi xác minh qua `verify-vdd-package.ps1` và chụp snapshot 2 màn hình vật lý qua `recover-display.ps1 -SaveSnapshot`, dùng `vdd_settings.xml` tối giản 4 mode SDR @ `60 Hz` (`1340x800`, `1280x800`, `1280x720`, `1920x1080`, tắt Named Pipe log & tắt D3D12SwapChain).
+  - **Phương án 2 (Phần cứng — Không cần driver bên thứ ba)**: Cắm **HDMI / DisplayPort Dummy Plug** vào cổng trống thứ 3 trên card RTX 4060 để tận dụng trực tiếp driver NVIDIA WHQL chính hãng và `ExistingDisplayProvider` (Level 4).

@@ -2,7 +2,9 @@
 
 **WiredScreen** là giải pháp phần mềm cá nhân biến máy tính bảng Android thành **màn hình mở rộng độc lập (Extend Display)** cho máy tính Windows thông qua **một sợi cáp USB Type-C duy nhất**, hoạt động **100% offline** với mã hóa/giải mã phần cứng H.264 độ trễ thấp.
 
-> **Trạng thái hiện tại (`v0.2.0` — Task 02 + 03 + 04A):** Đã truyền và hiển thị thành công hình ảnh H.264 thời gian thực (`30 FPS` & `60 FPS`) từ Windows sang **Samsung Galaxy Tab S9 FE** qua cáp USB (`AMDh264Encoder` Hardware -> `127.0.0.1:38451` ADB USB -> `c2.exynos.h264.decoder` Hardware -> `Fullscreen SurfaceView`). Phần cài đặt Virtual Display Driver (`MttVDD` IddCx) để tạo màn hình mở rộng ảo độc lập đã hoàn tất kiến trúc adapter và sẵn sàng kiểm chứng trên PC cá nhân ở nhà (`RTX 4060 + Galaxy Tab A9`).
+> **Trạng thái hiện tại (`v0.4.0` — Task 04D.1):**
+> - Người dùng đã nghiệm thu thành công trực tiếp trên phần cứng thật cả **4 cấp độ**: **Level 1 (Test Pattern)**, **Level 2 (Cửa sổ Windows thực tế)**, **Level 3 (Mirror màn hình chính Windows)** và **Level 4 (Mirror màn hình phụ vật lý)** ở `30 FPS` & `60 FPS` (`AMDh264Encoder` -> `127.0.0.1:38451` ADB USB -> `c2.exynos.h264.decoder` -> `Fullscreen SurfaceView`).
+> - Đã hoàn tất **khóa phiên bản an toàn (Version Pinning `26.12.3` / commit `baae153a41ab5f2fae47a29268456116ecc12599`)**, công cụ xác minh chữ ký & catalog offline (`verify-vdd-package.ps1`), hệ thống **Display Backup & Recovery** (`recover-display.ps1` chế độ Dry Run mặc định) và bảng sẵn sàng **Level 5 (Extend Display — Màn hình thứ 3)** để triển khai an toàn trên PC cá nhân ở nhà (`Core i5-12400F + RTX 4060 + Galaxy Tab A9`).
 
 ---
 
@@ -11,13 +13,14 @@
 - **Truyền hình ảnh H.264 Phần cứng Trực tiếp qua USB**:
   - Windows tự động phát hiện và sử dụng **NVIDIA NVENC** (trên RTX 4060 ở nhà), **AMD AMF / `AMDh264Encoder`** (trên Ryzen 7 5700G văn phòng), **Intel Quick Sync** hoặc Software Fallback.
   - Android giải mã phần cứng trực tiếp bằng `MediaCodec` (`KEY_LOW_LATENCY`) xuất thẳng lên `SurfaceView` toàn màn hình, giữ nguyên tỷ lệ khung hình, không qua `Bitmap`.
-- **Đa nguồn hiển thị chủ động (Không tự động chụp màn hình khi mở app)**:
-  - **Level 1**: Test Pattern kỹ thuật chuyển động nội bộ (kiểm tra chữ tiếng Việt sáng/tối, bảng màu, đồng hồ ms, 0-disk).
-  - **Level 2**: Cửa sổ thử nghiệm Windows thực tế (`SyntheticTestWindow` — thu riêng cửa sổ bằng `Win32WindowCapture`, an toàn tuyệt đối trên máy công ty).
-  - **Level 3 & 4**: Màn hình vật lý phụ hoặc chính qua **Direct3D 11 + DXGI Desktop Duplication** (chỉ thu khi người dùng chủ động chọn và bấm *Bắt đầu phát hình*).
-  - **Level 5**: Adapter `VirtualDisplayProvider` cho trình điều khiển mã nguồn mở `VirtualDrivers/Virtual-Display-Driver` (`MttVDD` IddCx UMDF2 đã ký số — dành cho PC ở nhà).
-- **100% Offline & An toàn Doanh nghiệp**:
-  - Chỉ giao tiếp qua `127.0.0.1:38451` + `adb -s <serial> reverse`. Không mở cổng LAN, không dùng Wi-Fi, không dùng USB Tethering, không có Cloud/Telemetry.
+- **5 Cấp độ Nguồn Hiển thị Chủ động (Không tự động chụp màn hình khi mở app)**:
+  - **Level 1**: Test Pattern kỹ thuật chuyển động nội bộ (0-disk).
+  - **Level 2**: Cửa sổ thử nghiệm Windows thực tế (`SyntheticTestWindow`).
+  - **Level 3 & 4**: Màn hình chính và màn hình phụ vật lý qua **Direct3D 11 + DXGI Desktop Duplication** kèm ghép con trỏ chuột phần cứng và lọc Bilinear 2x2 sắc nét.
+  - **Level 5**: Tích hợp quản lý an toàn, khóa phiên bản & sao lưu/khôi phục cho `VirtualDrivers/Virtual-Display-Driver` (`26.12.3`, chỉ dùng gói `Driver.Only` offline trên PC ở nhà) hoặc phương án phần cứng **HDMI/DP Dummy Plug** không cần driver bên thứ ba.
+- **100% Offline, Khóa Phiên bản & An toàn Doanh nghiệp**:
+  - Chỉ giao tiếp qua `127.0.0.1:38451` + `adb -s <serial> reverse`.
+  - Không tự tải, không tự cập nhật, không tự cài đặt driver; tách bạch rõ giữa **Xác minh toàn vẹn (`Verification`)** và **Phê duyệt cài đặt (`Approval`)**.
 
 ---
 
@@ -25,62 +28,52 @@
 
 ```text
 WiredScreen/
-├── AGENTS.md                 # Quy tắc bắt buộc dành cho AI Agent & Developer
-├── README.md                 # Hướng dẫn thiết lập, build, phát hình trực tiếp & chuyển máy
-├── CHANGELOG.md              # Lịch sử phiên bản (v0.1.0 -> v0.2.0)
-├── .gitignore                # Loại trừ build cache, APK/EXE, local.properties, dữ liệu nhạy cảm
-├── windows/                  # WiredScreen Host (.NET 8 LTS, WPF, DXGI, Media Foundation)
+├── AGENTS.md                 # Hợp đồng kỹ thuật & chính sách Version Pinning bắt buộc
+├── README.md                 # Hướng dẫn thiết lập, build, phát hình & chuyển sang PC ở nhà
+├── CHANGELOG.md              # Lịch sử phiên bản (v0.1.0 -> v0.4.0)
+├── .gitignore                # Loại trừ build cache, .local/, binary bên thứ ba & snapshot cá nhân
+├── windows/                  # WiredScreen Host (.NET 8 LTS, WPF, DXGI, Media Foundation, CCD)
 │   ├── WiredScreen.sln
 │   ├── WiredScreen.Core/
-│   ├── WiredScreen.Display/
+│   ├── WiredScreen.Display/  # ExistingDisplay + VirtualDisplay + VddPackageVerifier + SnapshotService
 │   ├── WiredScreen.Capture/
 │   ├── WiredScreen.Encoder/
 │   ├── WiredScreen.Transport/
 │   ├── WiredScreen.App/
-│   └── WiredScreen.Tests/
+│   └── WiredScreen.Tests/    # 18 bài kiểm thử tự động xUnit
 ├── android/                  # WiredScreen Client (Kotlin, Compose, MediaCodec, SurfaceView)
-├── shared/                   # Đặc tả giao thức nhị phân v1 (18 message types) & device profiles
-├── drivers/                  # Ghi chú chiến lược Virtual Display Driver (MttVDD IddCx)
-├── scripts/                  # Bộ script PowerShell 5.1+ tự động hóa build/deploy/diagnostics
-├── docs/                     # Bộ tài liệu kiến trúc, giao thức, benchmark thực tế & tiến độ
-└── releases/                 # Thư mục đóng gói phát hành (Task 08)
+├── third-party/              # Metadata khóa phiên bản, SHA256SUMS, LICENSE & tài liệu bảo mật VDD
+│   └── virtual-display-driver/
+├── scripts/                  # Script PowerShell 5.1+ (build, deploy, verify-vdd-package, recover-display)
+└── docs/                     # Tài liệu kiến trúc, giao thức, bảo mật dependency & hướng dẫn PC nhà
 ```
 
 ---
 
-## 3. Cách Build, Cài đặt và Phát hình Trực tiếp (First Live Screen)
-
-### Bước 1: Kiểm tra môi trường & Build
+## 3. Cách Build, Kiểm tra Toàn vẹn và Chạy Ứng dụng
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\setup\check-environment.ps1
-powershell -ExecutionPolicy Bypass -File .\scripts\build\build-windows.ps1
-powershell -ExecutionPolicy Bypass -File .\scripts\build\build-android.ps1 -RunUnitTests
+# 1. Kiểm tra môi trường & Build + chạy 18 bài Unit Test trên Windows
+powershell -ExecutionPolicy Bypass -File "scripts\setup\check-environment.ps1"
+powershell -ExecutionPolicy Bypass -File "scripts\build\build-windows.ps1"
+
+# 2. Xác minh tính toàn vẹn gói Virtual Display Driver 26.12.3 offline (chỉ đọc)
+powershell -ExecutionPolicy Bypass -File "scripts\diagnostics\verify-vdd-package.ps1"
+
+# 3. Lưu Snapshot 2 màn hình vật lý & kiểm tra khôi phục ở chế độ Dry Run (an toàn 100%)
+powershell -ExecutionPolicy Bypass -File "scripts\recovery\recover-display.ps1" -SaveSnapshot
+powershell -ExecutionPolicy Bypass -File "scripts\recovery\recover-display.ps1"
+
+# 4. Mở ứng dụng WiredScreen Host trên Windows
+powershell -ExecutionPolicy Bypass -File "scripts\build\run-windows.ps1"
 ```
-
-### Bước 2: Cài APK lên máy tính bảng Samsung Galaxy Tab
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\deploy\deploy-android.ps1 -LaunchApp
-```
-
-### Bước 3: Kết nối USB và Phát hình Trực tiếp
-
-1. Chạy ứng dụng Windows Host:
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\scripts\build\run-windows.ps1
-   ```
-2. Chọn máy tính bảng trong mục **Thiết bị USB** và bấm **`1. Kết nối USB (Connect)`**. Chờ trạng thái chuyển sang **`Đã kết nối — Sẵn sàng phát hình (Connected)`**.
-3. Chọn **Nguồn hình ảnh** (ví dụ: *Test Pattern*, *Cửa sổ Windows thực tế*, hoặc *Màn hình phụ DISPLAY1*), chọn **Độ phân giải** (`1340 x 800`), **FPS** (`30 FPS` hoặc `60 FPS`), **Bitrate** (`15 Mbps`), **Encoder** (`Auto Hardware`).
-4. Bấm **`2. Bắt đầu phát hình (Start Streaming)`**:
-   - Máy tính bảng tự động chuyển sang chế độ **toàn màn hình ẩn thanh điều hướng** và hiển thị hình ảnh trực tiếp từ Windows.
-   - Trên máy tính bảng, chạm nút nhỏ **`≡`** ở góc trên phải nếu muốn bật **Thông số hiệu năng (Performance Overlay)** hoặc ngắt kết nối.
-5. Bấm **`Dừng phát hình (Stop Streaming)`** trên PC bất cứ lúc nào để dừng thu hình, giải phóng bộ mã hóa/giải mã và xóa sạch khung hình trên tablet.
 
 ---
 
 ## 4. Chuyển Dự án sang Máy tính Ở nhà (RTX 4060 + Galaxy Tab A9)
 
-1. `git clone` hoặc chép thư mục dự án sang PC ở nhà (cài sẵn `.NET 8.0 LTS SDK`, `JDK 17`, `Android SDK Platform 34 + Platform-Tools`).
-2. Không cần chỉnh sửa bất kỳ đường dẫn nào trong mã nguồn: chạy `build-windows.ps1` và `build-android.ps1` để biên dịch lại sạch sẽ; hệ thống tự động ưu tiên **NVIDIA NVENC** trên card **RTX 4060**.
-3. Để kích hoạt **Extend Display độc lập** khi PC ở nhà chỉ có 1 màn hình vật lý, xem hướng dẫn cài đặt `VirtualDrivers/Virtual-Display-Driver` (`MttVDD` đã ký số) với cấu hình `1340 x 800 @ 60 Hz` trong [docs/DRIVER_STRATEGY.md](docs/DRIVER_STRATEGY.md).
+Xem hướng dẫn chi tiết từng bước (bao gồm cách mang theo gói `VirtualDisplayDriver-x64.Driver.Only.zip` offline mà không cần clone lại repo bên thứ ba, quy trình chụp snapshot 2 màn hình vật lý và so sánh với phương án HDMI/DP Dummy Plug) tại:
+- [docs/HOME_PC_SETUP.md](docs/HOME_PC_SETUP.md)
+- [docs/VIRTUAL_DISPLAY_SETUP.md](docs/VIRTUAL_DISPLAY_SETUP.md)
+- [docs/DEPENDENCY_SECURITY.md](docs/DEPENDENCY_SECURITY.md)
+- [docs/DISPLAY_RECOVERY.md](docs/DISPLAY_RECOVERY.md)

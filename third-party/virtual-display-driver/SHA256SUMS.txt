@@ -1,0 +1,34 @@
+# ==============================================================================
+# WIREDSCREEN — BẢNG BĂM SHA-256 ĐÃ KHÓA CHO VIRTUAL DISPLAY DRIVER 26.12.3
+# ==============================================================================
+# Repository nguồn : https://github.com/VirtualDrivers/Virtual-Display-Driver
+# Tag đã khóa      : 26.12.3
+# Full Commit SHA  : baae153a41ab5f2fae47a29268456116ecc12599
+# Ngày kiểm chứng  : 2026-12-18
+#
+# PHÂN BIỆT RÕ NGUỒN GỐC CHECKSUM:
+# 1. Nhà phát hành KHÔNG đính kèm tệp chữ ký GPG/SHA256SUMS.asc độc lập trong
+#    danh sách release assets.
+# 2. GitHub Releases REST API công bố trường metadata `assets[].digest` cho gói
+#    `VirtualDisplayDriver-x64.Driver.Only.zip` (189,381 bytes) là:
+#    sha256:9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066
+# 3. Các giá trị bên dưới được tính toán cục bộ bằng SHA-256 trên tệp tải về
+#    từ URL release chính thức và đối chiếu khớp 100% với `assets[].digest`
+#    cũng như băm thành viên bên trong danh mục chữ ký số `MttVDD.cat`
+#    (ký bởi SignPath Foundation, Thumbprint 3CF8CF26D8BA266C3A483AB7D26D4A818E317D76).
+# ==============================================================================
+
+# [A] Gói nén Driver-Only (x64) lưu tại .local/vendor/virtual-display-driver/26.12.3/package/
+9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066 *VirtualDisplayDriver-x64.Driver.Only.zip
+
+# [B] Các tệp thành phần sau khi giải nén nguyên bản (Raw File SHA-256)
+ee3501e3120210e16cf198b57cac55b23f4ad41a58f597199d99c47d6a5f5ac8 *extracted/MttVDD.cat
+b0e39e6ea01171f1dca7b047d09100400f40883ce6a4fe1b37eb80ac095d7828 *extracted/MttVDD.dll
+2cb2bbf71a3174bc37e5e12be245eb8b767b6b3aac0ab2b36da55ccc61f943b9 *extracted/MttVDD.inf
+f2d9d56cb62ab7f406b47b0c351aebe8b22486e7567953d591f69d439e03a535 *extracted/vdd_settings.xml
+
+# [C] Băm Authenticode Catalog (CryptCATAdminCalcHashFromFileHandle2 — khớp MttVDD.cat)
+# PE Authenticode SHA-256 của MttVDD.dll trong MttVDD.cat:
+#   a43bd31dae0adb8353bda999fd6f6d2f9c6d9c8c2919c1d9437121282abe667a
+# Catalog SHA-256 của MttVDD.inf trong MttVDD.cat:
+#   2cb2bbf71a3174bc37e5e12be245eb8b767b6b3aac0ab2b36da55ccc61f943b9

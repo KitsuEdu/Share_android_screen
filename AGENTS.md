@@ -25,6 +25,22 @@ Tài liệu này là hợp đồng kỹ thuật bắt buộc cho mọi AI Agent 
   - **Không** chạy `adb reverse --remove-all` (chỉ gỡ đúng cổng `tcp:38451` do WiredScreen tạo).
 - **Bảo mật thông tin trong Git**:
   - Không ghi serial thiết bị đầy đủ, tên user Windows, đường dẫn thư mục cá nhân (`C:\Users\...`), IP nội bộ, keystore hoặc thông tin nhạy cảm vào code và tài liệu được commit vào Git.
+  - Không bao giờ commit thư mục `.local/`, driver binary (`.dll`, `.sys`, `.cat`), tệp `.zip`, installer `.exe` của bên thứ ba, source snapshot của repository ngoài hoặc tệp `*.display-snapshot.json` cá nhân.
+
+---
+
+## 2B. Chính sách Bảo mật Dependency & Khóa Phiên bản (Version Pinning)
+
+Chính sách này áp dụng bắt buộc cho Virtual Display Driver và các dependency của dự án (không can thiệp vào cơ chế cập nhật bảo mật hợp lệ của Windows hoặc chính sách quản trị hệ thống):
+
+- **Không tự động cập nhật Virtual Display Driver**, không tự động lấy `latest release`, không tự động pull source upstream.
+- **Không tự động thay đổi `third-party/virtual-display-driver/VERSION.lock.json`** và không tự động thay thế mã băm SHA-256 đã được khóa/phê duyệt.
+- **Không tự động chạy installer bên thứ ba**, không tự động cài driver, không tự động tải driver khi ứng dụng khởi chạy và không tích hợp Auto Update.
+- **Không thay đổi cơ chế bảo mật Windows** (Secure Boot, Test Signing, Defender, Firewall).
+- **Luôn kiểm tra chữ ký số (Authenticode + Catalog membership) và checksum SHA-256** qua `scripts/diagnostics/verify-vdd-package.ps1` và `VddPackageVerifier` trước mọi bước chuẩn bị.
+- **Phân biệt rạch ròi giữa Xác minh (`Verification`) và Phê duyệt (`Approval`)**: Gói khớp hash/chữ ký nhưng `"installationApproved": false` vẫn ở trạng thái `REVIEW_REQUIRED` và không được phép cài đặt.
+- **Không sử dụng kênh Named Pipe chưa được phê duyệt an toàn** (như `\\.\pipe\MTTVirtualDisplayPipe` có SDDL `D:(A;;GA;;;WD)` mở quyền Everyone trong bản `26.12.3`).
+- **Mọi phiên bản driver mới đều phải được đánh giá bảo mật lại từ đầu**; giữ nguyên phiên bản đã phê duyệt cho tới khi người dùng có quyết định thay đổi rõ ràng.
 
 ---
 

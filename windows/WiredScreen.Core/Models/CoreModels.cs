@@ -72,13 +72,117 @@ public sealed record DisplaySourceDescriptor(
         : $"{DisplayName} — [Chưa khả dụng: {StatusReason}]";
 }
 
+public enum VddPackageVerificationResult
+{
+    Verified,
+    HashMismatch,
+    SignatureInvalid,
+    SignatureUnknown,
+    CatalogNotVerified,
+    VersionMismatch,
+    PackageMissing,
+    ReviewRequired
+}
+
+public enum Level5ReadinessState
+{
+    DriverNotInstalled,
+    PackageNotVerified,
+    PackageIntegrityVerified,
+    InstallationNotApproved,
+    DriverIncompatible,
+    DriverInstalled,
+    ReadyToCreateDisplay,
+    VirtualDisplayActive,
+    ConfigurationError,
+    RecoveryRequired
+}
+
+public sealed record VddPackageVerificationReport(
+    VddPackageVerificationResult Classification,
+    string PinnedVersion,
+    string PinnedCommit,
+    string ExpectedPackageName,
+    string ExpectedSha256,
+    string? ActualSha256,
+    string? InfDriverVersion,
+    string? Publisher,
+    string? CertificateThumbprint,
+    bool PackageExists,
+    bool Sha256Matched,
+    bool SignatureValid,
+    bool CatalogVerified,
+    bool InstallationApproved,
+    bool NamedPipeControlApproved,
+    string Reason,
+    IReadOnlyList<string> KnownIssues,
+    IReadOnlyList<string> RequiredConditions);
+
 public sealed record VirtualDriverStatus(
     bool IsDriverInstalled,
     bool IsControlPipeReachable,
     string DriverProjectName,
     string VerificationStatus,
     string ConfigFilePath,
-    string Notes);
+    string Notes,
+    string PinnedVersion = "26.12.3",
+    string? InstalledDriverVersion = null,
+    string? PnpDeviceStatus = null,
+    string? PnpDeviceInstanceId = null,
+    int ActiveVirtualDisplayCount = 0,
+    Level5ReadinessState ReadinessState = Level5ReadinessState.DriverNotInstalled,
+    string ReadinessStateDisplayText = "Chưa có driver",
+    VddPackageVerificationResult PackageVerification = VddPackageVerificationResult.PackageMissing,
+    bool InstallationApproved = false,
+    IReadOnlyList<string>? UnmetConditions = null);
+
+public sealed record DisplayTopologyPathSnapshot(
+    string GdiDeviceName,
+    string MonitorDevicePath,
+    string AdapterDevicePath,
+    string MonitorFriendlyName,
+    long AdapterLuid,
+    uint SourceId,
+    uint TargetId,
+    bool IsPrimary,
+    bool IsVirtualDisplay,
+    bool IsManagedByWiredScreen,
+    int PositionX,
+    int PositionY,
+    int Width,
+    int Height,
+    double RefreshRateHz,
+    DisplayOrientationKind Orientation,
+    int DpiScalePercent);
+
+public sealed record DisplayTopologySnapshot(
+    string SchemaVersion,
+    string MachineFingerprintSha256,
+    DateTimeOffset CapturedAtUtc,
+    string TopologyKind,
+    int TotalActiveDisplayCount,
+    int PhysicalDisplayCount,
+    int VirtualDisplayCount,
+    string PrimaryGdiDeviceName,
+    IReadOnlyList<DisplayTopologyPathSnapshot> Displays);
+
+public sealed record DisplayTopologyComparisonResult(
+    bool IsSameMachine,
+    bool PhysicalTopologyIntact,
+    bool PrimaryDisplayUnchanged,
+    bool HasOrphanVirtualDisplay,
+    int SnapshotPhysicalCount,
+    int CurrentPhysicalCount,
+    int CurrentVirtualCount,
+    IReadOnlyList<string> Differences,
+    IReadOnlyList<DisplayTopologyPathSnapshot> OrphanVirtualDisplays);
+
+public sealed record DisplayOperationResult(
+    bool Succeeded,
+    bool WasDryRun,
+    string StatusCode,
+    string Message,
+    IReadOnlyList<string> PlannedActions);
 
 public sealed record EncoderSelectionOption(
     string Id,

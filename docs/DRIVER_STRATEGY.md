@@ -1,69 +1,41 @@
-# Chiến lược và Đánh giá Virtual Display Driver (DRIVER_STRATEGY)
+# Chiến lược và Quản lý An toàn Virtual Display Driver (DRIVER_STRATEGY)
 
-> **Trạng thái trên Máy văn phòng (Environment A):** Đã hoàn tất đánh giá nguồn chính thức và hiện thực hóa đầy đủ adapter `VirtualDisplayProvider` trong module `WiredScreen.Display`. Tuân thủ nghiêm nguyên tắc an toàn doanh nghiệp: **KHÔNG cài đặt driver hệ thống trên máy công ty**, đánh dấu trạng thái thực tế là **`UNVERIFIED (PENDING HOME TEST)`**.
+> **Trạng thái hiện tại (`v0.4.0` — Task 04D.1):** Đã hoàn tất kiểm toán mã nguồn tại commit cố định, khóa phiên bản (`Version Pinning`), xác minh chữ ký số & catalog, loại bỏ kênh Named Pipe không an toàn, xây dựng hệ thống sao lưu/khôi phục màn hình (Dry Run mặc định) và chuẩn bị phương án thay thế bằng phần cứng **HDMI/DP Dummy Plug**. **TUYỆT ĐỐI KHÔNG cài đặt driver trên máy công ty (`REJECTED`)**; chỉ cho phép triển khai thủ công có điều kiện trên PC cá nhân ở nhà (`APPROVE WITH CONDITIONS`).
 
 ---
 
-## 1. Giải pháp Đề xuất Chính thức: `VirtualDrivers/Virtual-Display-Driver` (MttVDD)
+## 1. Thông số Phiên bản Đã Khóa Cố định (`VERSION.lock.json`)
 
-Sau khi đối chiếu các yêu cầu kỹ thuật của Windows 11 (Secure Boot bật, không dùng Test Signing Mode, hỗ trợ độ phân giải lẻ `1340 x 800 @ 60 Hz` của Samsung Galaxy Tab A9, có thể điều khiển động từ C# và tương thích DXGI Desktop Duplication), giải pháp tốt nhất được chọn là:
-
-| Hạng mục đánh giá | Thông tin kỹ thuật xác thực |
+| Hạng mục | Giá trị khóa đã kiểm chứng thực tế |
 |---|---|
-| **Tên dự án** | **Virtual Display Driver (VDD / MttVDD)** — thuộc tổ chức **VirtualDrivers** (MikeTheTech & zjoasan) |
-| **Repository chính thức** | `https://github.com/VirtualDrivers/Virtual-Display-Driver` |
-| **Phiên bản đối chiếu** | Nhánh phát hành `v24.12.x` – `v26.x` (kèm `Virtual Driver Control 2.0.x`, nền tảng **Microsoft IddCx 1.4+ / UMDF 2**) |
-| **Giấy phép (License)** | **MIT License** (Mã nguồn mở rõ ràng, cho phép sử dụng cá nhân và tích hợp phần mềm tự do) |
-| **Chữ ký số & Secure Boot** | Các bản release chính thức được ký số hợp lệ (thông qua **SignPath.io Foundation** / chứng thư tin cậy trên Windows 10/11 x64). **Không yêu cầu tắt Secure Boot** và **không cần bật Windows Test Signing Mode**. |
-| **Hỗ trợ `1340 x 800 @ 60 Hz`** | **Có**. Khai báo trực tiếp thẻ `<resolution><width>1340</width><height>800</height><refresh_rate>60</refresh_rate></resolution>` trong `C:\VirtualDisplayDriver\vdd_settings.xml`. |
-| **Khả năng Capture màn hình ảo** | Hoạt động ở tầng WDDM Indirect Display (`IddCx`), xuất hiện như một `IDXGIOutput` chuẩn trên GPU chính (NVIDIA RTX 4060 hoặc AMD Radeon) -> **`DxgiDesktopDuplicationCapture` của WiredScreen thu hình trực tiếp không cần sửa đổi**. |
+| **Dự án nguồn** | `https://github.com/VirtualDrivers/Virtual-Display-Driver` (`MttVDD`, MIT License) |
+| **Tag & INF DriverVer** | **`26.12.3`** (`DriverVer = 12/03/2026,26.12.3.103`, Hardware ID: `Root\MttVDD` / `MttVDD`) |
+| **Full Commit SHA** | **`baae153a41ab5f2fae47a29268456116ecc12599`** |
+| **Gói sử dụng duy nhất** | `VirtualDisplayDriver-x64.Driver.Only.zip` (`189,381` bytes — không cài `VirtualDriverControl`, không cài `VirtualAudioDriver`) |
+| **SHA-256 gói nén** | `9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066` (khớp 100% file tải về & GitHub Releases API `digest`) |
+| **Chữ ký số & Catalog** | **Valid Authenticode** (`CN=SignPath Foundation`, Issuer `GlobalSign GCC R45 CodeSigning CA 2020`, Thumbprint `3CF8CF26D8BA266C3A483AB7D26D4A818E317D76`). `MttVDD.cat` xác thực khớp PE SHA-256 của `MttVDD.dll` và File SHA-256 của `MttVDD.inf`. |
+| **Trạng thái WHQL** | `NOT_WHQL_ATTESTED` (UMDF 2 user-mode driver chạy trong `WUDFHost.exe`, tải hợp lệ khi bật Secure Boot) |
+| **Cờ phê duyệt mặc định** | `"installationApproved": false`, `"automaticUpdate": false`, `"automaticDownload": false`, `"namedPipeControlApproved": false` |
 
 ---
 
-## 2. Quy trình Kiểm tra Chữ ký, Cài đặt và Gỡ cài đặt (Dành cho PC ở nhà — Environment B)
+## 2. Phát hiện Kiểm toán Bảo mật & Biện pháp Kiểm soát Kỷ luật
 
-### 2.1. Kiểm tra chữ ký số trước khi cài đặt
-Trước khi cài bất kỳ gói driver nào tải từ trang GitHub Releases chính thức của `VirtualDrivers/Virtual-Display-Driver`, chạy lệnh PowerShell sau để xác minh chữ ký số hợp lệ (`Status == Valid`):
-
-```powershell
-Get-AuthenticodeSignature "C:\VirtualDisplayDriver\MttVDD.cat" | Format-List Status, StatusMessage, SignerCertificate
-```
-
-### 2.2. Phương thức cài đặt (Chỉ thực hiện trên PC cá nhân ở nhà với quyền Admin)
-- **Cách 1 (Khuyên dùng — Qua WinGet hoặc bộ cài chính thức)**:
-  ```powershell
-  winget install --id=VirtualDrivers.Virtual-Display-Driver -e
-  ```
-- **Cách 2 (Cài gói Driver-Only sạch qua `nefconw` / `pnputil`)**:
-  1. Đặt tệp cấu hình `C:\VirtualDisplayDriver\vdd_settings.xml` (được tạo tự động bởi `VirtualDisplayProvider.GenerateTabA9VddSettingsXml()`).
-  2. Nạp gói INF vào Driver Store và tạo node thiết bị ảo:
-     ```powershell
-     pnputil /add-driver "C:\VirtualDisplayDriver\MttVDD.inf" /install
-     # Hoặc dùng công cụ đi kèm của gói release (nefconw.exe --create-device-node ... --install-driver)
-     ```
-
-### 2.3. Phương thức gỡ cài đặt sạch sẽ
-1. Đưa số lượng màn hình ảo về `0` hoặc gỡ thiết bị trong Device Manager (`Display adapters -> Virtual Display Driver`).
-2. Xóa gói driver khỏi Windows Driver Store:
-   ```powershell
-   pnputil /enum-drivers | Select-String -Context 2,4 "MttVDD"
-   pnputil /delete-driver oemXX.inf /uninstall /force
-   ```
-3. Xóa thư mục cấu hình `C:\VirtualDisplayDriver`. Toàn bộ hệ thống trở về nguyên trạng 100%.
+1. **Vô hiệu hóa Kênh Điều khiển Named Pipe `MTTVirtualDisplayPipe`**:
+   - Kiểm tra trực tiếp `MttVDD/Driver.cpp` (dòng `2399`) tại commit `baae153` xác nhận driver khởi tạo Named Pipe với SDDL `D:(A;;GA;;;WD)` cấp quyền `Generic All` cho `Everyone`, trong khi các lệnh `SETDISPLAYCOUNT`, `SETGPU`, `ReloadDriver` không kiểm tra quyền Administrator.
+   - Do đó, `VirtualDisplayProvider.cs` **đã gỡ bỏ hoàn toàn mọi kết nối tới `MTTVirtualDisplayPipe`**, tắt `<SendLogsThroughPipe>false</SendLogsThroughPipe>` trong XML mẫu và chỉ sử dụng API chuẩn của Windows (`SetupAPI`, `CfgMgr32`, `QueryDisplayConfig`, `ChangeDisplaySettingsEx`).
+2. **Giảm thiểu Rủi ro Watchdog (`Issue #531` / `e0fc5ef`) và Giới hạn Mode (`99ff2c3`)**:
+   - Hai commit sửa lỗi `e0fc5ef` và `99ff2c3` được đẩy lên upstream sau thời điểm đóng gói bản `26.12.3` vài giờ và chưa có bản release ký số mới hơn.
+   - Khi dùng gói đã ký `26.12.3` trên PC cá nhân ở nhà, bắt buộc tuân thủ:
+     - Dùng `vdd_settings.xml` tối giản do `VirtualDisplayProvider.GenerateTabA9VddSettingsXml()` sinh ra (chỉ 1 màn hình ảo, 1 tần số `60 Hz`, 4 độ phân giải SDR: `1340x800`, `1280x800`, `1280x720`, `1920x1080`, `D3D12SwapChain = false`).
+     - Chỉ dùng chế độ **Extend Desktop** bên cạnh 2 màn hình vật lý; **cấm chuyển sang chế độ chỉ hiển thị màn hình ảo (*Second screen only*)**.
+     - Bắt buộc chụp Snapshot 2 màn hình vật lý bằng `recover-display.ps1 -SaveSnapshot` trước khi cài.
 
 ---
 
-## 3. Cơ chế Điều khiển từ Ứng dụng Windows (`WiredScreen.Display`)
+## 3. Phương án Thay thế Bằng Phần cứng: HDMI / DisplayPort Dummy Plug
 
-Module [VirtualDisplayProvider.cs](../windows/WiredScreen.Display/VirtualDisplayProvider.cs) đã triển khai sẵn 3 chức năng thực tế:
-
-1. **`InspectDriverStatus()`**: Kiểm tra sự hiện diện thực tế của `C:\VirtualDisplayDriver\vdd_settings.xml` và Named Pipe `\\.\pipe\MTTVirtualDisplayPipe`. Nếu chưa cài (như trên máy công ty hiện tại), báo rõ trạng thái `UNVERIFIED` và khóa mục chọn màn hình ảo kèm lý do minh bạch trên giao diện.
-2. **`GenerateTabA9VddSettingsXml()`**: Sinh cấu hình XML chuẩn chứa sẵn độ phân giải `1340 x 800 @ 60 Hz` (Galaxy Tab A9), `1280 x 800 @ 60 Hz`, `1920 x 1200 @ 60 Hz` và `2304 x 1440 @ 60 Hz` (Galaxy Tab S9 FE) kèm `HardwareCursor = true`.
-3. **`TrySendPipeCommandAsync(command)`**: Giao tiếp bất đồng bộ qua Named Pipe `\\.\pipe\MTTVirtualDisplayPipe` để gửi lệnh điều khiển động (`setmonitorcount 1`, `reload`, hoặc `setmonitorcount 0` khi ngắt kết nối để Windows tự động thu hồi mọi cửa sổ đang nằm trên tablet về lại màn hình chính).
-
----
-
-## 4. Rủi ro Tương thích & Phương án Dự phòng
-
-- **Rủi ro**: Một số trò chơi có Anti-Cheat cấp nhân hoặc trình phát DRM (`ProtectedContent`) có thể từ chối chạy khi phát hiện adapter `IddCx`, hoặc Windows giữ nhớ vị trí cửa sổ cũ trên màn hình ảo nếu rút cáp đột ngột mà không gỡ màn hình ảo.
-- **Giảm thiểu**: Tự động gửi lệnh tắt màn hình ảo khi ngắt kết nối USB; đồng thời luôn giữ phương án dự phòng phần cứng **HDMI / DisplayPort Dummy Plug (~70.000 VNĐ)** cắm vào cổng dư của card **RTX 4060** ở nhà (hoạt động với `ExistingDisplayProvider` + `DxgiDesktopDuplicationCapture` mà không cần cài bất kỳ phần mềm driver nào).
+Trên PC ở nhà dùng card rời **NVIDIA GeForce RTX 4060** (có 4 cổng xuất hình, hiện mới cắm 2 màn hình vật lý -> còn trống 2 cổng):
+- Có thể cắm một **HDMI hoặc DisplayPort Dummy Plug** vào cổng trống thứ 3 để driver NVIDIA WHQL chính hãng tạo màn hình mở rộng độc lập thứ 3.
+- **Ưu điểm vượt trội**: Không cần cài bất kỳ Virtual Display Driver bên thứ ba nào; `WiredScreen` tái sử dụng trực tiếp `ExistingDisplayProvider` + `DxgiDesktopDuplicationCapture` (cơ chế Level 4 đã được người dùng nghiệm thu thành công) và truyền qua cáp USB sang Galaxy Tab A9.
+- Chi tiết so sánh và hướng dẫn thiết lập xem tại [docs/VIRTUAL_DISPLAY_SETUP.md](VIRTUAL_DISPLAY_SETUP.md) và [docs/HOME_PC_SETUP.md](HOME_PC_SETUP.md).

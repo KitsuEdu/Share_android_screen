@@ -1,5 +1,7 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Windows;
@@ -97,6 +99,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private string _hostPerfStatsText = "Host: — FPS | Capture/Encode: — ms | Bitrate: — Mbps | Queue: 0 | CPU/RAM: —";
     private string _clientPerfStatsText = "Android: Chưa nhận luồng video";
     private string _virtualDriverStatusText = "Đang kiểm tra trạng thái Virtual Display Driver...";
+    private string _level5ReadinessBadgeText = "Chưa có driver";
+    private string _level5DetailsText = "Đang kiểm tra gói khóa phiên bản 26.12.3...";
     private string _logText = string.Empty;
     private bool _isBusy;
     private HardwareDiagnosticsReport? _lastHwReport;
@@ -150,6 +154,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     public RelayCommand StopStreamingCommand { get; }
     public RelayCommand DiagnosticsCommand { get; }
     public RelayCommand PingTestCommand { get; }
+    public RelayCommand VerifyVddPackageCommand { get; }
+    public RelayCommand SaveDisplaySnapshotCommand { get; }
+    public RelayCommand DryRunDisplayRecoveryCommand { get; }
+    public RelayCommand OpenLevel5SetupGuideCommand { get; }
     public RelayCommand ClearLogsCommand { get; }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -265,6 +273,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         StopStreamingCommand = new RelayCommand(StopStreamingUserAsync, () => _streamingCoordinator.IsStreaming && !IsBusy);
         DiagnosticsCommand = new RelayCommand(RunDiagnosticsAndBenchmarkAsync, () => !IsBusy && !_streamingCoordinator.IsStreaming);
         PingTestCommand = new RelayCommand(RunQuickPingAsync, () => _transport.IsClientAuthenticated && !IsBusy);
+        VerifyVddPackageCommand = new RelayCommand(RunVddVerificationAsync, () => !IsBusy);
+        SaveDisplaySnapshotCommand = new RelayCommand(SaveBaselineDisplaySnapshotAsync, () => !IsBusy);
+        DryRunDisplayRecoveryCommand = new RelayCommand(RunDryRunDisplayRecoveryAsync, () => !IsBusy);
+        OpenLevel5SetupGuideCommand = new RelayCommand(OpenLevel5SetupGuideAsync, () => !IsBusy);
         ClearLogsCommand = new RelayCommand(() =>
         {
             _logRing.Clear();
@@ -423,6 +435,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     public string HostPerfStatsText { get => _hostPerfStatsText; private set { _hostPerfStatsText = value; OnPropertyChanged(); } }
     public string ClientPerfStatsText { get => _clientPerfStatsText; private set { _clientPerfStatsText = value; OnPropertyChanged(); } }
     public string VirtualDriverStatusText { get => _virtualDriverStatusText; private set { _virtualDriverStatusText = value; OnPropertyChanged(); } }
+    public string Level5ReadinessBadgeText { get => _level5ReadinessBadgeText; private set { _level5ReadinessBadgeText = value; OnPropertyChanged(); } }
+    public string Level5DetailsText { get => _level5DetailsText; private set { _level5DetailsText = value; OnPropertyChanged(); } }
     public string LogText { get => _logText; private set { _logText = value; OnPropertyChanged(); } }
 
     public async Task InitializeAsync(bool autoConnectUsb = false)
@@ -506,7 +520,16 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
 
         VirtualDriverStatus vdd = _displayCatalog.VirtualProvider.InspectDriverStatus();
-        VirtualDriverStatusText = $"{vdd.DriverProjectName}: {vdd.VerificationStatus}";
+        VirtualDriverStatusText = vdd.VerificationStatus;
+        Level5ReadinessBadgeText = vdd.ReadinessStateDisplayText;
+        if (vdd.UnmetConditions is { Count: > 0 })
+        {
+            Level5DetailsText = $"Phiên bản khóa {vdd.PinnedVersion} | Xác minh gói: {vdd.PackageVerification} | Điều kiện chưa đạt ({vdd.UnmetConditions.Count}): {string.Join(" ; ", vdd.UnmetConditions)}";
+        }
+        else
+        {
+            Level5DetailsText = $"Phiên bản khóa {vdd.PinnedVersion} | Xác minh gói: {vdd.PackageVerification} | Đã đáp ứng đủ điều kiện tạo màn hình thứ 3 (1340x800@60Hz).";
+        }
 
         // Đặt Màn hình chính Windows (Level 3 — xác định động qua hệ thống IsPrimary) làm nguồn chọn mặc định.
         // Tuyệt đối không tự động bắt đầu capture cho tới khi người dùng nhấn Start Streaming.
@@ -875,6 +898,85 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         });
     }
 
+    private Task RunVddVerificationAsync()
+    {
+        return Task.Run(() =>
+        {
+            VddPackageVerificationReport rep = _displayCatalog.VirtualProvider.PackageVerifier.VerifyPackage();
+            RunOnUi(() =>
+            {
+                RefreshDisplaySources();
+                AppendLog($"[Level 5 Verify] Gói khóa {rep.PinnedVersion} ({rep.ExpectedPackageName}) -> {rep.Classification}: {rep.Reason}");
+            });
+        });
+    }
+
+    private Task SaveBaselineDisplaySnapshotAsync()
+    {
+        return Task.Run(() =>
+        {
+            DisplayTopologySnapshot snap = _displayCatalog.VirtualProvider.SnapshotService.CaptureCurrentTopology();
+            string savedPath = _displayCatalog.VirtualProvider.SnapshotService.SaveDisplaySnapshot(snapshotOverride: snap);
+            RunOnUi(() =>
+            {
+                RefreshDisplaySources();
+                AppendLog($"[Snapshot] Đã lưu cấu hình {snap.PhysicalDisplayCount} màn hình vật lý (Primary={snap.PrimaryGdiDeviceName}) tại '{Path.GetFileName(savedPath)}'.");
+            });
+        });
+    }
+
+    private Task RunDryRunDisplayRecoveryAsync()
+    {
+        return Task.Run(() =>
+        {
+            DisplayOperationResult res = _displayCatalog.VirtualProvider.RestoreDisplayConfiguration(dryRun: true);
+            RunOnUi(() =>
+            {
+                AppendLog($"[Recovery Dry-Run] {res.StatusCode}: {res.Message}");
+                foreach (string action in res.PlannedActions)
+                {
+                    AppendLog($"  -> {action}");
+                }
+            });
+        });
+    }
+
+    private Task OpenLevel5SetupGuideAsync()
+    {
+        string? repoRoot = DisplayTopologySnapshotService.TryFindRepoRoot();
+        string[] candidatePaths = repoRoot is not null
+            ? [
+                Path.Combine(repoRoot, "docs", "VIRTUAL_DISPLAY_SETUP.md"),
+                Path.Combine(repoRoot, "third-party", "virtual-display-driver", "INSTALLATION.md")
+              ]
+            : [
+                Path.Combine(AppContext.BaseDirectory, "VIRTUAL_DISPLAY_SETUP.md")
+              ];
+
+        string? existing = candidatePaths.FirstOrDefault(File.Exists);
+        if (existing is null)
+        {
+            AppendLog("Không tìm thấy tệp hướng dẫn cài đặt cục bộ (docs/VIRTUAL_DISPLAY_SETUP.md).");
+            return Task.CompletedTask;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = existing,
+                UseShellExecute = true
+            });
+            AppendLog($"Đã mở tài liệu hướng dẫn cài đặt Level 5 (chỉ đọc, không tự cài đặt): {Path.GetFileName(existing)}");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Không thể mở trình xem tài liệu: {ex.Message}");
+        }
+
+        return Task.CompletedTask;
+    }
+
     private void RefreshCommandStates()
     {
         RefreshDevicesCommand.RaiseCanExecuteChanged();
@@ -886,6 +988,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         StopStreamingCommand.RaiseCanExecuteChanged();
         DiagnosticsCommand.RaiseCanExecuteChanged();
         PingTestCommand.RaiseCanExecuteChanged();
+        VerifyVddPackageCommand.RaiseCanExecuteChanged();
+        SaveDisplaySnapshotCommand.RaiseCanExecuteChanged();
+        DryRunDisplayRecoveryCommand.RaiseCanExecuteChanged();
+        OpenLevel5SetupGuideCommand.RaiseCanExecuteChanged();
     }
 
     private void RunOnUi(Action action)
