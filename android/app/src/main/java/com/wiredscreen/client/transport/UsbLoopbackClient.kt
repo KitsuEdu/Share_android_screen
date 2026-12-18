@@ -1,6 +1,12 @@
 package com.wiredscreen.client.transport
 
+import android.os.Debug
+import android.view.Surface
+import com.wiredscreen.client.decoder.DecoderMetricsSnapshot
+import com.wiredscreen.client.decoder.H264SurfaceDecoder
+import com.wiredscreen.client.decoder.RemoteStreamConfig
 import com.wiredscreen.client.diagnostics.DeviceDiagnosticsSnapshot
+import com.wiredscreen.client.protocol.VideoFrameFlags
 import com.wiredscreen.client.protocol.WireFrame
 import com.wiredscreen.client.protocol.WireMessageType
 import com.wiredscreen.client.protocol.WireProtocol
@@ -17,6 +23,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.IOException
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicLong
@@ -36,6 +43,14 @@ data class ClientSessionTelemetry(
     val sessionId: String = "—",
     val hostDeviceName: String = "Chưa kết nối",
     val activeProfileId: String = "—",
+    val isStreamingVideo: Boolean = false,
+    val streamWidth: Int = 1340,
+    val streamHeight: Int = 800,
+    val streamFps: Int = 30,
+    val hostEncoderName: String = "—",
+    val streamSourceName: String = "—",
+    val decoderMetrics: DecoderMetricsSnapshot = DecoderMetricsSnapshot(),
+    val appMemoryMb: Double = 0.0,
     val lastPingRttMs: Double? = null,
     val packetsReceived: Long = 0L,
     val bytesVerified: Long = 0L,
@@ -50,6 +65,7 @@ class UsbLoopbackClient(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val msgIdCounter = AtomicLong(1L)
     private val writeLock = Any()
+    private var lastKeyframeReqMs: Long = 0L
 
     private val _telemetry = MutableStateFlow(ClientSessionTelemetry())
     val telemetry: StateFlow<ClientSessionTelemetry> = _telemetry.asStateFlow()
@@ -60,12 +76,39 @@ class UsbLoopbackClient(
     @Volatile
     private var activeSocket: Socket? = null
     private var connectionJob: Job? = null
+    private var statsReporterJob: Job? = null
+    private var latestDeviceSnapshotProvider: (() -> DeviceDiagnosticsSnapshot)? = null
+
+    private val videoDecoder = H264SurfaceDecoder(
+        onRequestKeyframe = { reason, lastFrameId ->
+            requestKeyframeFromHost(reason, lastFrameId)
+        },
+        onDecoderError = { code, message ->
+            sendStreamErrorToHost(code, message)
+        },
+        onLog = { msg ->
+            appendLog(msg)
+        }
+    )
+
+    fun attachVideoSurface(surface: Surface) {
+        videoDecoder.attachSurface(surface)
+    }
+
+    fun detachVideoSurface(surface: Surface?) {
+        videoDecoder.detachSurface(surface)
+    }
+
+    fun manualRequestKeyframe() {
+        requestKeyframeFromHost("User requested resync", 0L, throttle = false)
+    }
 
     fun startAutoConnect(snapshotProvider: () -> DeviceDiagnosticsSnapshot) {
+        latestDeviceSnapshotProvider = snapshotProvider
         if (connectionJob?.isActive == true) return
 
         connectionJob = scope.launch {
-            val maxReconnectAttempts = 12
+            val maxReconnectAttempts = 20
             var attempt = 0
 
             while (isActive && attempt < maxReconnectAttempts) {
@@ -73,6 +116,7 @@ class UsbLoopbackClient(
                 updateTelemetry {
                     it.copy(
                         state = ClientConnectionState.WAITING_FOR_USB_TUNNEL,
+                        isStreamingVideo = false,
                         reconnectAttempt = attempt,
                         statusMessage = "Đang dò ADB Reverse Tunnel tại 127.0.0.1:$port (Lần thử $attempt/$maxReconnectAttempts)..."
                     )
@@ -81,21 +125,30 @@ class UsbLoopbackClient(
                 val connectedOnce = runSingleSession(snapshotProvider())
                 if (!isActive) break
 
+                // Đảm bảo xóa sạch decoder & ẩn frame cũ ngay khi phiên vừa rớt
+                videoDecoder.stopAll()
+                updateTelemetry {
+                    it.copy(
+                        isStreamingVideo = false,
+                        statusMessage = "Mất kết nối USB — Đang tự động kết nối lại..."
+                    )
+                }
+
                 if (connectedOnce) {
-                    // Nếu vừa có phiên hợp lệ rồi bị ngắt, reset bộ đếm backoff
                     attempt = 0
                 }
 
-                val backoffMs = min(5000L, 1000L * (1L shl min(attempt, 3)))
-                appendLog("Tạm chờ ${backoffMs}ms trước khi thử kết nối lại qua loopback USB...")
+                val backoffMs = min(4000L, 750L * (1L shl min(attempt, 3)))
                 delay(backoffMs)
             }
 
             if (isActive) {
+                videoDecoder.stopAll()
                 updateTelemetry {
                     it.copy(
                         state = ClientConnectionState.DISCONNECTED,
-                        statusMessage = "Đã tạm dừng tự động dò sau $maxReconnectAttempts lần. Bấm 'Kiểm tra lại kết nối' sau khi mở Host trên PC."
+                        isStreamingVideo = false,
+                        statusMessage = "Đã tạm dừng tự động dò. Bấm 'Kiểm tra lại kết nối' sau khi mở Host trên PC."
                     )
                 }
             }
@@ -104,6 +157,10 @@ class UsbLoopbackClient(
 
     fun stopSession(userInitiated: Boolean = true) {
         scope.launch {
+            statsReporterJob?.cancel()
+            statsReporterJob = null
+            videoDecoder.stopAll()
+
             val sock = activeSocket
             if (userInitiated && sock != null && sock.isConnected && !sock.isClosed) {
                 try {
@@ -126,8 +183,9 @@ class UsbLoopbackClient(
             updateTelemetry {
                 it.copy(
                     state = ClientConnectionState.DISCONNECTED,
+                    isStreamingVideo = false,
                     sessionId = "—",
-                    statusMessage = "Đã ngắt kết nối và giải phóng tài nguyên socket."
+                    statusMessage = "Đã ngắt kết nối và giải phóng MediaCodec & Socket."
                 )
             }
             appendLog("Đã dừng phiên kết nối USB Loopback.")
@@ -153,14 +211,99 @@ class UsbLoopbackClient(
         }
     }
 
+    private fun requestKeyframeFromHost(reason: String, lastFrameId: Long, throttle: Boolean = true) {
+        val now = System.currentTimeMillis()
+        if (throttle && now - lastKeyframeReqMs < 350L) return
+        lastKeyframeReqMs = now
+
+        scope.launch {
+            val sock = activeSocket ?: return@launch
+            if (sock.isClosed || _telemetry.value.state != ClientConnectionState.CONNECTED) return@launch
+            try {
+                val json = JSONObject()
+                    .put("sessionId", _telemetry.value.sessionId)
+                    .put("reason", reason)
+                    .put("lastDecodedFrameId", lastFrameId)
+                synchronized(writeLock) {
+                    WireProtocol.writeJsonFrame(sock.getOutputStream(), WireMessageType.REQUEST_KEYFRAME, nextId(), json)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun sendStreamErrorToHost(code: String, message: String) {
+        scope.launch {
+            val sock = activeSocket ?: return@launch
+            if (sock.isClosed || _telemetry.value.state != ClientConnectionState.CONNECTED) return@launch
+            try {
+                val json = JSONObject()
+                    .put("sessionId", _telemetry.value.sessionId)
+                    .put("code", code)
+                    .put("message", message)
+                    .put("fatal", false)
+                synchronized(writeLock) {
+                    WireProtocol.writeJsonFrame(sock.getOutputStream(), WireMessageType.STREAM_ERROR, nextId(), json)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun startPeriodicStatsReporter(sessionId: String) {
+        statsReporterJob?.cancel()
+        statsReporterJob = scope.launch {
+            while (isActive && _telemetry.value.state == ClientConnectionState.CONNECTED) {
+                delay(1000L)
+                if (!_telemetry.value.isStreamingVideo) continue
+
+                val metrics = videoDecoder.sampleMetrics()
+                val pssMb = (Debug.getPss() / 1024.0)
+                val devSnap = latestDeviceSnapshotProvider?.invoke()
+                val batPct = devSnap?.batteryPercent ?: -1
+                val batTemp = devSnap?.batteryTempCelsius?.toDouble() ?: 0.0
+
+                updateTelemetry {
+                    it.copy(
+                        decoderMetrics = metrics,
+                        appMemoryMb = pssMb
+                    )
+                }
+
+                val sock = activeSocket
+                if (sock != null && !sock.isClosed) {
+                    try {
+                        val statsJson = JSONObject()
+                            .put("sessionId", sessionId)
+                            .put("receivedFps", metrics.receivedFps)
+                            .put("decodedFps", metrics.decodedFps)
+                            .put("renderedFps", metrics.renderedFps)
+                            .put("decoderName", metrics.decoderName)
+                            .put("isHardwareDecoder", metrics.isHardwareDecoder)
+                            .put("averageDecodeMs", metrics.averageDecodeMs)
+                            .put("queueDepth", metrics.queueDepth)
+                            .put("droppedFrames", metrics.droppedFrames)
+                            .put("appMemoryMb", pssMb)
+                            .put("batteryPercent", batPct)
+                            .put("batteryTempCelsius", batTemp)
+
+                        synchronized(writeLock) {
+                            WireProtocol.writeJsonFrame(sock.getOutputStream(), WireMessageType.STREAM_STATS, nextId(), statsJson)
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+    }
+
     private fun runSingleSession(snapshot: DeviceDiagnosticsSnapshot): Boolean {
         var handshakeCompleted = false
         val socket = Socket()
         try {
             socket.tcpNoDelay = true
-            socket.receiveBufferSize = 512 * 1024
-            socket.sendBufferSize = 512 * 1024
-            // Chỉ kết nối duy nhất tới 127.0.0.1 (Loopback qua ADB Reverse Tunnel)
+            socket.receiveBufferSize = 1024 * 1024
+            socket.sendBufferSize = 1024 * 1024
             socket.connect(InetSocketAddress(WireProtocol.LOOPBACK_HOST, port), 2000)
             socket.soTimeout = 0
             activeSocket = socket
@@ -179,7 +322,7 @@ class UsbLoopbackClient(
             val authTag = WireProtocol.computeSessionProofHex(nonceHex, "AndroidClient", "CLIENT_HELLO")
             val helloJson = JSONObject()
                 .put("appName", "WiredScreen Android Client")
-                .put("appVersion", "0.1.0")
+                .put("appVersion", "0.2.0")
                 .put("role", "AndroidClient")
                 .put("protocolId", WireProtocol.PROTOCOL_IDENTIFIER)
                 .put("nonceHex", nonceHex)
@@ -218,12 +361,12 @@ class UsbLoopbackClient(
                     state = ClientConnectionState.CONNECTED,
                     sessionId = sessionId,
                     activeProfileId = selectedProfile,
+                    isStreamingVideo = false,
                     reconnectAttempt = 0,
-                    statusMessage = "Đã kết nối với Windows Host qua cáp USB (127.0.0.1:$port)"
+                    statusMessage = "Đã kết nối với Windows Host — Sẵn sàng nhận hình ảnh qua USB"
                 )
             }
 
-            // Gửi thông tin máy tính bảng & năng lực MediaCodec H.264 sang Windows Host
             val devInfoJson = JSONObject()
                 .put("role", "AndroidClient")
                 .put("deviceName", snapshot.model)
@@ -251,7 +394,8 @@ class UsbLoopbackClient(
                 WireProtocol.writeJsonFrame(output, WireMessageType.CAPABILITIES, nextId(), capsJson)
             }
 
-            // Vòng lặp nhận gói tin từ Windows Host
+            startPeriodicStatsReporter(sessionId)
+
             while (true) {
                 val frame = WireProtocol.readFrame(input) ?: break
                 handleIncomingFrame(frame, output)
@@ -261,25 +405,25 @@ class UsbLoopbackClient(
                 appendLog("Mất kết nối USB với Windows Host: ${ex.message}")
             }
         } finally {
+            statsReporterJob?.cancel()
+            statsReporterJob = null
+            videoDecoder.stopAll()
             closeSocketQuietly()
         }
 
         return handshakeCompleted
     }
 
-    private fun handleIncomingFrame(frame: WireFrame, output: java.io.OutputStream) {
+    private fun handleIncomingFrame(frame: WireFrame, output: OutputStream) {
         when (frame.type) {
             WireMessageType.DEVICE_INFO -> {
                 val json = JSONObject(frame.payloadUtf8())
                 val hostName = json.optString("deviceName", "Windows PC")
                 val hostOs = json.optString("osVersion", "Windows")
-                appendLog("Nhận thông tin Host: $hostName ($hostOs)")
                 updateTelemetry { it.copy(hostDeviceName = "$hostName ($hostOs)") }
             }
 
-            WireMessageType.CAPABILITIES -> {
-                appendLog("Đã đồng bộ năng lực mã hóa H.264 từ Windows Host.")
-            }
+            WireMessageType.CAPABILITIES -> Unit
 
             WireMessageType.PING -> {
                 synchronized(writeLock) {
@@ -294,8 +438,81 @@ class UsbLoopbackClient(
                         sentNano = (sentNano shl 8) or (frame.payload[i].toLong() and 0xFFL)
                     }
                     val rttMs = (System.nanoTime() - sentNano) / 1_000_000.0
-                    appendLog(String.format("Ping/Pong RTT tới Windows Host: %.2f ms", rttMs))
                     updateTelemetry { it.copy(lastPingRttMs = rttMs) }
+                }
+            }
+
+            WireMessageType.STREAM_CONFIG -> {
+                val j = JSONObject(frame.payloadUtf8())
+                val cfg = RemoteStreamConfig(
+                    sessionId = j.optString("sessionId", ""),
+                    streamGeneration = j.optLong("streamGeneration", 1L),
+                    width = j.optInt("width", 1340),
+                    height = j.optInt("height", 800),
+                    codedWidth = j.optInt("codedWidth", j.optInt("width", 1340)),
+                    codedHeight = j.optInt("codedHeight", j.optInt("height", 800)),
+                    fps = j.optInt("fps", 30),
+                    bitrateBps = j.optInt("bitrateBps", 15_000_000),
+                    hostEncoderName = j.optString("encoderName", "H.264"),
+                    hostIsHardwareEncoder = j.optBoolean("isHardwareEncoder", true),
+                    sourceKind = j.optString("sourceKind", ""),
+                    sourceName = j.optString("sourceName", "Windows Display")
+                )
+                videoDecoder.updateStreamConfig(cfg)
+                appendLog("Nhận cấu hình Video: ${cfg.width}x${cfg.height} @ ${cfg.fps}fps (${cfg.hostEncoderName}) từ '${cfg.sourceName}'.")
+                updateTelemetry {
+                    it.copy(
+                        streamWidth = cfg.width,
+                        streamHeight = cfg.height,
+                        streamFps = cfg.fps,
+                        hostEncoderName = "${cfg.hostEncoderName} (${if (cfg.hostIsHardwareEncoder) "HW" else "SW"})",
+                        streamSourceName = cfg.sourceName
+                    )
+                }
+            }
+
+            WireMessageType.STREAM_START -> {
+                appendLog("Bắt đầu phiên hiển thị Video trực tiếp.")
+                updateTelemetry {
+                    it.copy(
+                        isStreamingVideo = true,
+                        statusMessage = "Đang hiển thị luồng hình ảnh trực tiếp từ Windows"
+                    )
+                }
+            }
+
+            WireMessageType.STREAM_STOP -> {
+                val reason = runCatching { JSONObject(frame.payloadUtf8()).optString("reason") }.getOrDefault("")
+                appendLog("Windows dừng phát hình: $reason")
+                videoDecoder.stopAll()
+                updateTelemetry {
+                    it.copy(
+                        isStreamingVideo = false,
+                        statusMessage = "Đã dừng phát hình — Sẵn sàng chờ luồng video tiếp theo"
+                    )
+                }
+            }
+
+            WireMessageType.VIDEO_CONFIG -> {
+                if (frame.payload.size > WireProtocol.VIDEO_SUBHEADER_SIZE) {
+                    val csdLen = frame.payload.size - WireProtocol.VIDEO_SUBHEADER_SIZE
+                    videoDecoder.updateCodecConfig(frame.payload, WireProtocol.VIDEO_SUBHEADER_SIZE, csdLen)
+                }
+            }
+
+            WireMessageType.VIDEO_FRAME -> {
+                if (frame.payload.size > WireProtocol.VIDEO_SUBHEADER_SIZE) {
+                    val vh = WireProtocol.readVideoBinaryHeader(frame.payload)
+                    val isKey = (frame.flags and VideoFrameFlags.KEYFRAME) != 0
+                    val dataLen = frame.payload.size - WireProtocol.VIDEO_SUBHEADER_SIZE
+                    videoDecoder.enqueueVideoFrame(
+                        frameId = vh.frameId,
+                        ptsUs = vh.presentationTimestampUs,
+                        isKeyframe = isKey,
+                        payloadBuffer = frame.payload,
+                        offset = WireProtocol.VIDEO_SUBHEADER_SIZE,
+                        length = dataLen
+                    )
                 }
             }
 
@@ -333,13 +550,12 @@ class UsbLoopbackClient(
                 }
             }
 
-            WireMessageType.TEST_RESULT -> {
-                // Xác nhận cho khối dữ liệu chiều Android -> Windows
-            }
+            WireMessageType.TEST_RESULT -> Unit
 
             WireMessageType.DISCONNECT -> {
                 val reason = runCatching { JSONObject(frame.payloadUtf8()).optString("reason") }.getOrDefault("")
                 appendLog("Windows Host đóng phiên kết nối: $reason")
+                videoDecoder.stopAll()
                 closeSocketQuietly()
             }
 

@@ -1,0 +1,164 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.Versioning;
+using WiredScreen.Capture;
+using WiredScreen.Core.Models;
+using WiredScreen.Core.Protocol;
+using WiredScreen.Core.Services;
+using WiredScreen.Display;
+using WiredScreen.Encoder;
+using WiredScreen.Encoder.Streaming;
+using WiredScreen.Transport.Usb;
+
+namespace WiredScreen.Tests;
+
+[SupportedOSPlatform("windows")]
+public sealed class DisplayCaptureEncoderStreamingTests
+{
+    [Fact]
+    public void DisplayCatalog_EnumeratesPhysicalMonitors_TestPattern_AndVirtualDriverStatus()
+    {
+        var catalog = new DisplaySourceCatalog();
+        IReadOnlyList<DisplaySourceDescriptor> sources = catalog.RefreshSources();
+
+        Assert.Contains(sources, s => s.Kind == DisplaySourceKind.SyntheticTestPattern && s.IsAvailable);
+        Assert.Contains(sources, s => s.Kind == DisplaySourceKind.SyntheticTestWindow && s.IsAvailable);
+        Assert.Contains(sources, s => s.Kind == DisplaySourceKind.PhysicalMonitor && s.IsAvailable && s.Width > 0 && s.Height > 0);
+
+        string vddXml = VirtualDisplayProvider.GenerateTabA9VddSettingsXml();
+        Assert.Contains("<width>1340</width>", vddXml);
+        Assert.Contains("<height>800</height>", vddXml);
+        Assert.Contains("<refresh_rate>60</refresh_rate>", vddXml);
+    }
+
+    [Fact]
+    public void SyntheticTestPattern_And_MediaFoundationEncoder_ProduceValidH264AnnexBNals()
+    {
+        using var capture = new SyntheticTestPatternCapture(1340, 800);
+        using var encoder = MediaFoundationH264VideoEncoder.Create(1340, 800, fps: 30, bitrateBps: 15_000_000, preferredEncoderId: "AUTO");
+
+        int totalAccessUnits = 0;
+        long totalEncodedBytes = 0;
+        bool sawKeyframe = false;
+
+        for (ulong i = 1; i <= 15; i++)
+        {
+            Assert.True(capture.TryCaptureNextFrame(20, out var frame));
+            Assert.NotNull(frame);
+            Assert.Equal(1340, frame!.Width);
+            Assert.Equal(800, frame.Height);
+
+            var units = encoder.EncodeBgraFrame(frame, i, forceKeyframe: i == 1);
+            foreach (var u in units)
+            {
+                totalAccessUnits++;
+                totalEncodedBytes += u.Length;
+                if (u.IsKeyframe) sawKeyframe = true;
+            }
+        }
+
+        Assert.True(totalAccessUnits > 0);
+        Assert.True(totalEncodedBytes > 5_000);
+        Assert.True(sawKeyframe);
+        Assert.NotNull(encoder.GetCachedSpsPpsAnnexB());
+        Assert.True(encoder.GetCachedSpsPpsAnnexB()!.Length >= 8);
+    }
+
+    [Fact]
+    public async Task VideoStreamingCoordinator_StreamsLiveH264FramesOverLoopbackToSimulatedAndroidReceiver()
+    {
+        await using var hostTransport = new AdbReverseLoopbackTransport(adbClient: null, remoteAndroidPort: 0, localWindowsPort: 0);
+        await hostTransport.StartSessionAsync(string.Empty, StreamProfile.TabA9Target);
+
+        var perf = new PerformanceMonitor();
+        await using var coordinator = new VideoStreamingCoordinator(hostTransport, perf);
+
+        using var simAndroid = new TcpClient();
+        await simAndroid.ConnectAsync(IPAddress.Loopback, hostTransport.BoundLoopbackPort);
+        NetworkStream clientStream = simAndroid.GetStream();
+
+        string nonce = WireFraming.GenerateNonceHex();
+        string authTag = WireFraming.ComputeSessionProofHex(nonce, "AndroidClient", "CLIENT_HELLO");
+        await WireFraming.WriteJsonFrameAsync(
+            clientStream,
+            WireMessageType.Hello,
+            1,
+            new HelloPayload("WiredScreen Android", "0.2.0", "AndroidClient", WireProtocolConstants.ProtocolIdentifier, nonce, authTag));
+
+        WireFrame? ack = await WireFraming.ReadFrameAsync(clientStream);
+        Assert.NotNull(ack);
+        Assert.Equal(WireMessageType.HelloAck, ack!.Type);
+
+        var gotStreamConfig = new TaskCompletionSource<StreamConfigPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gotCodecConfig = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gotEnoughVideoFrames = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gotStreamStop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        int videoFramesReceived = 0;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+        Task receiverLoop = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                WireFrame? f = await WireFraming.ReadFrameAsync(clientStream, cts.Token);
+                if (f is null || f.Type == WireMessageType.Disconnect) break;
+
+                switch (f.Type)
+                {
+                    case WireMessageType.Ping:
+                        await WireFraming.WriteFrameAsync(clientStream, WireMessageType.Pong, f.MessageId, f.Payload, cts.Token);
+                        break;
+                    case WireMessageType.StreamConfig:
+                        gotStreamConfig.TrySetResult(f.DeserializeJson<StreamConfigPayload>()!);
+                        break;
+                    case WireMessageType.VideoConfig:
+                        gotCodecConfig.TrySetResult(f.Payload.Length - WireProtocolConstants.VideoFrameSubHeaderSize);
+                        break;
+                    case WireMessageType.VideoFrame:
+                        (ulong frameId, _) = WireFraming.ReadVideoSubHeader(f.Payload);
+                        Assert.True(frameId >= 1);
+                        if (Interlocked.Increment(ref videoFramesReceived) >= 10)
+                        {
+                            gotEnoughVideoFrames.TrySetResult(videoFramesReceived);
+                        }
+                        break;
+                    case WireMessageType.StreamStop:
+                        gotStreamStop.TrySetResult();
+                        break;
+                }
+            }
+        }, cts.Token);
+
+        // Chờ host hoàn tất xác thực
+        while (!hostTransport.IsClientAuthenticated && !cts.IsCancellationRequested)
+        {
+            await Task.Delay(10, cts.Token);
+        }
+
+        var testPatternSource = new TestPatternProvider().GetSources()[0];
+        await coordinator.StartStreamingAsync(
+            source: testPatternSource,
+            captureFactory: () => new SyntheticTestPatternCapture(1340, 800),
+            targetWidth: 1340,
+            targetHeight: 800,
+            fps: 30,
+            bitrateBps: 12_000_000);
+
+        StreamConfigPayload cfg = await gotStreamConfig.Task.WaitAsync(TimeSpan.FromSeconds(6));
+        Assert.Equal(1340, cfg.Width);
+        Assert.Equal(800, cfg.Height);
+
+        int csdBytes = await gotCodecConfig.Task.WaitAsync(TimeSpan.FromSeconds(6));
+        Assert.True(csdBytes > 8);
+
+        int frames = await gotEnoughVideoFrames.Task.WaitAsync(TimeSpan.FromSeconds(8));
+        Assert.True(frames >= 10);
+
+        await coordinator.StopStreamingAsync("Unit test stop");
+        await gotStreamStop.Task.WaitAsync(TimeSpan.FromSeconds(4));
+
+        await hostTransport.DisconnectAsync("Done");
+        await receiverLoop;
+    }
+}

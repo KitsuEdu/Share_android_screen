@@ -335,11 +335,14 @@ public sealed class WindowsHardwareEncoderProbe : IVideoEncoderProbe
                 attrs.SetUINT32(ref kLowLatency, 1);
             }
 
-            uint[] inIds = new uint[1];
-            uint[] outIds = new uint[1];
-            int hrIds = mft.GetStreamIDs(1, inIds, 1, outIds);
-            uint inId = hrIds == 0 ? inIds[0] : 0;
-            uint outId = hrIds == 0 ? outIds[0] : 0;
+            uint inId = 0;
+            uint outId = 0;
+            int hrIds = mft.GetStreamIDs(1, out inId, 1, out outId);
+            if (hrIds != 0)
+            {
+                inId = 0;
+                outId = 0;
+            }
 
             const uint fps = 60;
             const uint bitrate = 15_000_000;
@@ -816,7 +819,7 @@ public sealed class WindowsHardwareEncoderProbe : IVideoEncoderProbe
     {
         [PreserveSig] int GetStreamLimits(out uint pdwInputMinimum, out uint pdwInputMaximum, out uint pdwOutputMinimum, out uint pdwOutputMaximum);
         [PreserveSig] int GetStreamCount(out uint pcInputStreams, out uint pcOutputStreams);
-        [PreserveSig] int GetStreamIDs(uint dwInputIDArraySize, [Out] uint[] pdwInputIDs, uint dwOutputIDArraySize, [Out] uint[] pdwOutputIDs);
+        [PreserveSig] int GetStreamIDs(uint dwInputIDArraySize, out uint pdwInputIDs, uint dwOutputIDArraySize, out uint pdwOutputIDs);
         [PreserveSig] int GetInputStreamInfo(uint dwInputStreamID, IntPtr pStreamInfo);
         [PreserveSig] int GetOutputStreamInfo(uint dwOutputStreamID, out MFT_OUTPUT_STREAM_INFO pStreamInfo);
         [PreserveSig] int GetAttributes(out IMFAttributes? pAttributes);

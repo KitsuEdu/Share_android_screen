@@ -17,7 +17,26 @@ public enum WireMessageType : byte
     TestData = 7,
     TestResult = 8,
     Disconnect = 9,
-    Error = 10
+    Error = 10,
+
+    // Task 03 + Task 04A Streaming Extension
+    StreamConfig = 11,
+    StreamStart = 12,
+    StreamStop = 13,
+    VideoConfig = 14,
+    VideoFrame = 15,
+    RequestKeyframe = 16,
+    StreamStats = 17,
+    StreamError = 18
+}
+
+[Flags]
+public enum VideoFrameFlags : ushort
+{
+    None = 0,
+    Keyframe = 1 << 0,
+    CodecConfig = 1 << 1,
+    EndOfStream = 1 << 2
 }
 
 public static class WireProtocolConstants
@@ -25,7 +44,8 @@ public static class WireProtocolConstants
     public const uint Magic = 0x5753524E; // "WSRN"
     public const byte Version = 1;
     public const int HeaderSize = 24;
-    public const int MaxPayloadSize = 4 * 1024 * 1024; // 4 MiB safety cap for Task 01 control & benchmark frames
+    public const int VideoFrameSubHeaderSize = 16; // [0..7: FrameId UInt64 BE][8..15: PtsUs Int64 BE]
+    public const int MaxPayloadSize = 4 * 1024 * 1024; // 4 MiB safety cap before allocation
     public const int DefaultLoopbackPort = 38451;
     public const string ProtocolIdentifier = "WIREDSCREEN-USB-V1";
 }
@@ -103,8 +123,58 @@ public sealed record DisconnectPayload(string Reason);
 
 public sealed record ErrorPayload(string Code, string Message);
 
+public sealed record StreamConfigPayload(
+    string SessionId,
+    ulong StreamGeneration,
+    string CodecMime,
+    int Width,
+    int Height,
+    int CodedWidth,
+    int CodedHeight,
+    int Fps,
+    int BitrateBps,
+    string EncoderName,
+    bool IsHardwareEncoder,
+    string SourceKind,
+    string SourceName);
+
+public sealed record StreamStartPayload(
+    string SessionId,
+    ulong StreamGeneration);
+
+public sealed record StreamStopPayload(
+    string SessionId,
+    ulong StreamGeneration,
+    string Reason);
+
+public sealed record RequestKeyframePayload(
+    string SessionId,
+    string Reason,
+    ulong LastDecodedFrameId);
+
+public sealed record StreamStatsPayload(
+    string SessionId,
+    double ReceivedFps,
+    double DecodedFps,
+    double RenderedFps,
+    string DecoderName,
+    bool IsHardwareDecoder,
+    double AverageDecodeMs,
+    int QueueDepth,
+    long DroppedFrames,
+    double AppMemoryMb,
+    int BatteryPercent,
+    double BatteryTempCelsius);
+
+public sealed record StreamErrorPayload(
+    string SessionId,
+    string Code,
+    string Message,
+    bool Fatal);
+
 /// <summary>
 /// Xử lý framing nhị phân 24-byte Big-Endian an toàn với partial read/write và kiểm tra giới hạn payload.
+/// Gói VIDEO_CONFIG và VIDEO_FRAME truyền nhị phân thuần (16-byte subheader + H.264 Annex-B NAL), tuyệt đối không dùng JSON/Base64.
 /// </summary>
 public static class WireFraming
 {
@@ -144,10 +214,24 @@ public static class WireFraming
         return ~crc;
     }
 
-    /// <summary>
-    /// Tạo payload nhị phân tổng hợp có kèm 4-byte CRC32 ở đầu để kiểm tra toàn vẹn dữ liệu hai chiều.
-    /// Layout: [0..3: ExpectedCrc32 BigEndian][4: Flags (bit0 = RequestEcho)][5..N: Deterministic Pattern].
-    /// </summary>
+    public static void WriteVideoSubHeader(Span<byte> destination, ulong frameId, long presentationTimestampUs)
+    {
+        BinaryPrimitives.WriteUInt64BigEndian(destination[0..8], frameId);
+        BinaryPrimitives.WriteInt64BigEndian(destination[8..16], presentationTimestampUs);
+    }
+
+    public static (ulong FrameId, long PresentationTimestampUs) ReadVideoSubHeader(ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length < WireProtocolConstants.VideoFrameSubHeaderSize)
+        {
+            throw new InvalidDataException($"Payload video quá ngắn ({payload.Length} bytes).");
+        }
+
+        ulong frameId = BinaryPrimitives.ReadUInt64BigEndian(payload[0..8]);
+        long ptsUs = BinaryPrimitives.ReadInt64BigEndian(payload[8..16]);
+        return (frameId, ptsUs);
+    }
+
     public static byte[] BuildSyntheticTestPayload(int totalBytes, uint seed, bool requestEchoBack)
     {
         if (totalBytes < 16 || totalBytes > WireProtocolConstants.MaxPayloadSize)
@@ -161,7 +245,6 @@ public static class WireFraming
         uint state = seed == 0 ? 0x9E3779B9u : seed;
         for (int i = 5; i < totalBytes; i++)
         {
-            // Xorshift32 nhanh, không cấp phát bộ nhớ phụ, tạo dữ liệu nhị phân đa dạng (không toàn 0)
             state ^= state << 13;
             state ^= state >> 17;
             state ^= state << 5;
@@ -229,6 +312,35 @@ public static class WireFraming
         await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    public static async Task WriteVideoBinaryFrameAsync(
+        Stream stream,
+        WireMessageType type,
+        uint messageId,
+        ushort flags,
+        ulong frameId,
+        long ptsUs,
+        ReadOnlyMemory<byte> annexBData,
+        CancellationToken cancellationToken = default)
+    {
+        int totalPayloadLen = WireProtocolConstants.VideoFrameSubHeaderSize + annexBData.Length;
+        if (totalPayloadLen > WireProtocolConstants.MaxPayloadSize)
+        {
+            throw new InvalidOperationException($"Khung video vượt giới hạn an toàn ({totalPayloadLen} > {WireProtocolConstants.MaxPayloadSize} bytes).");
+        }
+
+        byte[] prefix = new byte[WireProtocolConstants.HeaderSize + WireProtocolConstants.VideoFrameSubHeaderSize];
+        WriteHeader(prefix.AsSpan(0, WireProtocolConstants.HeaderSize), type, flags, messageId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), (uint)totalPayloadLen);
+        WriteVideoSubHeader(prefix.AsSpan(WireProtocolConstants.HeaderSize, WireProtocolConstants.VideoFrameSubHeaderSize), frameId, ptsUs);
+
+        await stream.WriteAsync(prefix.AsMemory(), cancellationToken).ConfigureAwait(false);
+        if (!annexBData.IsEmpty)
+        {
+            await stream.WriteAsync(annexBData, cancellationToken).ConfigureAwait(false);
+        }
+
+        await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     public static Task WriteJsonFrameAsync<T>(Stream stream, WireMessageType type, uint messageId, T payloadObject, CancellationToken cancellationToken = default)
     {
         byte[] jsonBytes = JsonSerializer.SerializeToUtf8Bytes(payloadObject, WireJson.Options);
@@ -241,7 +353,7 @@ public static class WireFraming
         int firstRead = await ReadExactOrEofAsync(stream, header, cancellationToken).ConfigureAwait(false);
         if (firstRead == 0)
         {
-            return null; // Clean EOF
+            return null;
         }
 
         uint magic = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(0, 4));
@@ -263,7 +375,7 @@ public static class WireFraming
         }
 
         ushort flags = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(6, 2));
-        uint messageId = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(8, 4));
+        uint messageId = BinaryPrimitives.ReadUInt32BigEndian(header[8..12]);
         long timestampMs = BinaryPrimitives.ReadInt64BigEndian(header.AsSpan(12, 8));
         uint payloadLength = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(20, 4));
 

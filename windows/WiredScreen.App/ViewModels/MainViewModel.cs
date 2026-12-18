@@ -5,15 +5,23 @@ using System.Text;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Threading;
+using Microsoft.Win32;
+using WiredScreen.Capture;
 using WiredScreen.Core.Abstractions;
 using WiredScreen.Core.Models;
 using WiredScreen.Core.Protocol;
 using WiredScreen.Core.Services;
+using WiredScreen.Display;
 using WiredScreen.Encoder;
+using WiredScreen.Encoder.Streaming;
 using WiredScreen.Transport.Adb;
 using WiredScreen.Transport.Usb;
 
 namespace WiredScreen.App.ViewModels;
+
+public sealed record ResolutionOption(string DisplayName, int Width, int Height, bool UseSourceNative = false);
+public sealed record FpsOption(string DisplayName, int Fps);
+public sealed record BitrateOption(string DisplayName, int BitrateBps);
 
 public sealed class RelayCommand : ICommand
 {
@@ -63,11 +71,20 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private readonly IVideoEncoderProbe _encoderProbe;
     private readonly AdbReverseLoopbackTransport _transport;
     private readonly IPerformanceMonitor _perfMonitor;
+    private readonly DisplaySourceCatalog _displayCatalog;
+    private readonly VideoStreamingCoordinator _streamingCoordinator;
     private readonly Queue<string> _logRing = new(MaxLogLines);
 
+    private SyntheticTestWindow? _testWindow;
     private ConnectionState _currentState = ConnectionState.Initializing;
     private AndroidDeviceInfo? _selectedDevice;
     private StreamProfile _selectedProfile;
+    private DisplaySourceDescriptor? _selectedDisplaySource;
+    private ResolutionOption _selectedResolution;
+    private FpsOption _selectedFps;
+    private BitrateOption _selectedBitrate;
+    private EncoderSelectionOption _selectedEncoderOption;
+
     private string _adbStatusText = "Đang kiểm tra ADB...";
     private string _gpuInfoText = "Đang kiểm tra GPU...";
     private string _encoderInfoText = "Đang kiểm thử H.264 encoder...";
@@ -76,6 +93,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private string _usbTransportStatusText = "Chưa khởi tạo";
     private string _pingRttText = "—";
     private string _benchmarkSummaryText = "Chưa chạy kiểm thử USB";
+    private string _streamStatusText = "Chưa phát hình (Chọn nguồn & nhấn Bắt đầu phát hình)";
+    private string _hostPerfStatsText = "Host: — FPS | Capture/Encode: — ms | Bitrate: — Mbps | Queue: 0 | CPU/RAM: —";
+    private string _clientPerfStatsText = "Android: Chưa nhận luồng video";
+    private string _virtualDriverStatusText = "Đang kiểm tra trạng thái Virtual Display Driver...";
     private string _logText = string.Empty;
     private bool _isBusy;
     private HardwareDiagnosticsReport? _lastHwReport;
@@ -87,9 +108,45 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         StreamProfile.AutoNative
     ];
 
+    public ObservableCollection<DisplaySourceDescriptor> DisplaySources { get; } = [];
+    public ObservableCollection<ResolutionOption> ResolutionOptions { get; } =
+    [
+        new("1340 x 800 (Mục tiêu Galaxy Tab A9)", 1340, 800),
+        new("1280 x 800 (WXGA 16:10)", 1280, 800),
+        new("1280 x 720 (HD 16:9)", 1280, 720),
+        new("1920 x 1200 (FHD+ 16:10)", 1920, 1200),
+        new("Theo kích thước nguồn gốc (Native)", 0, 0, UseSourceNative: true)
+    ];
+
+    public ObservableCollection<FpsOption> FpsOptions { get; } =
+    [
+        new("15 FPS (Tiết kiệm)", 15),
+        new("30 FPS (Ổn định ban đầu)", 30),
+        new("60 FPS (Mục tiêu mượt)", 60)
+    ];
+
+    public ObservableCollection<BitrateOption> BitrateOptions { get; } =
+    [
+        new("5 Mbps", 5_000_000),
+        new("10 Mbps", 10_000_000),
+        new("15 Mbps (Khuyên dùng USB 2.0)", 15_000_000),
+        new("20 Mbps", 20_000_000),
+        new("25 Mbps", 25_000_000),
+        new("30 Mbps", 30_000_000)
+    ];
+
+    public ObservableCollection<EncoderSelectionOption> EncoderOptions { get; } =
+    [
+        new("AUTO", "Tự động ưu tiên Phần cứng (Auto Hardware)", IsAuto: true, IsHardware: true, EncoderVendor.Unavailable)
+    ];
+
     public RelayCommand RefreshDevicesCommand { get; }
+    public RelayCommand RefreshDisplaysCommand { get; }
+    public RelayCommand OpenTestWindowCommand { get; }
     public RelayCommand ConnectCommand { get; }
     public RelayCommand DisconnectCommand { get; }
+    public RelayCommand StartStreamingCommand { get; }
+    public RelayCommand StopStreamingCommand { get; }
     public RelayCommand DiagnosticsCommand { get; }
     public RelayCommand PingTestCommand { get; }
     public RelayCommand ClearLogsCommand { get; }
@@ -103,10 +160,17 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         _encoderProbe = new WindowsHardwareEncoderProbe();
         _transport = new AdbReverseLoopbackTransport(_adbClient);
         _perfMonitor = new PerformanceMonitor();
+        _displayCatalog = new DisplaySourceCatalog();
+        _streamingCoordinator = new VideoStreamingCoordinator(_transport, _perfMonitor);
+
         _selectedProfile = Profiles[0];
+        _selectedResolution = ResolutionOptions[0];
+        _selectedFps = FpsOptions[1];     // Khởi đầu 30 FPS theo yêu cầu
+        _selectedBitrate = BitrateOptions[2]; // 15 Mbps
+        _selectedEncoderOption = EncoderOptions[0];
 
         _transport.LogEmitted += (_, msg) => AppendLog(msg);
-        _transport.StateChanged += (_, st) => RunOnUi(() => ApplyConnectionState(st));
+        _transport.StateChanged += (_, st) => RunOnUi(() => ApplyTransportState(st));
         _transport.PingUpdated += (_, rtt) =>
         {
             _perfMonitor.RecordPing(rtt);
@@ -127,17 +191,81 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                 UsbTransportStatusText = $"127.0.0.1:{_transport.BoundLoopbackPort} (Đã xác thực | Android HW H.264: {(remoteCaps.SupportsHardwareH264 ? "Có" : "Không")})";
             });
         };
+        _transport.ClientStatsReceived += (_, cStats) =>
+        {
+            RunOnUi(() =>
+            {
+                string decKind = cStats.IsHardwareDecoder ? "HW" : "SW";
+                ClientPerfStatsText =
+                    $"Android: Nhận {cStats.ReceivedFps:0.0} | Giải mã {cStats.DecodedFps:0.0} | Hiển thị {cStats.RenderedFps:0.0} FPS | " +
+                    $"{cStats.DecoderName} [{decKind}] ({cStats.AverageDecodeMs:0.00} ms) | Drop: {cStats.DroppedFrames} | " +
+                    $"RAM: {cStats.AppMemoryMb:0.0} MB | Pin: {cStats.BatteryPercent}% ({cStats.BatteryTempCelsius:0.0}°C)";
+            });
+        };
+
+        _streamingCoordinator.LogEmitted += (_, msg) => AppendLog(msg);
+        _streamingCoordinator.StreamingStateChanged += (_, streaming) =>
+        {
+            RunOnUi(() =>
+            {
+                if (streaming && _streamingCoordinator.ActiveConfiguration is { } cfg)
+                {
+                    CurrentState = ConnectionState.Streaming;
+                    string kind = cfg.IsHardwareEncoder ? "Phần cứng" : "Phần mềm";
+                    StreamStatusText = $"Đang phát: {cfg.SourceName} -> {cfg.StreamWidth}x{cfg.StreamHeight} @ {cfg.Fps} FPS ({cfg.EncoderName} [{kind}])";
+                }
+                else
+                {
+                    if (_transport.IsClientAuthenticated)
+                    {
+                        CurrentState = ConnectionState.Connected;
+                    }
+
+                    StreamStatusText = "Đã dừng phát hình (Kết nối USB vẫn sẵn sàng)";
+                }
+
+                RefreshCommandStates();
+            });
+        };
+        _streamingCoordinator.StatisticsUpdated += (_, hStats) =>
+        {
+            RunOnUi(() =>
+            {
+                string encTag = hStats.IsHardwareEncoder ? "HW" : "SW";
+                HostPerfStatsText =
+                    $"Host: Cap {hStats.CaptureFps:0.0} | Enc {hStats.EncoderFps:0.0} | Out {hStats.OutputFps:0.0} FPS | " +
+                    $"Cap {hStats.AverageCaptureMs:0.00} ms / Enc {hStats.AverageEncodeMs:0.00} ms | " +
+                    $"{hStats.ActualBitrateMbps:0.00} Mbps (Frame {hStats.LastFrameBytes / 1024.0:0.0} KB) | " +
+                    $"Queue {hStats.QueueDepth} / Drop {hStats.DroppedPreEncodeFrames} | " +
+                    $"CPU {hStats.CpuUsagePercent:0.0}% | RAM {hStats.ProcessMemoryMb:0.0} MB | {hStats.ActiveEncoderName} [{encTag}]";
+            });
+        };
+
+        SystemEvents.DisplaySettingsChanged += OnSystemDisplaySettingsChanged;
 
         RefreshDevicesCommand = new RelayCommand(RefreshDevicesAsync, () => !IsBusy);
+        RefreshDisplaysCommand = new RelayCommand(() => { RefreshDisplaySources(); return Task.CompletedTask; }, () => !IsBusy);
+        OpenTestWindowCommand = new RelayCommand(() => { EnsureTestWindowVisible(); return Task.CompletedTask; });
         ConnectCommand = new RelayCommand(ConnectAsync, CanConnect);
         DisconnectCommand = new RelayCommand(DisconnectSessionAsync, () => _transport.IsRunning && !IsBusy);
-        DiagnosticsCommand = new RelayCommand(RunDiagnosticsAndBenchmarkAsync, () => !IsBusy);
+        StartStreamingCommand = new RelayCommand(StartStreamingAsync, CanStartStreaming);
+        StopStreamingCommand = new RelayCommand(StopStreamingUserAsync, () => _streamingCoordinator.IsStreaming && !IsBusy);
+        DiagnosticsCommand = new RelayCommand(RunDiagnosticsAndBenchmarkAsync, () => !IsBusy && !_streamingCoordinator.IsStreaming);
         PingTestCommand = new RelayCommand(RunQuickPingAsync, () => _transport.IsClientAuthenticated && !IsBusy);
         ClearLogsCommand = new RelayCommand(() =>
         {
             _logRing.Clear();
             LogText = string.Empty;
             return Task.CompletedTask;
+        });
+    }
+
+    private void OnSystemDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        RunOnUi(() =>
+        {
+            AppendLog("Phát hiện thay đổi cấu hình màn hình Windows. Đang tự động cập nhật danh sách nguồn hiển thị...");
+            RefreshDisplaySources();
         });
     }
 
@@ -160,12 +288,16 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     {
         ConnectionState.Initializing => "Đang khởi tạo (Initializing)",
         ConnectionState.WaitingForDevice => "Đang chờ thiết bị USB (Waiting for device)",
-        ConnectionState.DeviceUnauthorized => "Thiết bị chưa cấp quyền USB Debugging (Device unauthorized)",
+        ConnectionState.DeviceUnauthorized => "Chưa cấp quyền USB Debugging (Unauthorized)",
         ConnectionState.DeviceDetected => "Đã nhận diện thiết bị (Device detected)",
-        ConnectionState.Connecting => "Đang thiết lập kết nối USB (Connecting)",
-        ConnectionState.Connected => "Đã kết nối hai chiều (Connected)",
+        ConnectionState.Connecting => "Đang mở kết nối USB (Connecting)",
+        ConnectionState.Connected => "Đã kết nối — Sẵn sàng phát hình (Connected)",
+        ConnectionState.PreparingStream => "Đang chuẩn bị luồng video (Preparing stream)",
+        ConnectionState.Streaming => "Đang truyền hình ảnh trực tiếp (Streaming)",
+        ConnectionState.Paused => "Tạm dừng (Paused)",
+        ConnectionState.Reconnecting => "Đang chờ kết nối lại (Reconnecting)",
         ConnectionState.Disconnected => "Đã ngắt kết nối (Disconnected)",
-        ConnectionState.Error => "Lỗi kết nối (Error)",
+        ConnectionState.Error => "Lỗi (Error)",
         _ => CurrentState.ToString()
     };
 
@@ -193,9 +325,51 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
             {
                 _selectedProfile = value;
                 OnPropertyChanged();
-                AppendLog($"Đã chọn cấu hình mục tiêu: {value.DisplayName}");
+                AppendLog($"Đã chọn profile: {value.DisplayName}");
             }
         }
+    }
+
+    public DisplaySourceDescriptor? SelectedDisplaySource
+    {
+        get => _selectedDisplaySource;
+        set
+        {
+            if (!Equals(_selectedDisplaySource, value))
+            {
+                _selectedDisplaySource = value;
+                OnPropertyChanged();
+                if (value is not null && !value.IsAvailable)
+                {
+                    StreamStatusText = $"Nguồn '{value.DisplayName}' chưa khả dụng: {value.StatusReason}";
+                }
+                RefreshCommandStates();
+            }
+        }
+    }
+
+    public ResolutionOption SelectedResolution
+    {
+        get => _selectedResolution;
+        set { _selectedResolution = value; OnPropertyChanged(); }
+    }
+
+    public FpsOption SelectedFps
+    {
+        get => _selectedFps;
+        set { _selectedFps = value; OnPropertyChanged(); }
+    }
+
+    public BitrateOption SelectedBitrate
+    {
+        get => _selectedBitrate;
+        set { _selectedBitrate = value; OnPropertyChanged(); }
+    }
+
+    public EncoderSelectionOption SelectedEncoderOption
+    {
+        get => _selectedEncoderOption;
+        set { _selectedEncoderOption = value; OnPropertyChanged(); }
     }
 
     public bool IsBusy
@@ -220,49 +394,60 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     public string UsbTransportStatusText { get => _usbTransportStatusText; private set { _usbTransportStatusText = value; OnPropertyChanged(); } }
     public string PingRttText { get => _pingRttText; private set { _pingRttText = value; OnPropertyChanged(); } }
     public string BenchmarkSummaryText { get => _benchmarkSummaryText; private set { _benchmarkSummaryText = value; OnPropertyChanged(); } }
+    public string StreamStatusText { get => _streamStatusText; private set { _streamStatusText = value; OnPropertyChanged(); } }
+    public string HostPerfStatsText { get => _hostPerfStatsText; private set { _hostPerfStatsText = value; OnPropertyChanged(); } }
+    public string ClientPerfStatsText { get => _clientPerfStatsText; private set { _clientPerfStatsText = value; OnPropertyChanged(); } }
+    public string VirtualDriverStatusText { get => _virtualDriverStatusText; private set { _virtualDriverStatusText = value; OnPropertyChanged(); } }
     public string LogText { get => _logText; private set { _logText = value; OnPropertyChanged(); } }
 
     public async Task InitializeAsync()
     {
         IsBusy = true;
         CurrentState = ConnectionState.Initializing;
-        AppendLog("Khởi động WiredScreen Host v0.1...");
+        AppendLog("Khởi động WiredScreen Host v0.2 (Display Management + Live H.264 USB Streaming)...");
 
         try
         {
+            RefreshDisplaySources();
+
             string adbVer = await _adbClient.GetAdbVersionAsync();
             AdbStatusText = string.IsNullOrWhiteSpace(_adbClient.ResolvedAdbPath)
                 ? "Không tìm thấy ADB (Cần Android Platform-Tools)"
                 : $"Sẵn sàng ({adbVer})";
-            AppendLog($"Trạng thái ADB: {AdbStatusText}");
 
-            AppendLog("Đang kiểm tra GPU DXGI và chạy smoke test H.264 encoder bằng khung hình tổng hợp...");
+            AppendLog("Đang kiểm tra GPU DXGI và xác minh H.264 encoder thực tế...");
             _lastHwReport = await _encoderProbe.ProbeSystemAsync(1340, 800);
 
             if (_lastHwReport.Gpus.Count > 0)
             {
                 GpuAdapterInfo primaryGpu = _lastHwReport.Gpus[0];
-                GpuInfoText = $"{primaryGpu.Name} ({primaryGpu.Vendor} | VRAM riêng: {primaryGpu.DedicatedMemoryMb} MB, Chia sẻ: {primaryGpu.SharedMemoryMb} MB)";
+                GpuInfoText = $"{primaryGpu.Name} ({primaryGpu.Vendor} | VRAM: {primaryGpu.DedicatedMemoryMb} MB)";
             }
             else
             {
                 GpuInfoText = "Không phát hiện GPU phần cứng qua DXGI";
             }
 
+            while (EncoderOptions.Count > 1)
+            {
+                EncoderOptions.RemoveAt(EncoderOptions.Count - 1);
+            }
+
+            foreach (EncoderProbeItem enc in _lastHwReport.Encoders.Where(e => e.CanEncodeTargetFrame))
+            {
+                string tag = enc.IsHardware ? "Phần cứng" : "Phần mềm dự phòng";
+                EncoderOptions.Add(new EncoderSelectionOption(enc.Name, $"{enc.Name} [{tag}]", IsAuto: false, enc.IsHardware, enc.Vendor));
+            }
+
             if (_lastHwReport.RecommendedEncoder is not null)
             {
                 EncoderProbeItem rec = _lastHwReport.RecommendedEncoder;
                 string kind = rec.IsHardware ? "Phần cứng" : "Phần mềm dự phòng";
-                EncoderInfoText = $"{rec.Name} [{kind}] — {rec.AverageFrameEncodeMs:0.00} ms/frame (1340x800)";
+                EncoderInfoText = $"{rec.Name} [{kind}] — {rec.AverageFrameEncodeMs:0.00} ms/frame";
             }
             else
             {
                 EncoderInfoText = "Chưa có H.264 encoder vượt qua bài kiểm thử";
-            }
-
-            foreach (EncoderProbeItem enc in _lastHwReport.Encoders)
-            {
-                AppendLog($"Encoder [{enc.Name}] | HW={enc.IsHardware} | Khởi tạo={enc.IsInitialized} | Encode 1340x800={enc.CanEncodeTargetFrame} ({enc.Notes})");
             }
         }
         catch (Exception ex)
@@ -278,6 +463,48 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         await RefreshDevicesAsync();
     }
 
+    public void RefreshDisplaySources()
+    {
+        string? prevId = SelectedDisplaySource?.Id;
+        IReadOnlyList<DisplaySourceDescriptor> sources = _displayCatalog.RefreshSources();
+
+        DisplaySources.Clear();
+        foreach (DisplaySourceDescriptor s in sources)
+        {
+            DisplaySources.Add(s);
+        }
+
+        VirtualDriverStatus vdd = _displayCatalog.VirtualProvider.InspectDriverStatus();
+        VirtualDriverStatusText = $"{vdd.DriverProjectName}: {vdd.VerificationStatus}";
+
+        // Mặc định chọn Test Pattern an toàn (không tự động chọn hay capture màn hình công việc khi mở app)
+        SelectedDisplaySource = DisplaySources.FirstOrDefault(s => s.Id == prevId)
+            ?? DisplaySources.FirstOrDefault(s => s.IsAvailable);
+
+        AppendLog($"Đã cập nhật {DisplaySources.Count} nguồn hiển thị (Màn hình vật lý khả dụng: {DisplaySources.Count(d => d.Kind == DisplaySourceKind.PhysicalMonitor && d.IsAvailable)}).");
+    }
+
+    private nint EnsureTestWindowVisible()
+    {
+        if (_testWindow is null || !_testWindow.IsLoaded)
+        {
+            _testWindow = new SyntheticTestWindow();
+            _testWindow.Closed += (_, _) => _testWindow = null;
+            _testWindow.Show();
+        }
+        else
+        {
+            if (_testWindow.WindowState == WindowState.Minimized)
+            {
+                _testWindow.WindowState = WindowState.Normal;
+            }
+
+            _testWindow.Activate();
+        }
+
+        return _testWindow.Hwnd;
+    }
+
     public async Task RefreshDevicesAsync()
     {
         if (_transport.IsRunning)
@@ -289,9 +516,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         IsBusy = true;
         try
         {
-            AppendLog("Đang quét danh sách thiết bị Android kết nối qua cáp USB...");
             IReadOnlyList<AndroidDeviceInfo> found = await _adbClient.GetConnectedUsbDevicesAsync();
-
             string? prevSerial = SelectedDevice?.Serial;
             Devices.Clear();
             foreach (AndroidDeviceInfo d in found)
@@ -306,11 +531,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                 TabletResolutionText = "—";
                 UsbTransportStatusText = "Đang chờ cắm cáp USB & bật USB Debugging";
                 CurrentState = ConnectionState.WaitingForDevice;
-                AppendLog("Chưa phát hiện thiết bị Android nào qua USB ADB.");
                 return;
             }
 
-            // Ưu tiên chọn lại thiết bị cũ, hoặc thiết bị Samsung Galaxy Tab (không tự động lấy nhầm điện thoại hãng khác nếu có nhiều thiết bị)
             AndroidDeviceInfo? preferred = Devices.FirstOrDefault(d => d.Serial == prevSerial)
                 ?? Devices.FirstOrDefault(d =>
                     d.Model.Contains("Tab", StringComparison.OrdinalIgnoreCase) ||
@@ -327,15 +550,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
             if (SelectedDevice is null)
             {
                 TabletNameText = $"Phát hiện {Devices.Count} thiết bị — Hãy chọn thủ công đúng máy tính bảng";
-                TabletResolutionText = "—";
                 CurrentState = ConnectionState.DeviceDetected;
-                AppendLog($"Phát hiện {Devices.Count} thiết bị USB. Vui lòng chọn đúng máy tính bảng mục tiêu trong danh sách trước khi bấm Kết nối.");
             }
             else if (SelectedDevice.IsUnauthorized)
             {
                 CurrentState = ConnectionState.DeviceUnauthorized;
                 UsbTransportStatusText = "Chờ xác nhận hộp thoại RSA USB Debugging trên màn hình tablet";
-                AppendLog($"Thiết bị {SelectedDevice.DisplayName} đang ở trạng thái UNAUTHORIZED. Vui lòng mở màn hình tablet và nhấn 'Cho phép gỡ lỗi USB' (Allow USB debugging).");
             }
             else
             {
@@ -355,13 +575,18 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
     }
 
-    private bool CanConnect()
-    {
-        return !IsBusy &&
-               !_transport.IsRunning &&
-               SelectedDevice is not null &&
-               SelectedDevice.IsAuthorized;
-    }
+    private bool CanConnect() =>
+        !IsBusy &&
+        !_transport.IsRunning &&
+        SelectedDevice is not null &&
+        SelectedDevice.IsAuthorized;
+
+    private bool CanStartStreaming() =>
+        !IsBusy &&
+        _transport.IsClientAuthenticated &&
+        !_streamingCoordinator.IsStreaming &&
+        SelectedDisplaySource is not null &&
+        SelectedDisplaySource.IsAvailable;
 
     private async Task ConnectAsync()
     {
@@ -376,7 +601,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
             PingRttText = "—";
             UsbTransportStatusText = $"Đang mở tunnel 127.0.0.1:{WireProtocolConstants.DefaultLoopbackPort}...";
             await _transport.StartSessionAsync(SelectedDevice.Serial, SelectedProfile);
-            UsbTransportStatusText = $"Đang lắng nghe tại 127.0.0.1:{_transport.BoundLoopbackPort} (Chờ ứng dụng Android WiredScreen kết nối)";
+            UsbTransportStatusText = $"Đang lắng nghe tại 127.0.0.1:{_transport.BoundLoopbackPort} (Chờ ứng dụng Android kết nối)";
         }
         catch (Exception ex)
         {
@@ -390,14 +615,78 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
     }
 
+    private async Task StartStreamingAsync()
+    {
+        if (SelectedDisplaySource is null || !SelectedDisplaySource.IsAvailable || !_transport.IsClientAuthenticated)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        CurrentState = ConnectionState.PreparingStream;
+        try
+        {
+            DisplaySourceDescriptor chosenSource = SelectedDisplaySource;
+            if (chosenSource.Kind == DisplaySourceKind.SyntheticTestWindow)
+            {
+                nint hwnd = EnsureTestWindowVisible();
+                chosenSource = chosenSource with { WindowHandle = hwnd };
+            }
+
+            int streamW = SelectedResolution.UseSourceNative ? Math.Max(640, chosenSource.Width) : SelectedResolution.Width;
+            int streamH = SelectedResolution.UseSourceNative ? Math.Max(360, chosenSource.Height) : SelectedResolution.Height;
+            int fps = SelectedFps.Fps;
+            int bitrate = SelectedBitrate.BitrateBps;
+            string encoderId = SelectedEncoderOption.Id;
+
+            await _streamingCoordinator.StartStreamingAsync(
+                source: chosenSource,
+                captureFactory: () => ScreenCaptureFactory.Create(chosenSource, streamW, streamH),
+                targetWidth: streamW,
+                targetHeight: streamH,
+                fps: fps,
+                bitrateBps: bitrate,
+                preferredEncoderId: encoderId);
+        }
+        catch (Exception ex)
+        {
+            CurrentState = _transport.IsClientAuthenticated ? ConnectionState.Connected : ConnectionState.Error;
+            StreamStatusText = $"Không thể bắt đầu phát hình: {ex.Message}";
+            AppendLog($"Lỗi khởi chạy phát hình: {ex.Message}");
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private async Task StopStreamingUserAsync()
+    {
+        IsBusy = true;
+        try
+        {
+            await _streamingCoordinator.StopStreamingAsync("Người dùng nhấn Dừng phát hình");
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
     private async Task DisconnectSessionAsync()
     {
         IsBusy = true;
         try
         {
+            if (_streamingCoordinator.IsStreaming)
+            {
+                await _streamingCoordinator.StopStreamingAsync("Ngắt kết nối phiên USB");
+            }
+
             await _transport.DisconnectAsync("Người dùng ngắt kết nối từ Windows Host");
             UsbTransportStatusText = "Đã đóng socket & gỡ ADB reverse tunnel";
             PingRttText = "—";
+            ClientPerfStatsText = "Android: Đã ngắt kết nối";
         }
         catch (Exception ex)
         {
@@ -419,7 +708,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         try
         {
             double rtt = await _transport.MeasurePingAsync();
-            AppendLog($"Ping/Pong USB thành công: RTT = {rtt:0.00} ms (Lưu ý: đây là độ trễ USB transport, chưa bao gồm encode/decode/render).");
+            AppendLog($"Ping/Pong USB thành công: RTT = {rtt:0.00} ms (Độ trễ gói điều khiển USB, không phải end-to-end display latency).");
         }
         catch (Exception ex)
         {
@@ -433,37 +722,25 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         try
         {
             AppendLog("=== BÁO CÁO CHẨN ĐOÁN KỸ THUẬT ===");
-            AppendLog($"Bộ nhớ RAM tiến trình WiredScreen Host: {_perfMonitor.CurrentProcessMemoryMb:0.0} MB");
-
-            if (_lastHwReport is not null)
-            {
-                AppendLog($"Hệ điều hành: {_lastHwReport.OsDescription} | CPU: {_lastHwReport.CpuName} ({_lastHwReport.CpuThreads} luồng) | RAM tổng: {_lastHwReport.TotalRamGb} GB");
-                AppendLog($"Runtime AMD AMF: {(_lastHwReport.AmfRuntimePresent ? _lastHwReport.AmfRuntimeVersion : "Không có")} | Runtime NVIDIA NVENC: {(_lastHwReport.NvencRuntimePresent ? "Có" : "Không có (bỏ qua an toàn)")}");
-            }
+            AppendLog($"RAM Host: {_perfMonitor.CurrentProcessMemoryMb:0.0} MB | Virtual Display: {VirtualDriverStatusText}");
 
             if (_transport.IsClientAuthenticated)
             {
-                AppendLog("Đang chạy kiểm thử truyền dữ liệu nhị phân tổng hợp hai chiều (20 mẫu Ping + 16 khối 256 KB có kiểm tra CRC-32)...");
-                UsbBenchmarkResult bench = await _transport.RunSyntheticBenchmarkAsync(
-                    pingSamples: 20,
-                    payloadBytes: 262_144,
-                    blockCount: 16);
-
+                AppendLog("Đang chạy kiểm thử băng thông USB hai chiều (20 Ping + 16 khối 256 KB CRC-32)...");
+                UsbBenchmarkResult bench = await _transport.RunSyntheticBenchmarkAsync(20, 262_144, 16);
                 _perfMonitor.RecordBenchmark(bench);
                 BenchmarkSummaryText =
-                    $"RTT TB: {bench.AverageRttMs:0.00} ms (P95: {bench.P95RttMs:0.00} ms) | " +
-                    $"PC->Tablet: {bench.HostToClientMbps:0.0} Mbps | Hai chiều: {bench.ClientToHostMbps:0.0} Mbps | " +
-                    $"Lỗi CRC: {bench.IntegrityErrors} | RAM: {_perfMonitor.CurrentProcessMemoryMb:0.0} MB";
+                    $"RTT TB: {bench.AverageRttMs:0.00} ms | PC->Tab: {bench.HostToClientMbps:0.0} Mbps | " +
+                    $"Hai chiều: {bench.ClientToHostMbps:0.0} Mbps | Lỗi CRC: {bench.IntegrityErrors}";
             }
             else
             {
-                BenchmarkSummaryText = $"Chưa có phiên Android kết nối | RAM Host: {_perfMonitor.CurrentProcessMemoryMb:0.0} MB";
-                AppendLog("Bỏ qua bài đo throughput USB vì Android Client chưa ở trạng thái Connected.");
+                BenchmarkSummaryText = $"Chưa kết nối Android | RAM Host: {_perfMonitor.CurrentProcessMemoryMb:0.0} MB";
             }
         }
         catch (Exception ex)
         {
-            AppendLog($"Lỗi trong quá trình chẩn đoán: {ex.Message}");
+            AppendLog($"Lỗi chẩn đoán: {ex.Message}");
         }
         finally
         {
@@ -471,17 +748,31 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
     }
 
-    private void ApplyConnectionState(ConnectionState state)
+    private void ApplyTransportState(ConnectionState state)
     {
-        CurrentState = state;
+        if (state == ConnectionState.Connected && _streamingCoordinator.IsStreaming)
+        {
+            CurrentState = ConnectionState.Streaming;
+        }
+        else
+        {
+            CurrentState = state;
+        }
+
         if (state == ConnectionState.Connected)
         {
-            UsbTransportStatusText = $"Đã kết nối bảo mật (127.0.0.1:{_transport.BoundLoopbackPort} qua ADB USB)";
+            UsbTransportStatusText = $"Đã kết nối bảo mật (127.0.0.1:{_transport.BoundLoopbackPort} | Reconnect: {_transport.ReconnectCount})";
+        }
+        else if (state == ConnectionState.Reconnecting)
+        {
+            UsbTransportStatusText = "Tạm mất kết nối TCP — Đang chờ Android tự động kết nối lại...";
         }
         else if (state == ConnectionState.Disconnected)
         {
             UsbTransportStatusText = "Đã ngắt kết nối";
         }
+
+        RefreshCommandStates();
     }
 
     private void UpdateSelectedDeviceSummary()
@@ -519,8 +810,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private void RefreshCommandStates()
     {
         RefreshDevicesCommand.RaiseCanExecuteChanged();
+        RefreshDisplaysCommand.RaiseCanExecuteChanged();
+        OpenTestWindowCommand.RaiseCanExecuteChanged();
         ConnectCommand.RaiseCanExecuteChanged();
         DisconnectCommand.RaiseCanExecuteChanged();
+        StartStreamingCommand.RaiseCanExecuteChanged();
+        StopStreamingCommand.RaiseCanExecuteChanged();
         DiagnosticsCommand.RaiseCanExecuteChanged();
         PingTestCommand.RaiseCanExecuteChanged();
     }
@@ -540,5 +835,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null)
         => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
 
-    public ValueTask DisposeAsync() => _transport.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        SystemEvents.DisplaySettingsChanged -= OnSystemDisplaySettingsChanged;
+        if (_testWindow is not null)
+        {
+            RunOnUi(() => _testWindow.Close());
+        }
+
+        await _streamingCoordinator.DisposeAsync();
+        await _transport.DisposeAsync();
+    }
 }

@@ -1,7 +1,7 @@
 namespace WiredScreen.Core.Models;
 
 /// <summary>
-/// Trạng thái vòng đời kết nối của ứng dụng WiredScreen Host.
+/// Trạng thái vòng đời kết nối và truyền hình ảnh của ứng dụng WiredScreen Host.
 /// </summary>
 public enum ConnectionState
 {
@@ -11,6 +11,10 @@ public enum ConnectionState
     DeviceDetected,
     Connecting,
     Connected,
+    PreparingStream,
+    Streaming,
+    Paused,
+    Reconnecting,
     Disconnected,
     Error
 }
@@ -27,6 +31,111 @@ public enum EncoderVendor
     MediaFoundationSoftware,
     Unavailable
 }
+
+public enum DisplaySourceKind
+{
+    SyntheticTestPattern,
+    SyntheticTestWindow,
+    PhysicalMonitor,
+    VirtualDisplay
+}
+
+public enum DisplayOrientationKind
+{
+    Landscape,
+    Portrait,
+    LandscapeFlipped,
+    PortraitFlipped
+}
+
+public sealed record DisplaySourceDescriptor(
+    string Id,
+    string DisplayName,
+    DisplaySourceKind Kind,
+    string DeviceName,
+    bool IsPrimary,
+    bool IsAvailable,
+    int Width,
+    int Height,
+    int DesktopLeft,
+    int DesktopTop,
+    int RefreshRateHz,
+    int DpiScalePercent,
+    DisplayOrientationKind Orientation,
+    int DxgiAdapterIndex = 0,
+    int DxgiOutputIndex = 0,
+    nint WindowHandle = 0,
+    string? StatusReason = null)
+{
+    public string SummaryText => IsAvailable
+        ? $"{DisplayName} — {Width}x{Height} @ {RefreshRateHz}Hz (DPI {DpiScalePercent}%)"
+        : $"{DisplayName} — [Chưa khả dụng: {StatusReason}]";
+}
+
+public sealed record VirtualDriverStatus(
+    bool IsDriverInstalled,
+    bool IsControlPipeReachable,
+    string DriverProjectName,
+    string VerificationStatus,
+    string ConfigFilePath,
+    string Notes);
+
+public sealed record EncoderSelectionOption(
+    string Id,
+    string DisplayName,
+    bool IsAuto,
+    bool IsHardware,
+    EncoderVendor Vendor);
+
+public sealed record VideoStreamConfiguration(
+    string SessionId,
+    int SourceWidth,
+    int SourceHeight,
+    int StreamWidth,
+    int StreamHeight,
+    int CodedWidth,
+    int CodedHeight,
+    int Fps,
+    int BitrateBps,
+    string CodecMime,
+    string EncoderName,
+    bool IsHardwareEncoder,
+    DisplaySourceKind SourceKind,
+    string SourceName);
+
+public sealed record HostStreamStatistics(
+    double CaptureFps,
+    double EncoderFps,
+    double OutputFps,
+    double AverageCaptureMs,
+    double AverageEncodeMs,
+    double ActualBitrateMbps,
+    int LastFrameBytes,
+    int QueueDepth,
+    long DroppedPreEncodeFrames,
+    long KeyframesSent,
+    long TotalFramesSent,
+    long TotalBytesSent,
+    long TotalBytesReceived,
+    int ReconnectCount,
+    double LastRttMs,
+    double CpuUsagePercent,
+    double ProcessMemoryMb,
+    string ActiveEncoderName,
+    bool IsHardwareEncoder);
+
+public sealed record ClientStreamStatistics(
+    double ReceivedFps,
+    double DecodedFps,
+    double RenderedFps,
+    string DecoderName,
+    bool IsHardwareDecoder,
+    double AverageDecodeMs,
+    int QueueDepth,
+    long DroppedFrames,
+    double AppMemoryMb,
+    int BatteryPercent,
+    double BatteryTempCelsius);
 
 public sealed record AndroidDeviceInfo(
     string Serial,

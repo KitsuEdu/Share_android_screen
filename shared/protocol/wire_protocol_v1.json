@@ -1,22 +1,28 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "protocolName": "WiredScreen USB Loopback Transport Protocol",
+  "protocolName": "WiredScreen USB Loopback Transport & Streaming Protocol",
   "protocolVersion": 1,
   "magicHex": "0x5753524E",
   "magicAscii": "WSRN",
   "defaultLoopbackHost": "127.0.0.1",
   "defaultLoopbackPort": 38451,
   "headerSizeBytes": 24,
+  "videoFrameSubHeaderSizeBytes": 16,
   "maxPayloadSizeBytes": 4194304,
   "byteOrder": "BigEndian",
   "headerLayout": [
     { "offset": 0, "size": 4, "type": "uint32", "name": "magic", "description": "0x5753524E ('WSRN')" },
     { "offset": 4, "size": 1, "type": "uint8", "name": "version", "description": "Protocol version (1)" },
-    { "offset": 5, "size": 1, "type": "uint8", "name": "messageType", "description": "WireMessageType enum value" },
-    { "offset": 6, "size": 2, "type": "uint16", "name": "flags", "description": "Bit flags (reserved, 0 in v1)" },
+    { "offset": 5, "size": 1, "type": "uint8", "name": "messageType", "description": "WireMessageType enum value (1..18)" },
+    { "offset": 6, "size": 2, "type": "uint16", "name": "flags", "description": "VideoFrameFlags bitmask (bit0=Keyframe, bit1=CodecConfig, bit2=EndOfStream)" },
     { "offset": 8, "size": 4, "type": "uint32", "name": "messageId", "description": "Monotonic message identifier or correlated request ID" },
     { "offset": 12, "size": 8, "type": "int64", "name": "timestampUnixMs", "description": "Sender UTC timestamp in milliseconds" },
     { "offset": 20, "size": 4, "type": "uint32", "name": "payloadLength", "description": "Payload size in bytes (0..4194304)" }
+  ],
+  "videoBinaryPayloadLayout": [
+    { "offset": 0, "size": 8, "type": "uint64", "name": "frameId", "description": "Monotonic video access unit frame index" },
+    { "offset": 8, "size": 8, "type": "int64", "name": "presentationTimestampUs", "description": "Presentation timestamp in microseconds from stream start" },
+    { "offset": 16, "size": -1, "type": "bytes", "name": "annexBNalData", "description": "Raw H.264 Annex-B NAL units (SPS/PPS for VIDEO_CONFIG or IDR/Slice for VIDEO_FRAME)" }
   ],
   "messageTypes": {
     "HELLO": 1,
@@ -28,6 +34,14 @@
     "TEST_DATA": 7,
     "TEST_RESULT": 8,
     "DISCONNECT": 9,
-    "ERROR": 10
+    "ERROR": 10,
+    "STREAM_CONFIG": 11,
+    "STREAM_START": 12,
+    "STREAM_STOP": 13,
+    "VIDEO_CONFIG": 14,
+    "VIDEO_FRAME": 15,
+    "REQUEST_KEYFRAME": 16,
+    "STREAM_STATS": 17,
+    "STREAM_ERROR": 18
   }
 }

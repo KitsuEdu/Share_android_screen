@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Threading.Channels;
 using WiredScreen.Core.Abstractions;
 using WiredScreen.Core.Models;
 using WiredScreen.Core.Protocol;
@@ -13,17 +14,27 @@ namespace WiredScreen.Transport.Usb;
 /// <summary>
 /// Máy chủ TCP Loopback (chỉ bind vào <c>127.0.0.1</c>, tuyệt đối không bind <c>0.0.0.0</c>)
 /// kết hợp ADB Reverse Tunnel cho riêng thiết bị đã chọn.
-/// Hỗ trợ xác thực phiên HMAC nonce, trao đổi thông tin thiết bị hai chiều, Ping/Pong RTT,
-/// kiểm thử băng thông &amp; CRC-32 hai chiều, và tự động dọn dẹp tunnel khi ngắt kết nối.
+/// Nâng cấp Task 03:
+/// - Tách ưu tiên gói điều khiển (Control Messages) khỏi luồng Video nhị phân (Video Binary Frames).
+/// - Hàng đợi khung hình giới hạn (<c>MaxVideoQueueCapacity = 3</c>) chống tích lũy độ trễ và bảo vệ bộ nhớ.
+/// - Vòng lặp Heartbeat Ping tự động, đếm lưu lượng byte hai chiều, đếm số lần Reconnect và chuyển tiếp <c>REQUEST_KEYFRAME</c> / <c>STREAM_STATS</c>.
 /// </summary>
 public sealed class AdbReverseLoopbackTransport : ITransport
 {
+    public const int MaxVideoQueueCapacity = 3;
+
     private readonly AdbClient? _adbClient;
     private readonly int _remoteAndroidPort;
     private readonly int _requestedLocalPort;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly ConcurrentDictionary<uint, TaskCompletionSource<WireFrame>> _pendingRequests = new();
     private readonly ConcurrentQueue<(int Length, uint Crc32, bool Valid)> _incomingClientTestBlocks = new();
+
+    private Channel<EncodedH264AccessUnit>? _videoChannel;
+    private int _pendingVideoFrames;
+    private long _totalBytesSent;
+    private long _totalBytesReceived;
+    private int _authenticatedSessionsCount;
 
     private TcpListener? _listener;
     private TcpClient? _activeClient;
@@ -38,6 +49,11 @@ public sealed class AdbReverseLoopbackTransport : ITransport
     public bool IsRunning => _listener is not null;
     public bool IsClientAuthenticated { get; private set; }
     public int BoundLoopbackPort { get; private set; }
+    public string CurrentSessionId { get; private set; } = string.Empty;
+    public long TotalBytesSent => Interlocked.Read(ref _totalBytesSent);
+    public long TotalBytesReceived => Interlocked.Read(ref _totalBytesReceived);
+    public int ReconnectCount => Math.Max(0, _authenticatedSessionsCount - 1);
+    public int PendingVideoQueueDepth => Volatile.Read(ref _pendingVideoFrames);
 
     public PeerDeviceInfoPayload? RemoteDeviceInfo { get; private set; }
     public PeerCapabilitiesPayload? RemoteCapabilities { get; private set; }
@@ -47,6 +63,9 @@ public sealed class AdbReverseLoopbackTransport : ITransport
     public event EventHandler<double>? PingUpdated;
     public event EventHandler<PeerDeviceInfoPayload>? RemoteDeviceInfoReceived;
     public event EventHandler<PeerCapabilitiesPayload>? RemoteCapabilitiesReceived;
+    public event EventHandler? KeyframeRequestedByClient;
+    public event EventHandler<StreamStatsPayload>? ClientStatsReceived;
+    public event EventHandler<StreamErrorPayload>? ClientStreamErrorReceived;
 
     public AdbReverseLoopbackTransport(
         AdbClient? adbClient = null,
@@ -64,11 +83,13 @@ public sealed class AdbReverseLoopbackTransport : ITransport
 
         _activeDeviceSerial = deviceSerial;
         _activeProfile = activeProfile;
+        Interlocked.Exchange(ref _totalBytesSent, 0);
+        Interlocked.Exchange(ref _totalBytesReceived, 0);
+        _authenticatedSessionsCount = 0;
         _sessionCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
         EmitState(ConnectionState.Connecting);
 
-        // Chỉ lắng nghe trên 127.0.0.1 (Loopback) để đảm bảo an toàn mạng nội bộ công ty
         _listener = new TcpListener(IPAddress.Loopback, _requestedLocalPort);
         _listener.Server.NoDelay = true;
         _listener.Start(backlog: 2);
@@ -95,8 +116,8 @@ public sealed class AdbReverseLoopbackTransport : ITransport
             {
                 incoming = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
                 incoming.NoDelay = true;
-                incoming.ReceiveBufferSize = 512 * 1024;
-                incoming.SendBufferSize = 512 * 1024;
+                incoming.ReceiveBufferSize = 1024 * 1024;
+                incoming.SendBufferSize = 1024 * 1024;
 
                 var remoteEp = incoming.Client.RemoteEndPoint as IPEndPoint;
                 if (remoteEp is null || !IPAddress.IsLoopback(remoteEp.Address))
@@ -125,7 +146,7 @@ public sealed class AdbReverseLoopbackTransport : ITransport
                 EmitLog($"Lỗi phiên kết nối USB: {ex.Message}");
                 if (!ct.IsCancellationRequested)
                 {
-                    EmitState(ConnectionState.Connecting);
+                    EmitState(_authenticatedSessionsCount > 0 ? ConnectionState.Reconnecting : ConnectionState.Connecting);
                 }
             }
         }
@@ -133,7 +154,6 @@ public sealed class AdbReverseLoopbackTransport : ITransport
 
     private async Task HandleClientSessionAsync(TcpClient client, CancellationToken ct)
     {
-        // Đóng client cũ nếu tablet vừa reconnect sau khi rớt cáp tạm thời
         CloseActiveClientOnly();
 
         _activeClient = client;
@@ -150,6 +170,8 @@ public sealed class AdbReverseLoopbackTransport : ITransport
             return;
         }
 
+        Interlocked.Add(ref _totalBytesReceived, WireProtocolConstants.HeaderSize + helloFrame.Payload.Length);
+
         HelloPayload? hello = helloFrame.DeserializeJson<HelloPayload>();
         if (hello is null ||
             !string.Equals(hello.ProtocolId, WireProtocolConstants.ProtocolIdentifier, StringComparison.Ordinal) ||
@@ -159,7 +181,6 @@ public sealed class AdbReverseLoopbackTransport : ITransport
             return;
         }
 
-        // Xác thực HMAC phiên tối thiểu để ngăn tiến trình lạ trên máy tự ý kết nối vào cổng loopback
         string expectedClientTag = WireFraming.ComputeSessionProofHex(hello.NonceHex, hello.Role, "CLIENT_HELLO");
         if (!string.Equals(hello.AuthTagHex, expectedClientTag, StringComparison.OrdinalIgnoreCase))
         {
@@ -168,12 +189,13 @@ public sealed class AdbReverseLoopbackTransport : ITransport
         }
 
         string sessionId = Guid.NewGuid().ToString("N")[..12];
+        CurrentSessionId = sessionId;
         string hostProof = WireFraming.ComputeSessionProofHex(hello.NonceHex, sessionId, "HOST_ACK");
 
         var ack = new HelloAckPayload(
             Accepted: true,
             SessionId: sessionId,
-            HostAppVersion: "0.1.0",
+            HostAppVersion: "0.2.0",
             ClientNonceEchoHex: hello.NonceHex,
             AuthProofHex: hostProof,
             SelectedProfileId: _activeProfile.Id,
@@ -181,11 +203,13 @@ public sealed class AdbReverseLoopbackTransport : ITransport
 
         await SendJsonInternalAsync(WireMessageType.HelloAck, NextId(), ack, ct).ConfigureAwait(false);
 
+        _authenticatedSessionsCount++;
+        ResetBoundedVideoChannel();
         IsClientAuthenticated = true;
-        EmitLog($"Handshake xác thực thành công với {hello.AppName} v{hello.AppVersion} (Session: {sessionId}).");
+
+        EmitLog($"Handshake xác thực thành công với {hello.AppName} v{hello.AppVersion} (Session: {sessionId}, Lần kết nối #{_authenticatedSessionsCount}).");
         EmitState(ConnectionState.Connected);
 
-        // Gửi thông tin Host Windows sang Android
         var hostInfo = new PeerDeviceInfoPayload(
             Role: "WindowsHost",
             DeviceName: "WiredScreen Windows Host",
@@ -211,31 +235,217 @@ public sealed class AdbReverseLoopbackTransport : ITransport
 
         await SendJsonInternalAsync(WireMessageType.Capabilities, NextId(), hostCaps, ct).ConfigureAwait(false);
 
-        // Vòng lặp đọc gói tin từ Android Client
+        using var clientSessionCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task videoSenderTask = Task.Run(() => DrainVideoChannelLoopAsync(clientSessionCts.Token));
+        Task heartbeatTask = Task.Run(() => HeartbeatLoopAsync(clientSessionCts.Token));
+
         try
         {
-            while (!ct.IsCancellationRequested && _activeStream is not null)
+            while (!clientSessionCts.IsCancellationRequested && _activeStream is not null)
             {
-                WireFrame? frame = await WireFraming.ReadFrameAsync(_activeStream, ct).ConfigureAwait(false);
+                WireFrame? frame = await WireFraming.ReadFrameAsync(_activeStream, clientSessionCts.Token).ConfigureAwait(false);
                 if (frame is null)
                 {
                     EmitLog("Thiết bị Android đã đóng luồng kết nối TCP.");
                     break;
                 }
 
-                await DispatchIncomingFrameAsync(frame, ct).ConfigureAwait(false);
+                Interlocked.Add(ref _totalBytesReceived, WireProtocolConstants.HeaderSize + frame.Payload.Length);
+                await DispatchIncomingFrameAsync(frame, clientSessionCts.Token).ConfigureAwait(false);
             }
         }
         finally
         {
+            await clientSessionCts.CancelAsync().ConfigureAwait(false);
+            ClearVideoQueue();
+            _videoChannel?.Writer.TryComplete();
+
+            try { await videoSenderTask.ConfigureAwait(false); } catch { }
+            try { await heartbeatTask.ConfigureAwait(false); } catch { }
+
             FailAllPendingRequests("Kết nối TCP với thiết bị Android đã kết thúc.");
             IsClientAuthenticated = false;
             CloseActiveClientOnly();
             if (!ct.IsCancellationRequested)
             {
-                EmitLog("Phiên kết nối tạm ngắt. Máy chủ vẫn sẵn sàng chờ thiết bị tự động kết nối lại...");
-                EmitState(ConnectionState.Connecting);
+                EmitLog("Phiên kết nối tạm ngắt. Đang ở chế độ Reconnecting chờ Android tự kết nối lại...");
+                EmitState(ConnectionState.Reconnecting);
             }
+        }
+    }
+
+    private void ResetBoundedVideoChannel()
+    {
+        Interlocked.Exchange(ref _pendingVideoFrames, 0);
+        _videoChannel = Channel.CreateBounded<EncodedH264AccessUnit>(new BoundedChannelOptions(MaxVideoQueueCapacity)
+        {
+            SingleReader = true,
+            SingleWriter = false,
+            FullMode = BoundedChannelFullMode.Wait
+        });
+    }
+
+    public bool TryEnqueueVideoFrame(EncodedH264AccessUnit unit)
+    {
+        Channel<EncodedH264AccessUnit>? ch = _videoChannel;
+        if (!IsClientAuthenticated || ch is null)
+        {
+            return false;
+        }
+
+        // Kiểm tra dung lượng hàng đợi nghiêm ngặt để không tạo backlog gây tích lũy độ trễ
+        if (Volatile.Read(ref _pendingVideoFrames) >= MaxVideoQueueCapacity)
+        {
+            return false;
+        }
+
+        if (ch.Writer.TryWrite(unit))
+        {
+            Interlocked.Increment(ref _pendingVideoFrames);
+            return true;
+        }
+
+        return false;
+    }
+
+    public void ClearVideoQueue()
+    {
+        Channel<EncodedH264AccessUnit>? ch = _videoChannel;
+        if (ch is null)
+        {
+            Interlocked.Exchange(ref _pendingVideoFrames, 0);
+            return;
+        }
+
+        while (ch.Reader.TryRead(out _))
+        {
+            int after = Interlocked.Decrement(ref _pendingVideoFrames);
+            if (after < 0)
+            {
+                Interlocked.Exchange(ref _pendingVideoFrames, 0);
+            }
+        }
+    }
+
+    private async Task DrainVideoChannelLoopAsync(CancellationToken ct)
+    {
+        Channel<EncodedH264AccessUnit>? ch = _videoChannel;
+        if (ch is null)
+        {
+            return;
+        }
+
+        while (await ch.Reader.WaitToReadAsync(ct).ConfigureAwait(false))
+        {
+            while (ch.Reader.TryRead(out EncodedH264AccessUnit? unit))
+            {
+                int rem = Interlocked.Decrement(ref _pendingVideoFrames);
+                if (rem < 0)
+                {
+                    Interlocked.Exchange(ref _pendingVideoFrames, 0);
+                }
+
+                NetworkStream? stream = _activeStream;
+                if (stream is null || !IsClientAuthenticated)
+                {
+                    continue;
+                }
+
+                ushort flags = unit.IsKeyframe ? (ushort)VideoFrameFlags.Keyframe : (ushort)VideoFrameFlags.None;
+                uint msgId = NextId();
+
+                await _writeLock.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    await WireFraming.WriteVideoBinaryFrameAsync(
+                        stream,
+                        WireMessageType.VideoFrame,
+                        msgId,
+                        flags,
+                        unit.FrameId,
+                        unit.PresentationTimestampUs,
+                        unit.Data.AsMemory(0, unit.Length),
+                        ct).ConfigureAwait(false);
+
+                    Interlocked.Add(ref _totalBytesSent, WireProtocolConstants.HeaderSize + WireProtocolConstants.VideoFrameSubHeaderSize + unit.Length);
+                }
+                finally
+                {
+                    _writeLock.Release();
+                }
+            }
+        }
+    }
+
+    private async Task HeartbeatLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(250, ct).ConfigureAwait(false);
+            if (IsClientAuthenticated)
+            {
+                await MeasurePingAsync(ct).ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+        }
+
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(2500));
+        while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+        {
+            if (!IsClientAuthenticated)
+            {
+                continue;
+            }
+
+            try
+            {
+                await MeasurePingAsync(ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Lỗi ping đơn lẻ sẽ được vòng đọc chính phát hiện nếu đứt socket
+            }
+        }
+    }
+
+    public Task SendControlMessageAsync<T>(WireMessageType type, T payload, CancellationToken cancellationToken = default)
+    {
+        EnsureConnected();
+        return SendJsonInternalAsync(type, NextId(), payload, cancellationToken);
+    }
+
+    public async Task SendCodecConfigAsync(ulong streamGeneration, ReadOnlyMemory<byte> annexBSpsPps, long ptsUs, CancellationToken cancellationToken = default)
+    {
+        EnsureConnected();
+        NetworkStream? stream = _activeStream;
+        if (stream is null)
+        {
+            throw new InvalidOperationException("Chưa có luồng TCP hoạt động.");
+        }
+
+        uint msgId = NextId();
+        ushort flags = (ushort)VideoFrameFlags.CodecConfig;
+
+        await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await WireFraming.WriteVideoBinaryFrameAsync(
+                stream,
+                WireMessageType.VideoConfig,
+                msgId,
+                flags,
+                streamGeneration,
+                ptsUs,
+                annexBSpsPps,
+                cancellationToken).ConfigureAwait(false);
+
+            Interlocked.Add(ref _totalBytesSent, WireProtocolConstants.HeaderSize + WireProtocolConstants.VideoFrameSubHeaderSize + annexBSpsPps.Length);
+        }
+        finally
+        {
+            _writeLock.Release();
         }
     }
 
@@ -261,7 +471,7 @@ public sealed class AdbReverseLoopbackTransport : ITransport
                 if (caps is not null)
                 {
                     RemoteCapabilities = caps;
-                    EmitLog($"Năng lực Decoder Android: HW H.264={caps.SupportsHardwareH264}, LowLatency={caps.SupportsLowLatency}, Tối đa {caps.MaxSupportedWidth}x{caps.MaxSupportedHeight}@{caps.MaxSupportedFps}fps, Codecs=[{string.Join(", ", caps.H264Codecs)}].");
+                    EmitLog($"Năng lực Decoder Android: HW H.264={caps.SupportsHardwareH264}, LowLatency={caps.SupportsLowLatency}, Tối đa {caps.MaxSupportedWidth}x{caps.MaxSupportedHeight}@{caps.MaxSupportedFps}fps.");
                     RemoteCapabilitiesReceived?.Invoke(this, caps);
                 }
                 break;
@@ -278,6 +488,35 @@ public sealed class AdbReverseLoopbackTransport : ITransport
                 if (_pendingRequests.TryRemove(frame.MessageId, out TaskCompletionSource<WireFrame>? tcs))
                 {
                     tcs.TrySetResult(frame);
+                }
+                break;
+            }
+
+            case WireMessageType.RequestKeyframe:
+            {
+                RequestKeyframePayload? req = frame.DeserializeJson<RequestKeyframePayload>();
+                EmitLog($"Android Client yêu cầu IDR Keyframe đồng bộ lại (Lý do: {req?.Reason ?? "Surface/Resync"}).");
+                KeyframeRequestedByClient?.Invoke(this, EventArgs.Empty);
+                break;
+            }
+
+            case WireMessageType.StreamStats:
+            {
+                StreamStatsPayload? stats = frame.DeserializeJson<StreamStatsPayload>();
+                if (stats is not null)
+                {
+                    ClientStatsReceived?.Invoke(this, stats);
+                }
+                break;
+            }
+
+            case WireMessageType.StreamError:
+            {
+                StreamErrorPayload? sErr = frame.DeserializeJson<StreamErrorPayload>();
+                if (sErr is not null)
+                {
+                    EmitLog($"Cảnh báo Decoder Android [{sErr.Code}]: {sErr.Message}");
+                    ClientStreamErrorReceived?.Invoke(this, sErr);
                 }
                 break;
             }
@@ -375,7 +614,6 @@ public sealed class AdbReverseLoopbackTransport : ITransport
         {
         }
 
-        // 1. Đo RTT (Ping/Pong)
         var rtts = new List<double>(pingSamples);
         for (int i = 0; i < pingSamples; i++)
         {
@@ -390,7 +628,6 @@ public sealed class AdbReverseLoopbackTransport : ITransport
         int p95Idx = Math.Clamp((int)Math.Ceiling(rtts.Count * 0.95) - 1, 0, rtts.Count - 1);
         double p95Rtt = rtts[p95Idx];
 
-        // 2. Đo chiều PC -> Android (với xác thực CRC-32 từng khối)
         int integrityErrors = 0;
         long hostToClientBytes = 0;
         var swDown = Stopwatch.StartNew();
@@ -398,7 +635,6 @@ public sealed class AdbReverseLoopbackTransport : ITransport
         for (int b = 0; b < blockCount; b++)
         {
             uint msgId = NextId();
-            bool askClientEchoOnLastHalf = b >= (blockCount / 2);
             byte[] block = WireFraming.BuildSyntheticTestPayload(payloadBytes, (uint)(0x1000 + b), requestEchoBack: false);
 
             var tcs = new TaskCompletionSource<WireFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -429,14 +665,12 @@ public sealed class AdbReverseLoopbackTransport : ITransport
         swDown.Stop();
         double hostToClientMbps = (hostToClientBytes * 8.0) / (Math.Max(0.001, swDown.Elapsed.TotalSeconds) * 1_000_000.0);
 
-        // 3. Đo chiều Android -> PC (yêu cầu Client phản hồi khối nhị phân cùng kích thước)
         long clientToHostBytes = 0;
         var swUp = Stopwatch.StartNew();
 
         for (int b = 0; b < blockCount; b++)
         {
             uint msgId = NextId();
-            // Gửi gói mồi 64-byte có cờ echoRequested=true để yêu cầu Android gửi khối ngược lại hoặc đo echo hai chiều
             byte[] echoBlock = WireFraming.BuildSyntheticTestPayload(payloadBytes, (uint)(0x5000 + b), requestEchoBack: true);
 
             var tcs = new TaskCompletionSource<WireFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -456,7 +690,6 @@ public sealed class AdbReverseLoopbackTransport : ITransport
                     integrityErrors++;
                 }
 
-                // Chờ nhận khối dữ liệu chiều Android -> PC
                 var waitSw = Stopwatch.StartNew();
                 while (_incomingClientTestBlocks.IsEmpty && waitSw.ElapsedMilliseconds < 3000 && !cancellationToken.IsCancellationRequested)
                 {
@@ -483,7 +716,6 @@ public sealed class AdbReverseLoopbackTransport : ITransport
         }
 
         swUp.Stop();
-        // Chiều thứ 3 bao gồm cả gửi + nhận (round-trip bulk), nên tốc độ hiệu dụng một chiều xấp xỉ * 2 lượng dữ liệu phản hồi
         double clientToHostMbps = ((clientToHostBytes * 2.0) * 8.0) / (Math.Max(0.001, swUp.Elapsed.TotalSeconds) * 1_000_000.0);
 
         long totalBytes = hostToClientBytes + (clientToHostBytes * 2);
@@ -506,6 +738,8 @@ public sealed class AdbReverseLoopbackTransport : ITransport
 
     public async Task DisconnectAsync(string reason = "Host requested disconnect", CancellationToken cancellationToken = default)
     {
+        ClearVideoQueue();
+
         if (IsClientAuthenticated && _activeStream is not null)
         {
             try
@@ -514,7 +748,6 @@ public sealed class AdbReverseLoopbackTransport : ITransport
             }
             catch
             {
-                // Bỏ qua lỗi ghi nếu socket đã đứt
             }
         }
 
@@ -527,27 +760,13 @@ public sealed class AdbReverseLoopbackTransport : ITransport
 
         if (_listener is not null)
         {
-            try
-            {
-                _listener.Stop();
-            }
-            catch
-            {
-            }
-
+            try { _listener.Stop(); } catch { }
             _listener = null;
         }
 
         if (_acceptLoopTask is not null)
         {
-            try
-            {
-                await _acceptLoopTask.ConfigureAwait(false);
-            }
-            catch
-            {
-            }
-
+            try { await _acceptLoopTask.ConfigureAwait(false); } catch { }
             _acceptLoopTask = null;
         }
 
@@ -601,10 +820,13 @@ public sealed class AdbReverseLoopbackTransport : ITransport
             throw new InvalidOperationException("Chưa có luồng kết nối TCP hoạt động.");
         }
 
+        byte[] jsonBytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(payload, WireJson.Options);
+
         await _writeLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await WireFraming.WriteJsonFrameAsync(stream, type, msgId, payload, ct).ConfigureAwait(false);
+            await WireFraming.WriteFrameAsync(stream, type, msgId, jsonBytes, ct).ConfigureAwait(false);
+            Interlocked.Add(ref _totalBytesSent, WireProtocolConstants.HeaderSize + jsonBytes.Length);
         }
         finally
         {
@@ -624,6 +846,7 @@ public sealed class AdbReverseLoopbackTransport : ITransport
         try
         {
             await WireFraming.WriteFrameAsync(stream, type, msgId, payload, ct).ConfigureAwait(false);
+            Interlocked.Add(ref _totalBytesSent, WireProtocolConstants.HeaderSize + payload.Length);
         }
         finally
         {
@@ -633,22 +856,8 @@ public sealed class AdbReverseLoopbackTransport : ITransport
 
     private void CloseActiveClientOnly()
     {
-        try
-        {
-            _activeStream?.Dispose();
-        }
-        catch
-        {
-        }
-
-        try
-        {
-            _activeClient?.Dispose();
-        }
-        catch
-        {
-        }
-
+        try { _activeStream?.Dispose(); } catch { }
+        try { _activeClient?.Dispose(); } catch { }
         _activeStream = null;
         _activeClient = null;
     }
@@ -674,13 +883,7 @@ public sealed class AdbReverseLoopbackTransport : ITransport
 
     private uint NextId() => Interlocked.Increment(ref _nextMessageId);
 
-    private void EmitLog(string message)
-    {
-        LogEmitted?.Invoke(this, message);
-    }
+    private void EmitLog(string message) => LogEmitted?.Invoke(this, message);
 
-    private void EmitState(ConnectionState state)
-    {
-        StateChanged?.Invoke(this, state);
-    }
+    private void EmitState(ConnectionState state) => StateChanged?.Invoke(this, state);
 }

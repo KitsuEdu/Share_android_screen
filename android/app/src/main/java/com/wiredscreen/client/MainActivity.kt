@@ -9,8 +9,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,8 +21,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -30,6 +34,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -44,6 +49,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.wiredscreen.client.diagnostics.DeviceDiagnosticsCollector
 import com.wiredscreen.client.diagnostics.DeviceDiagnosticsSnapshot
 import com.wiredscreen.client.transport.ClientConnectionState
@@ -75,17 +83,26 @@ class MainActivity : ComponentActivity() {
                     snapshotProvider = { DeviceDiagnosticsCollector.collect(applicationContext) },
                     initialSnapshot = initialSnapshot,
                     usbClient = usbClient,
-                    onKeepScreenOnChanged = { keepOn ->
+                    onStreamingFullscreenChanged = { fullscreen ->
                         runOnUiThread {
-                            if (keepOn) {
-                                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                            } else {
-                                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                            }
+                            updateWindowFlagsForStreaming(fullscreen)
                         }
                     }
                 )
             }
+        }
+    }
+
+    private fun updateWindowFlagsForStreaming(isStreaming: Boolean) {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (isStreaming) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            controller.show(WindowInsetsCompat.Type.systemBars())
         }
     }
 
@@ -95,7 +112,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        // Không chạy tác vụ ngầm liên tục khi ứng dụng bị đưa xuống nền hoặc tắt màn hình
+        updateWindowFlagsForStreaming(false)
         usbClient.stopSession(userInitiated = false)
         super.onStop()
     }
@@ -103,8 +120,7 @@ class MainActivity : ComponentActivity() {
 
 private enum class ClientTab {
     CONNECTION,
-    DIAGNOSTICS,
-    STAGE_PREVIEW
+    DIAGNOSTICS
 }
 
 @Composable
@@ -112,7 +128,7 @@ private fun WiredScreenRoot(
     snapshotProvider: () -> DeviceDiagnosticsSnapshot,
     initialSnapshot: DeviceDiagnosticsSnapshot,
     usbClient: UsbLoopbackClient,
-    onKeepScreenOnChanged: (Boolean) -> Unit
+    onStreamingFullscreenChanged: (Boolean) -> Unit
 ) {
     var showSplash by remember { mutableStateOf(true) }
     var activeTab by remember { mutableStateOf(ClientTab.CONNECTION) }
@@ -121,57 +137,220 @@ private fun WiredScreenRoot(
     val telemetry by usbClient.telemetry.collectAsState()
     val logs by usbClient.logs.collectAsState()
 
+    val isLiveVideoActive = telemetry.state == ClientConnectionState.CONNECTED && telemetry.isStreamingVideo
+
     LaunchedEffect(Unit) {
-        delay(650)
+        delay(450)
         showSplash = false
     }
 
-    LaunchedEffect(telemetry.state) {
-        onKeepScreenOnChanged(telemetry.state == ClientConnectionState.CONNECTED)
+    LaunchedEffect(isLiveVideoActive) {
+        onStreamingFullscreenChanged(isLiveVideoActive)
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        if (showSplash) {
-            SplashView()
-        } else {
-            Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
-                TopHeaderBar(
-                    snapshot = snapshot,
-                    telemetry = telemetry,
-                    activeTab = activeTab,
-                    onSelectTab = {
-                        if (it == ClientTab.DIAGNOSTICS) {
-                            snapshot = snapshotProvider()
-                        }
-                        activeTab = it
-                    }
-                )
+        when {
+            showSplash -> SplashView()
 
-                Spacer(modifier = Modifier.height(10.dp))
+            // CHẾ ĐỘ STREAMING TOÀN MÀN HÌNH:
+            // Không có thanh toolbar cố định che hình; tự động hủy SurfaceView ngay khi ngắt kết nối hoặc Stop Streaming để không bao giờ treo ở frame cũ.
+            isLiveVideoActive -> FullscreenLiveVideoView(
+                telemetry = telemetry,
+                usbClient = usbClient
+            )
 
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    when (activeTab) {
-                        ClientTab.CONNECTION -> ConnectionDashboardView(
-                            snapshot = snapshot,
-                            telemetry = telemetry,
-                            logs = logs,
-                            onReconnect = {
+            else -> {
+                Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+                    TopHeaderBar(
+                        snapshot = snapshot,
+                        telemetry = telemetry,
+                        activeTab = activeTab,
+                        onSelectTab = {
+                            if (it == ClientTab.DIAGNOSTICS) {
                                 snapshot = snapshotProvider()
-                                usbClient.startAutoConnect(snapshotProvider)
-                            },
-                            onDisconnect = { usbClient.stopSession(userInitiated = true) },
-                            onPing = { usbClient.sendManualPing() }
-                        )
+                            }
+                            activeTab = it
+                        }
+                    )
 
-                        ClientTab.DIAGNOSTICS -> DiagnosticsScreenView(
-                            snapshot = snapshot,
-                            onRefreshDiagnostics = { snapshot = snapshotProvider() }
-                        )
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                        ClientTab.STAGE_PREVIEW -> SurfaceStagePlaceholderView(
-                            snapshot = snapshot,
-                            telemetry = telemetry
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        when (activeTab) {
+                            ClientTab.CONNECTION -> ConnectionDashboardView(
+                                snapshot = snapshot,
+                                telemetry = telemetry,
+                                logs = logs,
+                                onReconnect = {
+                                    snapshot = snapshotProvider()
+                                    usbClient.startAutoConnect(snapshotProvider)
+                                },
+                                onDisconnect = { usbClient.stopSession(userInitiated = true) },
+                                onPing = { usbClient.sendManualPing() }
+                            )
+
+                            ClientTab.DIAGNOSTICS -> DiagnosticsScreenView(
+                                snapshot = snapshot,
+                                onRefreshDiagnostics = { snapshot = snapshotProvider() }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullscreenLiveVideoView(
+    telemetry: ClientSessionTelemetry,
+    usbClient: UsbLoopbackClient
+) {
+    var showFloatingPanel by remember { mutableStateOf(false) }
+    var showPerfOverlay by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            usbClient.detachVideoSurface(null)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        // Giữ nguyên tỷ lệ hình ảnh (Aspect-Ratio Fit), căn giữa trên nền đen, tuyệt đối không kéo méo chữ/hình và không crop nội dung desktop
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            val streamW = telemetry.streamWidth.coerceAtLeast(1)
+            val streamH = telemetry.streamHeight.coerceAtLeast(1)
+            val videoAspect = streamW.toFloat() / streamH.toFloat()
+            val containerAspect = maxWidth.value / maxHeight.value.coerceAtLeast(1f)
+
+            val boxWidth = if (containerAspect > videoAspect) {
+                maxHeight * videoAspect
+            } else {
+                maxWidth
+            }
+            val boxHeight = if (containerAspect > videoAspect) {
+                maxHeight
+            } else {
+                maxWidth / videoAspect
+            }
+
+            AndroidView(
+                modifier = Modifier.size(boxWidth, boxHeight),
+                factory = { ctx ->
+                    SurfaceView(ctx).apply {
+                        setBackgroundColor(AndroidColor.TRANSPARENT)
+                        holder.addCallback(object : SurfaceHolder.Callback {
+                            override fun surfaceCreated(holder: SurfaceHolder) {
+                                usbClient.attachVideoSurface(holder.surface)
+                            }
+
+                            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                                usbClient.attachVideoSurface(holder.surface)
+                            }
+
+                            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                usbClient.detachVideoSurface(holder.surface)
+                            }
+                        })
+                    }
+                }
+            )
+        }
+
+        // Performance Overlay tùy chọn (mặc định tắt để không che màn hình)
+        if (showPerfOverlay) {
+            val dm = telemetry.decoderMetrics
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+                    .background(Color(0xBF0F131A), RoundedCornerShape(6.dp))
+                    .border(1.dp, Color(0xFF334155), RoundedCornerShape(6.dp))
+                    .padding(10.dp)
+            ) {
+                Text(
+                    text = "Luồng USB: ${telemetry.streamWidth}x${telemetry.streamHeight} @ ${telemetry.streamFps}fps",
+                    color = Color(0xFF93C5FD),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+                Text(
+                    text = "FPS Nhận/Giải mã/Hiển thị: ${String.format("%.1f / %.1f / %.1f", dm.receivedFps, dm.decodedFps, dm.renderedFps)}",
+                    color = Color(0xFF4ADE80),
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                Text(
+                    text = "Decoder: ${dm.decoderName} (${if (dm.isHardwareDecoder) "HW" else "SW"}) | ${String.format("%.2f ms", dm.averageDecodeMs)}",
+                    color = Color(0xFFE2E8F0),
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                Text(
+                    text = "Queue: ${dm.queueDepth} | Drop: ${dm.droppedFrames} | Ping RTT: ${telemetry.lastPingRttMs?.let { String.format("%.2f ms", it) } ?: "—"} | RAM: ${String.format("%.1f MB", telemetry.appMemoryMb)}",
+                    color = Color(0xFFCBD5E1),
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        }
+
+        // Nút mở bảng điều khiển siêu gọn ở góc trên phải (mờ nhẹ, không che nội dung)
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(10.dp)
+        ) {
+            if (!showFloatingPanel) {
+                Box(
+                    modifier = Modifier
+                        .background(Color(0x661E293B), RoundedCornerShape(16.dp))
+                        .border(1.dp, Color(0x66475569), RoundedCornerShape(16.dp))
+                        .clickable { showFloatingPanel = true }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(text = "≡", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xCCFFFFFF))
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .background(Color(0xEB141922), RoundedCornerShape(8.dp))
+                        .border(1.dp, Color(0xFF334155), RoundedCornerShape(8.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Điều khiển WiredScreen",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp,
+                        color = Color(0xFFF1F5F9)
+                    )
+                    OutlinedButton(onClick = { showPerfOverlay = !showPerfOverlay }) {
+                        Text(
+                            text = if (showPerfOverlay) "Ẩn thông số hiệu năng" else "Hiện thông số hiệu năng",
+                            fontSize = 11.5.sp,
+                            color = Color(0xFFE2E8F0)
                         )
+                    }
+                    OutlinedButton(onClick = { usbClient.manualRequestKeyframe() }) {
+                        Text("Làm mới khung hình (IDR)", fontSize = 11.5.sp, color = Color(0xFF93C5FD))
+                    }
+                    OutlinedButton(onClick = { usbClient.stopSession(userInitiated = true) }) {
+                        Text("Ngắt kết nối USB", fontSize = 11.5.sp, color = Color(0xFFFCA5A5))
+                    }
+                    Button(
+                        onClick = { showFloatingPanel = false },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF334155))
+                    ) {
+                        Text("Thu gọn", fontSize = 11.5.sp)
                     }
                 }
             }
@@ -191,7 +370,7 @@ private fun SplashView() {
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Màn hình mở rộng độ trễ thấp qua cáp USB (v0.1)",
+                text = "Màn hình mở rộng H.264 độ trễ thấp qua cáp USB (v0.2)",
                 fontSize = 13.sp,
                 color = Color(0xFF9AA4B2)
             )
@@ -215,9 +394,9 @@ private fun TopHeaderBar(
 
     val stateLabel = when (telemetry.state) {
         ClientConnectionState.IDLE -> "Sẵn sàng"
-        ClientConnectionState.WAITING_FOR_USB_TUNNEL -> "Chờ USB Tunnel"
+        ClientConnectionState.WAITING_FOR_USB_TUNNEL -> "Đang chờ kết nối USB"
         ClientConnectionState.HANDSHAKING -> "Đang xác thực"
-        ClientConnectionState.CONNECTED -> "Đã kết nối Windows"
+        ClientConnectionState.CONNECTED -> "Đã kết nối — Chờ phát hình"
         ClientConnectionState.DISCONNECTED -> "Đã ngắt kết nối"
         ClientConnectionState.ERROR -> "Lỗi kết nối"
     }
@@ -255,9 +434,8 @@ private fun TopHeaderBar(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TabSwitchButton("Kết nối USB", activeTab == ClientTab.CONNECTION) { onSelectTab(ClientTab.CONNECTION) }
-            TabSwitchButton("Chẩn đoán", activeTab == ClientTab.DIAGNOSTICS) { onSelectTab(ClientTab.DIAGNOSTICS) }
-            TabSwitchButton("Khung SurfaceView", activeTab == ClientTab.STAGE_PREVIEW) { onSelectTab(ClientTab.STAGE_PREVIEW) }
+            TabSwitchButton("Trạng thái USB", activeTab == ClientTab.CONNECTION) { onSelectTab(ClientTab.CONNECTION) }
+            TabSwitchButton("Chẩn đoán Codec", activeTab == ClientTab.DIAGNOSTICS) { onSelectTab(ClientTab.DIAGNOSTICS) }
         }
     }
 }
@@ -288,7 +466,6 @@ private fun ConnectionDashboardView(
     onPing: () -> Unit
 ) {
     Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        // Cột trái: Thông tin trạng thái thiết bị, decoder và kết nối
         Column(
             modifier = Modifier
                 .weight(0.48f)
@@ -299,15 +476,22 @@ private fun ConnectionDashboardView(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("Trạng thái phiên kết nối USB", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Text(
+                text = if (telemetry.state == ClientConnectionState.CONNECTED)
+                    "Đã kết nối Windows — Đang chờ bấm 'Bắt đầu phát hình' trên PC"
+                else
+                    "Trạng thái chờ kết nối cáp USB",
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp
+            )
             Text(telemetry.statusMessage, fontSize = 12.sp, color = Color(0xFF93C5FD))
 
             InfoLine("Thiết bị:", "${snapshot.manufacturer} ${snapshot.model} (Android ${snapshot.androidVersion}, API ${snapshot.apiLevel})")
-            InfoLine("Độ phân giải thực:", "${snapshot.landscapeWidthPx} x ${snapshot.landscapeHeightPx} (${snapshot.densityDpi} dpi, ${snapshot.refreshRateHz.toInt()} Hz)")
+            InfoLine("Độ phân giải màn hình:", "${snapshot.landscapeWidthPx} x ${snapshot.landscapeHeightPx} (${snapshot.densityDpi} dpi, ${snapshot.refreshRateHz.toInt()} Hz)")
             InfoLine(
-                "Trạng thái Decoder H.264:",
+                "H.264 Hardware Decoder:",
                 if (snapshot.codecSummary.supportsHardwareH264)
-                    "Phần cứng sẵn sàng (${snapshot.codecSummary.hardwareDecoders.first()})"
+                    "Sẵn sàng (${snapshot.codecSummary.hardwareDecoders.first()})"
                 else
                     "Phần mềm dự phòng"
             )
@@ -316,10 +500,6 @@ private fun ConnectionDashboardView(
             InfoLine(
                 "Độ trễ Ping USB:",
                 telemetry.lastPingRttMs?.let { String.format("%.2f ms", it) } ?: "Chưa đo"
-            )
-            InfoLine(
-                "Dữ liệu thử nghiệm:",
-                "Đã nhận ${telemetry.packetsReceived} gói (${telemetry.bytesVerified / 1024} KB) | Lỗi CRC: ${telemetry.crcErrors}"
             )
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -343,7 +523,6 @@ private fun ConnectionDashboardView(
             }
         }
 
-        // Cột phải: Nhật ký giao thức thời gian thực
         Column(
             modifier = Modifier
                 .weight(0.52f)
@@ -424,78 +603,11 @@ private fun DiagnosticsScreenView(
 }
 
 @Composable
-private fun SurfaceStagePlaceholderView(
-    snapshot: DeviceDiagnosticsSnapshot,
-    telemetry: ClientSessionTelemetry
-) {
-    var surfaceReady by remember { mutableStateOf(false) }
-    var surfaceDimensions by remember { mutableStateOf("Chưa khởi tạo") }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .border(1.dp, Color(0xFF2B323C))
-    ) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                SurfaceView(ctx).apply {
-                    setBackgroundColor(AndroidColor.rgb(14, 17, 22))
-                    holder.addCallback(object : SurfaceHolder.Callback {
-                        override fun surfaceCreated(holder: SurfaceHolder) {
-                            surfaceReady = true
-                        }
-
-                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                            surfaceReady = true
-                            surfaceDimensions = "${width} x ${height} px"
-                        }
-
-                        override fun surfaceDestroyed(holder: SurfaceHolder) {
-                            surfaceReady = false
-                        }
-                    })
-                }
-            }
-        )
-
-        Column(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .background(Color(0xCC181C22))
-                .border(1.dp, Color(0xFF374151))
-                .padding(18.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = "Khung hiển thị SurfaceView (Sẵn sàng cho Task 04 Video Streaming)",
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp,
-                color = Color(0xFFE6EAF0)
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "Trạng thái SurfaceHolder: ${if (surfaceReady) "Sẵn sàng ($surfaceDimensions)" else "Đang khởi tạo"} | " +
-                    "Decoder ưu tiên: ${snapshot.codecSummary.hardwareDecoders.firstOrNull() ?: "Software"}",
-                fontSize = 12.sp,
-                color = Color(0xFF9AA4B2)
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "Trạng thái kết nối USB hiện tại: ${telemetry.state} (Task 01 chưa truyền hình ảnh màn hình)",
-                fontSize = 12.sp,
-                color = Color(0xFF93C5FD)
-            )
-        }
-    }
-}
-
-@Composable
 private fun InfoLine(label: String, value: String) {
     Row(modifier = Modifier.fillMaxWidth()) {
         Text(
             text = label,
-            modifier = Modifier.width(175.dp),
+            modifier = Modifier.width(185.dp),
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             color = Color(0xFF9AA4B2)

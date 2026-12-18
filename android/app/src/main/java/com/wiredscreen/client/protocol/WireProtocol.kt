@@ -23,7 +23,17 @@ enum class WireMessageType(val code: Byte) {
     TEST_DATA(7),
     TEST_RESULT(8),
     DISCONNECT(9),
-    ERROR(10);
+    ERROR(10),
+
+    // Task 03 + Task 04A Live Video Streaming
+    STREAM_CONFIG(11),
+    STREAM_START(12),
+    STREAM_STOP(13),
+    VIDEO_CONFIG(14),
+    VIDEO_FRAME(15),
+    REQUEST_KEYFRAME(16),
+    STREAM_STATS(17),
+    STREAM_ERROR(18);
 
     companion object {
         fun fromByte(value: Byte): WireMessageType =
@@ -31,6 +41,18 @@ enum class WireMessageType(val code: Byte) {
                 ?: throw IOException("MessageType không hợp lệ: $value")
     }
 }
+
+object VideoFrameFlags {
+    const val NONE: Int = 0
+    const val KEYFRAME: Int = 1 shl 0
+    const val CODEC_CONFIG: Int = 1 shl 1
+    const val END_OF_STREAM: Int = 1 shl 2
+}
+
+data class VideoBinaryHeader(
+    val frameId: Long,
+    val presentationTimestampUs: Long
+)
 
 data class WireFrame(
     val version: Byte,
@@ -47,6 +69,7 @@ object WireProtocol {
     const val MAGIC: Int = 0x5753524E // "WSRN"
     const val VERSION: Byte = 1
     const val HEADER_SIZE: Int = 24
+    const val VIDEO_SUBHEADER_SIZE: Int = 16
     const val MAX_PAYLOAD_SIZE: Int = 4 * 1024 * 1024
     const val LOOPBACK_HOST: String = "127.0.0.1"
     const val DEFAULT_LOOPBACK_PORT: Int = 38451
@@ -76,6 +99,16 @@ object WireProtocol {
         return crc.value and 0xFFFF_FFFFL
     }
 
+    fun readVideoBinaryHeader(payload: ByteArray): VideoBinaryHeader {
+        if (payload.size < VIDEO_SUBHEADER_SIZE) {
+            throw IOException("Gói video nhị phân quá ngắn: ${payload.size} bytes")
+        }
+        val bb = ByteBuffer.wrap(payload, 0, VIDEO_SUBHEADER_SIZE).order(ByteOrder.BIG_ENDIAN)
+        val frameId = bb.long
+        val ptsUs = bb.long
+        return VideoBinaryHeader(frameId, ptsUs)
+    }
+
     fun buildSyntheticTestPayload(totalBytes: Int, seed: Long, requestEchoBack: Boolean): ByteArray {
         require(totalBytes in 16..MAX_PAYLOAD_SIZE) {
             "Kích thước dữ liệu thử nghiệm ngoài phạm vi cho phép: $totalBytes"
@@ -84,7 +117,7 @@ object WireProtocol {
         buf[4] = if (requestEchoBack) 1 else 0
 
         var state = (seed and 0xFFFF_FFFFL).toInt()
-        if (state == 0) state = -0x61c88647 // 0x9E3779B9
+        if (state == 0) state = -0x61c88647
 
         for (i in 5 until totalBytes) {
             state = state xor (state shl 13)
