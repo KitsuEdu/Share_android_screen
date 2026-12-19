@@ -1,5 +1,13 @@
 # CHANGELOG — WiredScreen
 
+## [Unreleased] — Task 09I
+
+- Bổ sung `StartupPerformanceLogger` và `EncoderProbeCache` (cache capability H.264 24h, không benchmark lại mỗi lần mở app).
+- Chuyển `InitializeAsync` sang UI-first không khóa `IsBusy`, chạy song song display discovery, ADB/device discovery và encoder probe với `CancellationTokenSource`.
+- Thêm `UiPresentationMapper` và tinh gọn ngôn ngữ tiếng Việt tự nhiên cho toàn bộ dropdown/trạng thái trong Settings.
+- Tổ chức lại `Settings > Hình ảnh` (supporting text rõ ràng, `MinHeight="34"`, nhóm **Thiết lập nâng cao** mặc định thu gọn).
+- Xác nhận Release build `0 Warning, 0 Error`, xUnit Release `105/105 PASS`, warm startup `FIRST_CONTENT_RENDERED = 700.7 ms`, tổng init nền `948.6 ms` (PID `21388`).
+
 Mọi thay đổi đáng chú ý của dự án **WiredScreen** được ghi nhận tại tài liệu này theo chuẩn [Keep a Changelog](https://keepachangelog.com/vi/1.0.0/).
 
 ---

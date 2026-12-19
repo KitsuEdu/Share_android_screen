@@ -1,5 +1,21 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
+## Task 09I — Tinh gọn UX Settings & Tối ưu Khởi động UI-First
+
+- **Đo timeline thực tế (`startup-performance.log`)**:
+  - Trước tối ưu: `InitializeAsync` đặt `IsBusy = true` và chạy tuần tự `RefreshDisplaySources()` (UI thread) → `GetAdbVersionAsync()` → **`_encoderProbe.ProbeSystemAsync(1340, 800)`** (benchmark hardware encoder mỗi lần mở app) → `RefreshDevicesAsync()`, khóa toàn bộ UI trong nhiều giây.
+  - Sau tối ưu (bản `Release`, `PID 21388`, warm startup với cache):
+    - `FIRST_CONTENT_RENDERED`: **`700.7 ms`** (< 800 ms).
+    - `ENCODER_CACHE_HIT`: **`15 ms`** (`NVIDIA H.264 Encoder MFT`).
+    - `ADB_CHECK_DONE`: **`54 ms`**, `DISPLAY_DISCOVERY_DONE`: **`124 ms`** (song song off UI thread).
+    - Tổng thời gian hoàn tất toàn bộ khởi tạo nền: **`948.6 ms`** (Run 2–5 warm: `796–860 ms` window/idle, `135.8–157.3 MB` RAM). Run 1 (chưa có cache, cold JIT/MF): `10.0s` / `235.4 MB`.
+- **Triển khai**:
+  - Thêm [StartupPerformanceLogger.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/StartupPerformanceLogger.cs), [EncoderProbeCache.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/EncoderProbeCache.cs) (TTL 24h), [UiPresentationMapper.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/UiPresentationMapper.cs).
+  - UI-first startup: không khóa `IsBusy = true` trong lúc phát hiện nền; chạy song song display discovery, ADB/device discovery và encoder probe với `_startupCts` hủy sạch khi đóng app.
+  - Tinh gọn ngôn ngữ tiếng Việt tự nhiên cho toàn bộ dropdown/trạng thái (không lộ enum backend, giữ nguyên serialized values) và tổ chức lại `Settings > Hình ảnh` với mục **Thiết lập nâng cao** mặc định thu gọn + ComboBox `MinHeight="34"`.
+- **Kiểm thử**: Windows `Release` **`0 Warning, 0 Error`**, xUnit `Release` **`105/105 PASS`** (`29s`).
+- **Chưa kiểm chứng trực quan bằng mắt/screenshot**: Chưa chụp screenshot thực tế các màn hình Settings & Dark Mode ở các mức DPI `100%–200%` (`PENDING USER VERIFICATION`). Chưa chuyển Task 10.
+
 **Cập nhật lần cuối**: `2026-12-19`  
 **Phiên bản hiện tại**: `v0.9.0` (Nhánh `release/task09h-stable-native-touch`, khôi phục từ commit Task 09 `715c6be`, tag `v0.9.0-pre-task09a-checkpoint`)  
 **Task vừa hoàn thành**: **TASK 09H — Rollback to Stable Native Touch (`v0.9.0`)** (**HOÀN TẤT — `105/105` xUNIT RELEASE PASS + WINDOWS RELEASE `0 WARNING, 0 ERROR` + ANDROID `v0.9.0` (`versionCode=11`) DEPLOYED — CHỜ NGHIỆM THU THỰC TẾ**)

@@ -14,18 +14,34 @@ public partial class MainWindow : Window
 
     public MainWindow()
     {
+        StartupPerformanceLogger.Mark("MAINWINDOW_CTOR_START");
         InitializeComponent();
+        StartupPerformanceLogger.Mark("INITIALIZE_COMPONENT_DONE");
         _viewModel = new MainViewModel();
+        StartupPerformanceLogger.Mark("VIEWMODEL_CTOR_DONE");
         DataContext = _viewModel;
         Loaded += MainWindow_OnLoaded;
+        ContentRendered += MainWindow_OnContentRendered;
         Closing += MainWindow_OnClosing;
     }
 
-    private async void MainWindow_OnLoaded(object sender, RoutedEventArgs e)
+    private bool _firstRenderedLogged;
+    private void MainWindow_OnContentRendered(object? sender, EventArgs e)
     {
+        if (_firstRenderedLogged) return;
+        _firstRenderedLogged = true;
+        StartupPerformanceLogger.Mark("FIRST_CONTENT_RENDERED");
+    }
+
+    private void MainWindow_OnLoaded(object sender, RoutedEventArgs e)
+    {
+        StartupPerformanceLogger.Mark("WINDOW_LOADED");
         bool autoConnectUsb = Environment.GetCommandLineArgs()
             .Any(a => string.Equals(a, "--auto-connect-usb", StringComparison.OrdinalIgnoreCase));
-        await _viewModel.InitializeAsync(autoConnectUsb);
+        // Fire-and-forget after first render so UI thread is immediately responsive (UI-First startup).
+        _ = Dispatcher.BeginInvoke(
+            System.Windows.Threading.DispatcherPriority.Background,
+            () => _ = _viewModel.InitializeAsync(autoConnectUsb));
     }
 
     private async void MainWindow_OnClosing(object? sender, CancelEventArgs e)

@@ -11,9 +11,12 @@ public partial class App : Application
 {
     protected override void OnStartup(StartupEventArgs e)
     {
+        StartupPerformanceLogger.Mark("APP_ON_STARTUP");
         CrashDiagnosticsService.RecordEvent("APP_STARTUP", "WiredScreen Host khởi chạy.");
         CrashDiagnosticsService.CheckAndRecoverPreviousCrashSentinel();
+        StartupPerformanceLogger.Mark("CRASH_SENTINEL_CHECKED");
         ThemeManager.ApplyTheme(ThemeManager.LoadSavedPreference());
+        StartupPerformanceLogger.Mark("THEME_LOADED");
 
         AppDomain.CurrentDomain.UnhandledException += OnAppDomainUnhandledException;
         DispatcherUnhandledException += OnDispatcherUnhandledException;

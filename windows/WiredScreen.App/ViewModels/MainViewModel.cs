@@ -178,57 +178,57 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
 
     public ObservableCollection<FpsOption> FpsOptions { get; } =
     [
-        new("15 FPS (Tiết kiệm)", 15),
-        new("30 FPS (Ổn định ban đầu)", 30),
-        new("60 FPS (Mục tiêu mượt)", 60)
+        new("15 FPS", 15),
+        new("30 FPS", 30),
+        new("60 FPS", 60)
     ];
 
     public ObservableCollection<BitrateOption> BitrateOptions { get; } =
     [
         new("5 Mbps", 5_000_000),
         new("10 Mbps", 10_000_000),
-        new("15 Mbps (Khuyên dùng Tab A9 / USB 2.0)", 15_000_000),
+        new("15 Mbps", 15_000_000),
         new("20 Mbps", 20_000_000),
-        new("25 Mbps (Khuyên dùng Tab S9 FE 2K)", 25_000_000),
+        new("25 Mbps", 25_000_000),
         new("30 Mbps", 30_000_000),
-        new("35 Mbps (Thử nghiệm độ phân giải cao)", 35_000_000),
-        new("40 Mbps (Thử nghiệm)", 40_000_000),
-        new("50 Mbps (Thử nghiệm tối đa)", 50_000_000)
+        new("35 Mbps", 35_000_000),
+        new("40 Mbps", 40_000_000),
+        new("50 Mbps", 50_000_000)
     ];
 
     public ObservableCollection<ScalingAlgorithmOption> ScalingAlgorithmOptions { get; } =
     [
-        new("Tự động (Bicubic / Area — Khuyên dùng)", VideoScalingAlgorithm.AutoAdaptive),
-        new("Bicubic Catmull-Rom (Sắc nét chữ & UI)", VideoScalingAlgorithm.BicubicCatmullRom),
-        new("Area Resampling (Thu nhỏ sâu > 2x)", VideoScalingAlgorithm.AreaBox),
-        new("Lanczos-2 (Chi tiết tần số cao)", VideoScalingAlgorithm.Lanczos2),
-        new("Bilinear (Nhẹ CPU nhất)", VideoScalingAlgorithm.BilinearFast)
+        new("Tự động (Khuyên dùng)", VideoScalingAlgorithm.AutoAdaptive),
+        new("Ưu tiên độ nét", VideoScalingAlgorithm.BicubicCatmullRom),
+        new("Thu nhỏ sâu", VideoScalingAlgorithm.AreaBox),
+        new("Chi tiết cao", VideoScalingAlgorithm.Lanczos2),
+        new("Ưu tiên hiệu năng", VideoScalingAlgorithm.BilinearFast)
     ];
 
     public ObservableCollection<SharpnessLevelOption> SharpnessOptions { get; } =
     [
-        new("Tắt (Off — Mặc định trung thực)", VideoSharpnessLevel.Off),
-        new("Nhẹ (Low — Tăng nhẹ viền chữ)", VideoSharpnessLevel.Low),
-        new("Vừa (Medium)", VideoSharpnessLevel.Medium),
-        new("Cao (High)", VideoSharpnessLevel.High)
+        new("Tắt", VideoSharpnessLevel.Off),
+        new("Nhẹ", VideoSharpnessLevel.Low),
+        new("Vừa", VideoSharpnessLevel.Medium),
+        new("Mạnh", VideoSharpnessLevel.High)
     ];
 
     public ObservableCollection<EncoderSelectionOption> EncoderOptions { get; } =
     [
-        new("AUTO", "Tự động ưu tiên Phần cứng (Auto Hardware)", IsAuto: true, IsHardware: true, EncoderVendor.Unavailable)
+        new("AUTO", "Tự động (Ưu tiên phần cứng)", IsAuto: true, IsHardware: true, EncoderVendor.Unavailable)
     ];
 
     public ObservableCollection<CursorModeOption> CursorModeOptions { get; } =
     [
-        new("Tự động (Auto — Độc lập độ trễ thấp)", CursorTransportMode.Auto),
-        new("Con trỏ độc lập (Independent Overlay)", CursorTransportMode.Independent),
-        new("Ghép trong Video (Embedded Fallback)", CursorTransportMode.Embedded)
+        new("Tự động (Khuyên dùng)", CursorTransportMode.Auto),
+        new("Ưu tiên độ mượt", CursorTransportMode.Independent),
+        new("Ưu tiên tương thích", CursorTransportMode.Embedded)
     ];
 
     public ObservableCollection<FramePacingOption> FramePacingOptions { get; } =
     [
-        new("Adaptive FPS (0% khi tĩnh / 60 FPS tức thì)", FramePacingMode.Adaptive),
-        new("Fixed FPS (Cố định tốc độ để Benchmark)", FramePacingMode.Fixed)
+        new("Tự điều chỉnh tốc độ khung hình", FramePacingMode.Adaptive),
+        new("Giữ tốc độ khung hình cố định", FramePacingMode.Fixed)
     ];
 
     public ObservableCollection<InputModeOption> InputModeOptions { get; } =
@@ -558,25 +558,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         }
     }
 
-    public string StateDisplayText => CurrentState switch
-    {
-        ConnectionState.Initializing => "Đang khởi tạo (Initializing)",
-        ConnectionState.WaitingForDevice => "Đang chờ thiết bị USB (Waiting for device)",
-        ConnectionState.DeviceUnauthorized => "Chưa cấp quyền USB Debugging (Waiting for authorization)",
-        ConnectionState.DeviceDetected => "Đã nhận diện thiết bị (Device detected)",
-        ConnectionState.PreparingTunnel => "Đang thiết lập đường hầm USB (Preparing tunnel)",
-        ConnectionState.WaitingForClient => "Đang chờ ứng dụng Android tự kết nối (Waiting for client)",
-        ConnectionState.Connecting => "Đang mở kết nối USB (Connecting)",
-        ConnectionState.Authenticating => "Đang xác thực phiên HMAC (Authenticating)",
-        ConnectionState.Connected => "Đã kết nối — Sẵn sàng phát hình (Connected)",
-        ConnectionState.PreparingStream => "Đang chuẩn bị luồng video (Preparing stream)",
-        ConnectionState.Streaming => "Đang truyền hình ảnh trực tiếp (Streaming)",
-        ConnectionState.Paused => "Tạm dừng (Paused)",
-        ConnectionState.Reconnecting => "Đang chờ kết nối lại (Reconnecting)",
-        ConnectionState.Disconnected => "Đã ngắt kết nối (Disconnected)",
-        ConnectionState.Error => "Lỗi (Error)",
-        _ => CurrentState.ToString()
-    };
+    public string StateDisplayText => UiPresentationMapper.FriendlyState(CurrentState);
 
     public AndroidDeviceInfo? SelectedDevice
     {
@@ -965,71 +947,145 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
 
     public string LogText { get => _logText; private set { _logText = value; OnPropertyChanged(); } }
 
+    private CancellationTokenSource? _startupCts;
+
     public async Task InitializeAsync(bool autoConnectUsb = false)
     {
-        IsBusy = true;
+        // UI-First Startup (Task 09I): keep UI interactive (do NOT set IsBusy=true) while background tasks run.
+        _startupCts?.Cancel();
+        _startupCts = new CancellationTokenSource();
+        var ct = _startupCts.Token;
+
         CurrentState = ConnectionState.Initializing;
+        StartupPerformanceLogger.Mark("INIT_ASYNC_START");
         string exePath = Environment.ProcessPath ?? AppContext.BaseDirectory;
         string buildStamp = File.Exists(exePath)
             ? File.GetLastWriteTime(exePath).ToString("yyyy-MM-dd HH:mm:ss")
             : "N/A";
-        string asmVer = typeof(MainViewModel).Assembly.GetName().Version?.ToString() ?? "0.8.1.0";
-        AppendLog($"Khởi động WiredScreen Host v0.8.1 (Asm={asmVer}, Built={buildStamp}, PID={Environment.ProcessId}, Exe='{Path.GetFileName(exePath)}' tại '{Path.GetDirectoryName(exePath)}')...");
-        AppendLog($"[Cấu hình cục bộ] Binding='{_displayIdentityService.BindingFilePath}' | Profiles='{_deviceProfileStore.ProfilesFilePath}' | Log='{DisplayLifecycleFileLogger.LogFilePath}'");
+        string asmVer = typeof(MainViewModel).Assembly.GetName().Version?.ToString() ?? "0.9.0.0";
+        AppendLog($"Khởi động WiredScreen Host v0.9.0 (Asm={asmVer}, Built={buildStamp}, PID={Environment.ProcessId})...");
 
-        // Task 08B: Nạp sớm cấu hình đã lưu (Auto Management + Stop Policy) trước khi chờ kết nối USB
+        // Load lightweight local policy & recovery marker off the heavy probe path.
         PreloadSavedDisplayLifecyclePolicyAtStartup();
-
         DisplayIdentityBinding? startupBinding = _displayIdentityService.LoadBinding();
-        DisplayLifecycleFileLogger.Write("STARTUP", $"Version=0.8.1 BindingLoaded={startupBinding is not null} AutoManagement={_isAutoManageDisplayEnabled} StopPolicy={_selectedDisplayStopPolicy.Policy}");
-
-        // Kiểm tra recovery marker còn sót từ phiên bị crash bất thường trước đó (Phase 08 — không tự ghi đè)
+        DisplayLifecycleFileLogger.Write("STARTUP", $"Version=0.9.0 BindingLoaded={startupBinding is not null} AutoManagement={_isAutoManageDisplayEnabled} StopPolicy={_selectedDisplayStopPolicy.Policy}");
         CrashRecoveryMarker? pendingMarker = _smartSnapshotService.LoadPendingCrashRecoveryMarker();
         if (pendingMarker is not null && !SmartSnapshotAndRecoveryService.IsMarkerProcessStillAlive(pendingMarker))
         {
-            AppendLog($"[CẢNH BÁO KHÔI PHỤC] Phát hiện phiên trước kết thúc bất thường khi đang quản lý màn hình ({pendingMarker.Reason}). Nhấn 'Khôi phục màn hình' để kiểm tra an toàn (Dry Run / Restore).");
+            AppendLog($"[Khôi phục màn hình] Phiên trước kết thúc bất thường ({pendingMarker.Reason}). Nhấn 'Khôi phục màn hình' để kiểm tra an toàn.");
         }
+        StartupPerformanceLogger.Mark("LOCAL_SETTINGS_LOADED");
 
-        try
-        {
-            var otherInstances = Process.GetProcessesByName("WiredScreen.App")
-                .Where(p => p.Id != Environment.ProcessId)
-                .ToList();
-            if (otherInstances.Count > 0)
-            {
-                string otherPids = string.Join(", ", otherInstances.Select(p => $"PID={p.Id}"));
-                AppendLog($"[CẢNH BÁO TIẾN TRÌNH TRÙNG] Phát hiện {otherInstances.Count} tiến trình WiredScreen.App khác đang chạy ({otherPids})! Hãy đóng bản cũ để tránh xung đột cổng 127.0.0.1:38451 hoặc chạy nhầm binary cũ.");
-            }
-            foreach (var p in otherInstances) p.Dispose();
-        }
-        catch
-        {
-        }
         if (CrashDiagnosticsService.WasPreviousSessionAbortedDuringStreamInit)
         {
-            AppendLog($"[KHÔI PHỤC AN TOÀN] Phát hiện phiên trước dừng đột ngột tại [{CrashDiagnosticsService.PreviousAbortedStageSummary}]. Đã kích hoạt Safe Pipeline (CPU Bilinear + Hardware H.264).");
+            AppendLog($"[Khôi phục an toàn] Phiên trước dừng đột ngột tại [{CrashDiagnosticsService.PreviousAbortedStageSummary}]. Đã bật chế độ an toàn.");
         }
+
+        // Run independent discovery tasks in parallel off the UI thread so the user can open Settings immediately.
+        var displayTask = Task.Run(() =>
+        {
+            try
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var sources = _displayCatalog.RefreshSources();
+                var displays = _displayBackend.QueryAllDisplays();
+                StartupPerformanceLogger.Mark("DISPLAY_DISCOVERY_DONE", $"{sw.ElapsedMilliseconds}ms, sources={sources.Count}");
+                return (sources, displays);
+            }
+            catch
+            {
+                return ((IReadOnlyList<DisplaySourceDescriptor>)[], (IReadOnlyList<ManagedDisplayInfo>)[]);
+            }
+        }, ct);
+
+        var adbAndDeviceTask = Task.Run(async () =>
+        {
+            try
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                string adbVer = await _adbClient.GetAdbVersionAsync(ct).ConfigureAwait(false);
+                StartupPerformanceLogger.Mark("ADB_CHECK_DONE", $"{sw.ElapsedMilliseconds}ms");
+                RunOnUi(() =>
+                {
+                    AdbStatusText = string.IsNullOrWhiteSpace(_adbClient.ResolvedAdbPath)
+                        ? "Không tìm thấy công cụ kết nối USB"
+                        : $"Sẵn sàng ({adbVer})";
+                });
+                if (!ct.IsCancellationRequested)
+                {
+                    await RefreshDevicesAsync().ConfigureAwait(false);
+                    StartupPerformanceLogger.Mark("DEVICE_DISCOVERY_DONE", $"{sw.ElapsedMilliseconds}ms");
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { AppendLog($"Không kiểm tra được kết nối USB: {ex.Message}"); }
+        }, ct);
+
+        var encoderTask = Task.Run(async () =>
+        {
+            try
+            {
+                var cached = EncoderProbeCache.TryLoadFresh();
+                if (cached is not null)
+                {
+                    StartupPerformanceLogger.Mark("ENCODER_CACHE_HIT", cached.RecommendedEncoder?.Name ?? "none");
+                    ApplyHardwareProbeReport(cached);
+                    return;
+                }
+
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var report = await _encoderProbe.ProbeSystemAsync(1340, 800, ct).ConfigureAwait(false);
+                EncoderProbeCache.Save(report);
+                StartupPerformanceLogger.Mark("ENCODER_PROBE_DONE", $"{sw.ElapsedMilliseconds}ms, rec={report.RecommendedEncoder?.Name}");
+                if (!ct.IsCancellationRequested)
+                {
+                    ApplyHardwareProbeReport(report);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { AppendLog($"Không kiểm tra được bộ mã hóa video: {ex.Message}"); }
+        }, ct);
 
         try
         {
-            RefreshDisplaySources();
-
-            string adbVer = await _adbClient.GetAdbVersionAsync();
-            AdbStatusText = string.IsNullOrWhiteSpace(_adbClient.ResolvedAdbPath)
-                ? "Không tìm thấy ADB (Cần Android Platform-Tools)"
-                : $"Sẵn sàng ({adbVer})";
-
-            AppendLog("Đang kiểm tra GPU DXGI và xác minh H.264 encoder thực tế...");
-            _lastHwReport = await _encoderProbe.ProbeSystemAsync(1340, 800);
-
-            if (_lastHwReport.Gpus.Count > 0)
+            await displayTask.ConfigureAwait(true);
+            if (!ct.IsCancellationRequested)
             {
-                GpuAdapterInfo primaryGpu = _lastHwReport.Gpus[0];
-                GpuInfoText = $"{primaryGpu.Name} ({primaryGpu.Vendor} | VRAM: {primaryGpu.DedicatedMemoryMb} MB)";
+                RefreshDisplaySources();
+            }
+            await Task.WhenAll(adbAndDeviceTask, encoderTask).ConfigureAwait(true);
+            StartupPerformanceLogger.FlushSession("OK");
+        }
+        catch (OperationCanceledException)
+        {
+            StartupPerformanceLogger.FlushSession("CANCELLED");
+        }
+        catch (Exception ex)
+        {
+            CurrentState = ConnectionState.Error;
+            AppendLog($"Lỗi khởi tạo hệ thống: {ex.Message}");
+            StartupPerformanceLogger.FlushSession($"ERROR:{ex.GetType().Name}");
+        }
+
+        if (!ct.IsCancellationRequested && autoConnectUsb && CanConnect())
+        {
+            await ConnectAsync();
+        }
+    }
+
+    private void ApplyHardwareProbeReport(HardwareDiagnosticsReport report)
+    {
+        RunOnUi(() =>
+        {
+            _lastHwReport = report;
+            if (report.Gpus.Count > 0)
+            {
+                GpuAdapterInfo primaryGpu = report.Gpus[0];
+                GpuInfoText = $"{primaryGpu.Name} ({primaryGpu.DedicatedMemoryMb} MB)";
             }
             else
             {
-                GpuInfoText = "Không phát hiện GPU phần cứng qua DXGI";
+                GpuInfoText = "Không phát hiện GPU phần cứng";
             }
 
             while (EncoderOptions.Count > 1)
@@ -1037,40 +1093,23 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 EncoderOptions.RemoveAt(EncoderOptions.Count - 1);
             }
 
-            foreach (EncoderProbeItem enc in _lastHwReport.Encoders.Where(e => e.CanEncodeTargetFrame))
+            foreach (EncoderProbeItem enc in report.Encoders.Where(e => e.CanEncodeTargetFrame))
             {
                 string tag = enc.IsHardware ? "Phần cứng" : "Phần mềm dự phòng";
-                EncoderOptions.Add(new EncoderSelectionOption(enc.Name, $"{enc.Name} [{tag}]", IsAuto: false, enc.IsHardware, enc.Vendor));
+                EncoderOptions.Add(new EncoderSelectionOption(enc.Name, $"{enc.Name} ({tag})", IsAuto: false, enc.IsHardware, enc.Vendor));
             }
 
-            if (_lastHwReport.RecommendedEncoder is not null)
+            if (report.RecommendedEncoder is not null)
             {
-                EncoderProbeItem rec = _lastHwReport.RecommendedEncoder;
-                string kind = rec.IsHardware ? "Phần cứng" : "Phần mềm dự phòng";
-                EncoderInfoText = $"{rec.Name} [{kind}] — {rec.AverageFrameEncodeMs:0.00} ms/frame";
+                EncoderProbeItem rec = report.RecommendedEncoder;
+                string kind = rec.IsHardware ? "Phần cứng" : "Phần mềm";
+                EncoderInfoText = $"{rec.Name} ({kind}) — {rec.AverageFrameEncodeMs:0.00} ms/khung";
             }
             else
             {
-                EncoderInfoText = "Chưa có H.264 encoder vượt qua bài kiểm thử";
+                EncoderInfoText = "Chưa có bộ mã hóa khả dụng";
             }
-        }
-        catch (Exception ex)
-        {
-            CurrentState = ConnectionState.Error;
-            AppendLog($"Lỗi khởi tạo hệ thống: {ex.Message}");
-        }
-        finally
-        {
-            IsBusy = false;
-        }
-
-        await RefreshDevicesAsync();
-
-        if (autoConnectUsb && CanConnect())
-        {
-            AppendLog("Tự động thiết lập kênh USB Loopback (chờ người dùng chủ động nhấn '2. Bắt đầu phát hình')...");
-            await ConnectAsync();
-        }
+        });
     }
 
     public void RefreshDisplaySources()
@@ -2390,6 +2429,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             {
                 return (true, "Đã hoàn tất shutdown trước đó.");
             }
+            _startupCts?.Cancel();
 
             _isShuttingDown = true;
             _shutdownPhase = AppShutdownPhase.StoppingInput;

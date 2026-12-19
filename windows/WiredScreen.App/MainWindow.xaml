@@ -560,47 +560,51 @@
                                 <TextBlock Text="{Binding TabletProfileSummaryText}" FontSize="11.5" Foreground="{DynamicResource TertiaryTextBrush}" TextWrapping="Wrap"/>
                             </StackPanel>
 
-                            <!-- IMAGE QUALITY (Task 07 preserved completely) -->
+                            <!-- IMAGE QUALITY (Task 09I refined copy + collapsible advanced section) -->
                             <StackPanel Visibility="{Binding IsSettingsImage, Converter={StaticResource BoolToVis}}">
                                 <TextBlock Text="Hình ảnh" Style="{StaticResource SectionHeadingStyle}"/>
 
-                                <TextBlock Text="Profile thiết bị" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,4"/>
+                                <TextBlock Text="Cấu hình thiết bị" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,6"/>
                                 <ComboBox ItemsSource="{Binding Profiles}" SelectedItem="{Binding SelectedProfile}"
-                                          DisplayMemberPath="DisplayName" Height="30" VerticalContentAlignment="Center" Margin="0,0,0,10"/>
+                                          DisplayMemberPath="DisplayName" MinHeight="34" VerticalContentAlignment="Center" Margin="0,0,0,4"/>
+                                <TextBlock Text="Tự động khớp theo kích thước và khả năng giải mã của máy tính bảng."
+                                           FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,0,0,16"/>
 
-                                <TextBlock Text="Độ phân giải truyền hình" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,4"/>
-                                <ComboBox ItemsSource="{Binding ResolutionOptions}" SelectedItem="{Binding SelectedResolution}"
-                                          DisplayMemberPath="DisplayName" Height="30" VerticalContentAlignment="Center" Margin="0,0,0,10"/>
+                                <TextBlock Text="Thiết lập thông thường" Style="{StaticResource SectionHeadingStyle}" FontSize="15" Margin="0,0,0,8"/>
 
-                                <Grid Margin="0,0,0,10">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="10"/>
-                                        <ColumnDefinition Width="*"/>
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel Grid.Column="0">
-                                        <TextBlock Text="Tốc độ khung hình" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,4"/>
-                                        <ComboBox ItemsSource="{Binding FpsOptions}" SelectedItem="{Binding SelectedFps}"
-                                                  DisplayMemberPath="DisplayName" Height="30" VerticalContentAlignment="Center"/>
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="2">
-                                        <TextBlock Text="Bitrate" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,4"/>
-                                        <ComboBox ItemsSource="{Binding BitrateOptions}" SelectedItem="{Binding SelectedBitrate}"
-                                                  DisplayMemberPath="DisplayName" Height="30" VerticalContentAlignment="Center"/>
-                                    </StackPanel>
-                                </Grid>
-
-                                <TextBlock Text="Bộ lọc thu phóng" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,4"/>
-                                <ComboBox ItemsSource="{Binding ScalingAlgorithmOptions}" SelectedItem="{Binding SelectedScalingOption}"
-                                          DisplayMemberPath="DisplayName" Height="30" VerticalContentAlignment="Center" Margin="0,0,0,10"/>
-
-                                <TextBlock Text="Làm nét chữ (Luma Sharpening)" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,4"/>
-                                <ComboBox ItemsSource="{Binding SharpnessOptions}" SelectedItem="{Binding SelectedSharpnessOption}"
-                                          DisplayMemberPath="DisplayName" Height="30" VerticalContentAlignment="Center" Margin="0,0,0,10"/>
-
-                                <TextBlock Text="Điều nhịp khung hình (Adaptive FPS)" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,4"/>
+                                <TextBlock Text="Điều chỉnh tốc độ khung hình" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,6"/>
                                 <ComboBox ItemsSource="{Binding FramePacingOptions}" SelectedItem="{Binding SelectedFramePacingOption}"
-                                          DisplayMemberPath="DisplayName" Height="30" VerticalContentAlignment="Center" Margin="0,0,0,12"/>
+                                          DisplayMemberPath="DisplayName" MinHeight="34" VerticalContentAlignment="Center" Margin="0,0,0,4"/>
+                                <TextBlock Text="Tự giảm tải máy tính khi hình ảnh không thay đổi."
+                                           FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,0,0,14"/>
+
+                                <TextBlock Text="Tăng độ nét chữ" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,6"/>
+                                <ComboBox ItemsSource="{Binding SharpnessOptions}" SelectedItem="{Binding SelectedSharpnessOption}"
+                                          DisplayMemberPath="DisplayName" MinHeight="34" VerticalContentAlignment="Center" Margin="0,0,0,4"/>
+                                <TextBlock Text="Giúp văn bản và đường nét nhỏ hiển thị rõ hơn."
+                                           FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,0,0,16"/>
+
+                                <Expander Header="Thiết lập nâng cao" IsExpanded="False"
+                                          Foreground="{DynamicResource PrimaryTextBrush}" Margin="0,0,0,16">
+                                    <StackPanel Margin="0,10,0,4">
+                                        <TextBlock Text="Độ phân giải truyền" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,6"/>
+                                        <ComboBox ItemsSource="{Binding ResolutionOptions}" SelectedItem="{Binding SelectedResolution}"
+                                                  DisplayMemberPath="DisplayName" MinHeight="34" VerticalContentAlignment="Center" Margin="0,0,0,14"/>
+
+                                        <TextBlock Text="Tốc độ khung hình" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,6"/>
+                                        <ComboBox ItemsSource="{Binding FpsOptions}" SelectedItem="{Binding SelectedFps}"
+                                                  DisplayMemberPath="DisplayName" MinHeight="34" VerticalContentAlignment="Center" Margin="0,0,0,14"/>
+
+                                        <TextBlock Text="Chất lượng truyền hình ảnh" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,6"/>
+                                        <ComboBox ItemsSource="{Binding BitrateOptions}" SelectedItem="{Binding SelectedBitrate}"
+                                                  DisplayMemberPath="DisplayName" MinHeight="34" VerticalContentAlignment="Center" Margin="0,0,0,14"/>
+
+                                        <TextBlock Text="Chất lượng thu phóng" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,6"/>
+                                        <ComboBox ItemsSource="{Binding ScalingAlgorithmOptions}" SelectedItem="{Binding SelectedScalingOption}"
+                                                  DisplayMemberPath="DisplayName" MinHeight="34" VerticalContentAlignment="Center"
+                                                  ToolTip="Tự động dùng Bicubic/Area tùy tỉ lệ; Ưu tiên độ nét dùng Bicubic Catmull-Rom; Ưu tiên hiệu năng dùng Bilinear."/>
+                                    </StackPanel>
+                                </Expander>
 
                                 <Button Content="Mở bảng kiểm tra độ nét" Command="{Binding OpenImageQualityTestWindowCommand}"
                                         Style="{StaticResource FluentSecondaryButtonStyle}" HorizontalAlignment="Left"/>
