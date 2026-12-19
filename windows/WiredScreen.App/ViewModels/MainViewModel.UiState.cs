@@ -309,6 +309,15 @@ public sealed partial class MainViewModel
         }
     }
 
+    public string AppVersionDisplay
+    {
+        get
+        {
+            var v = typeof(MainViewModel).Assembly.GetName().Version;
+            return v is null ? "v0.9.0" : $"v{v.Major}.{v.Minor}.{v.Build}";
+        }
+    }
+
     public string QuickQualityValue
     {
         get
@@ -321,13 +330,24 @@ public sealed partial class MainViewModel
             {
                 return $"{SelectedResolution.Width} × {SelectedResolution.Height} · {SelectedFps.Fps} FPS";
             }
-            return $"{SelectedResolution.Mode} · {SelectedFps.Fps} FPS";
+            string modeLabel = SelectedResolution.Mode switch
+            {
+                ResolutionSelectionMode.NativeTablet => "Theo máy tính bảng",
+                ResolutionSelectionMode.AutoFit => "Tự động",
+                ResolutionSelectionMode.OriginalSource => "Theo màn hình Windows",
+                ResolutionSelectionMode.Custom => "Tùy chỉnh",
+                _ => "Theo máy tính bảng"
+            };
+            return $"{modeLabel} · {SelectedFps.Fps} FPS";
         }
     }
 
-    public string QuickControlValue => IsViewOnlySelected
-        ? "Chỉ xem"
-        : (IsDirectTouchSelected ? "Cảm ứng trực tiếp" : "Bàn di chuột");
+    public string QuickControlValue => _preferredInputMode switch
+    {
+        RemoteInputMode.DirectTouch => "Cảm ứng",
+        RemoteInputMode.Trackpad => "Bàn di chuột",
+        _ => "Chỉ xem"
+    };
 
     public string UsbFooterStatusText => _uiState switch
     {

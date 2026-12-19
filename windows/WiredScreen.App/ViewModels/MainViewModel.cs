@@ -791,9 +791,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         }
     }
 
-    public bool IsViewOnlySelected => !_isTabletInputAllowed || _selectedInputModeOption.Mode == RemoteInputMode.ViewOnly;
-    public bool IsDirectTouchSelected => _isTabletInputAllowed && _selectedInputModeOption.Mode == RemoteInputMode.DirectTouch;
-    public bool IsTrackpadSelected => _isTabletInputAllowed && _selectedInputModeOption.Mode == RemoteInputMode.Trackpad;
+    // BUG 01/02 FIX (Task 09J.1): UI selection reflects PreferredInputMode (persisted user choice),
+    // never runtime authorization (_isTabletInputAllowed). Runtime security still blocks actual input
+    // until an authenticated streaming session is active.
+    public bool IsViewOnlySelected => _preferredInputMode == RemoteInputMode.ViewOnly;
+    public bool IsDirectTouchSelected => _preferredInputMode == RemoteInputMode.DirectTouch;
+    public bool IsTrackpadSelected => _preferredInputMode == RemoteInputMode.Trackpad;
 
     public bool IsInputDiagnosticsEnabled
     {
@@ -2079,14 +2082,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 OnPropertyChanged(nameof(IsTabletInputAllowed));
             }
 
-            RemoteInputMode uiMode = snap.IsHostInputAllowed ? snap.ActiveMode : RemoteInputMode.ViewOnly;
-            InputModeOption? matchMode = InputModeOptions.FirstOrDefault(m => m.Mode == uiMode);
-            if (matchMode is not null && !Equals(_selectedInputModeOption, matchMode))
-            {
-                _selectedInputModeOption = matchMode;
-                OnPropertyChanged(nameof(SelectedInputModeOption));
-            }
-
+            // Never let runtime authorization reset overwrite the user's persisted PreferredInputMode / UI selection.
             if (_isInputDiagnosticsEnabled != snap.DiagnosticsEnabled)
             {
                 _isInputDiagnosticsEnabled = snap.DiagnosticsEnabled;

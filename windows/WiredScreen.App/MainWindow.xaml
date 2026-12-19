@@ -450,7 +450,7 @@
                            VerticalAlignment="Center"/>
                 <Button Grid.Column="1" Content="Chẩn đoán" Command="{Binding OpenDiagnosticsCommand}"
                         Style="{StaticResource FluentLinkButtonStyle}" Margin="0,0,8,0"/>
-                <TextBlock Grid.Column="2" Text="v0.9.0"
+                <TextBlock Grid.Column="2" Text="{Binding AppVersionDisplay}"
                            FontSize="11.5" Foreground="{DynamicResource TertiaryTextBrush}"
                            VerticalAlignment="Center"/>
             </Grid>

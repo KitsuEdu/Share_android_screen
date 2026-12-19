@@ -1,5 +1,21 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
+## Task 09J.1 — Sửa Hotfix Lưu & Hiển thị Chế độ Điều khiển (`PreferredInputMode`)
+
+- **Root Cause đã chứng minh**:
+  - `%LOCALAPPDATA%\WiredScreen\settings.json` **đã lưu đúng** `"PreferredInputMode": 1` (`DirectTouch`), nhưng:
+    1. `MainViewModel.cs:794–796` tính `IsViewOnlySelected`/`IsDirectTouchSelected`/`IsTrackpadSelected` dựa vào **`_isTabletInputAllowed`** (quyền runtime = `false` khi chưa phát hình/chưa cắm USB), làm UI luôn hiện **Chỉ xem**.
+    2. `ApplyInputRuntimeSnapshotToUi` (`MainViewModel.cs:2082`) ghi đè `_selectedInputModeOption` thành `ViewOnly` mỗi khi `snap.IsHostInputAllowed == false`.
+    3. `QuickQualityValue` (`MainViewModel.UiState.cs:324`) in trực tiếp enum `SelectedResolution.Mode` (`NativeTablet · 60 FPS`).
+    4. `MainWindow.xaml:453` hardcode `Text="v0.9.0"`.
+- **Sửa lỗi**:
+  - Tách bạch `PreferredInputMode` (hiển thị trên Main Window & Settings) khỏi `_isTabletInputAllowed` (chỉ kiểm soát quyền thực thi input khi streaming đã xác thực).
+  - `QuickControlValue` trả `"Cảm ứng"` / `"Bàn di chuột"` / `"Chỉ xem"` theo `_preferredInputMode`; `SavePreferredInputMode` cập nhật UI ngay lập tức kể cả khi chưa cắm USB.
+  - `QuickQualityValue` ánh xạ `NativeTablet` → `"Theo máy tính bảng"`, `AutoFit` → `"Tự động"`, `OriginalSource` → `"Theo màn hình Windows"`, `Custom` → `"Tùy chỉnh"`.
+  - Thay `v0.9.0` cứng bằng `AppVersionDisplay` đọc từ assembly metadata.
+- **Kiểm thử**: Windows `Release` **`0 Warning, 0 Error`**, xUnit `Release` **`107/107 PASS`**.
+- **Chưa kiểm chứng trực quan bằng tay (`PENDING USER VERIFICATION`)**: Các kịch bản đổi chế độ `DirectTouch`/`Trackpad`/`ViewOnly` rồi đóng/mở lại thật và screenshot Main Window/Settings. Chưa chuyển Task 10.
+
 ## Task 09J — Lưu Cài đặt Tự động, Việt hóa Triệt để & Hoàn thiện Fluent UI
 
 - **Nguyên nhân gốc rễ settings bị reset**: `MainViewModel` cũ gán cứng mặc định (`_selectedInputModeOption = ViewOnly`, FPS/Bitrate/Resolution/Scaling/Sharpness) trong constructor mỗi lần mở app, chưa có kho lưu trữ thống nhất tại `%LOCALAPPDATA%\WiredScreen\settings.json`; `ThemeManager` cũ lưu tại `.local/ui-settings.json` phụ thuộc thư mục repo; `StreamProfile.DisplayName` vẫn chứa enum thô (`AUTO_NATIVE`, `TAB_S9_FE_RECOMMENDED`, `TAB_A9_TARGET`); `MainViewModel.cs:2117` vẫn in cứng `EXACT MATCH`.

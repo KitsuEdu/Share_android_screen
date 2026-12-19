@@ -329,8 +329,22 @@ public sealed partial class MainViewModel
     public void SavePreferredInputMode(RemoteInputMode mode)
     {
         _preferredInputMode = mode;
+        var match = InputModeOptions.FirstOrDefault(o => o.Mode == mode);
+        if (match is not null)
+        {
+            _selectedInputModeOption = match;
+            OnPropertyChanged(nameof(SelectedInputModeOption));
+        }
         SaveActiveTabletPrefs(t => t.PreferredInputMode = mode);
         OnPropertyChanged(nameof(PreferredInputMode));
+        OnPropertyChanged(nameof(IsViewOnlySelected));
+        OnPropertyChanged(nameof(IsDirectTouchSelected));
+        OnPropertyChanged(nameof(IsTrackpadSelected));
+        OnPropertyChanged(nameof(QuickControlValue));
+        if (!_isTabletInputAllowed && mode != RemoteInputMode.ViewOnly)
+        {
+            InputStatusText = "Sẽ kích hoạt khi bắt đầu phát hình.";
+        }
     }
 
     public void SaveWindowBounds(double left, double top, double width, double height)
