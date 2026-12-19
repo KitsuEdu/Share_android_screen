@@ -135,6 +135,21 @@ public sealed class SystemTrayService : IDisposable
 
     private static Icon CreateCrispTrayIcon()
     {
+        try
+        {
+            var streamInfo = System.Windows.Application.GetResourceStream(
+                new Uri("pack://application:,,,/Assets/wiredscreen.ico", UriKind.Absolute));
+            if (streamInfo?.Stream is not null)
+            {
+                using var s = streamInfo.Stream;
+                return new Icon(s, new Size(32, 32));
+            }
+        }
+        catch
+        {
+            // Fallback to vector icon if resource is unavailable
+        }
+
         using var bmp = new Bitmap(32, 32);
         using (var g = Graphics.FromImage(bmp))
         {
