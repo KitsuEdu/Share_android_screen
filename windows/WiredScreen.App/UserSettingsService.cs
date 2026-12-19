@@ -1,0 +1,251 @@
+using System.IO;
+using System.Text.Json;
+using WiredScreen.Core.Models;
+using WiredScreen.Display.Smart;
+
+namespace WiredScreen.App;
+
+public enum ImageQualityPreset
+{
+    Economy,
+    Balanced,
+    Sharp,
+    Custom
+}
+
+public sealed class TabletUserPreferences
+{
+    public string ProfileId { get; set; } = "AUTO_NATIVE";
+    public ResolutionSelectionMode ResolutionMode { get; set; } = ResolutionSelectionMode.NativeTablet;
+    public int CustomWidth { get; set; }
+    public int CustomHeight { get; set; }
+    public int Fps { get; set; } = 60;
+    public int BitrateBps { get; set; } = 20_000_000;
+    public ImageQualityPreset QualityPreset { get; set; } = ImageQualityPreset.Balanced;
+    public VideoScalingAlgorithm ScalingAlgorithm { get; set; } = VideoScalingAlgorithm.AutoAdaptive;
+    public bool SharpeningEnabled { get; set; }
+    public VideoSharpnessLevel SharpnessLevel { get; set; } = VideoSharpnessLevel.Low;
+    public bool AdaptiveFps { get; set; } = true;
+    public CursorTransportMode CursorMode { get; set; } = CursorTransportMode.Auto;
+    public RemoteInputMode PreferredInputMode { get; set; } = RemoteInputMode.DirectTouch;
+}
+
+public sealed class AppUserSettings
+{
+    public int SchemaVersion { get; set; } = 1;
+    public AppThemePreference Theme { get; set; } = AppThemePreference.System;
+    public double? WindowLeft { get; set; }
+    public double? WindowTop { get; set; }
+    public double? WindowWidth { get; set; }
+    public double? WindowHeight { get; set; }
+
+    // PC-scoped display & encoder preferences
+    public bool AutoManageDisplay { get; set; }
+    public DisplayStopPolicy StopPolicy { get; set; } = DisplayStopPolicy.RestorePreSession;
+    public DisplayPositionPreset PositionPreset { get; set; } = DisplayPositionPreset.RememberCurrent;
+    public string PreferredEncoderId { get; set; } = "AUTO";
+    public string LastSelectedDisplayId { get; set; } = string.Empty;
+
+    // Default / fallback tablet preferences before a device connects + per-device overrides
+    public TabletUserPreferences DefaultTablet { get; set; } = new();
+    public Dictionary<string, TabletUserPreferences> TabletProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
+/// <summary>
+/// Unified persistent settings store under %LOCALAPPDATA%\WiredScreen\settings.json
+/// (independent of working directory, Debug/Release folder, or shortcuts).
+/// Supports schema versioning, atomic write + backup, safe defaults, migration from legacy
+/// .local/ui-settings.json, debounced auto-save, and synchronous flush on app exit.
+/// </summary>
+public sealed class UserSettingsService : IDisposable
+{
+    private const int DebounceMs = 350;
+    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
+
+    private readonly object _gate = new();
+    private readonly string _settingsPath;
+    private readonly string _backupPath;
+    private readonly Timer _debounceTimer;
+    private AppUserSettings _current;
+    private bool _dirty;
+    private long _version;
+    private long _savedVersion;
+    private bool _disposed;
+
+    public string SettingsFilePath => _settingsPath;
+    public AppUserSettings Current
+    {
+        get { lock (_gate) return _current; }
+    }
+
+    public UserSettingsService(string? customSettingsPath = null)
+    {
+        _settingsPath = !string.IsNullOrWhiteSpace(customSettingsPath)
+            ? customSettingsPath
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WiredScreen", "settings.json");
+        _backupPath = _settingsPath + ".bak";
+        _debounceTimer = new Timer(_ => FlushPending(), null, Timeout.Infinite, Timeout.Infinite);
+        _current = LoadOrMigrate();
+    }
+
+    public TabletUserPreferences GetOrCreateTabletPreferences(string? deviceKey)
+    {
+        lock (_gate)
+        {
+            if (string.IsNullOrWhiteSpace(deviceKey))
+                return _current.DefaultTablet;
+
+            if (!_current.TabletProfiles.TryGetValue(deviceKey, out var prefs))
+            {
+                prefs = CloneTablet(_current.DefaultTablet);
+                _current.TabletProfiles[deviceKey] = prefs;
+            }
+            return prefs;
+        }
+    }
+
+    public void Update(Action<AppUserSettings> mutator, bool immediate = false)
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            mutator(_current);
+            _dirty = true;
+            _version++;
+            if (immediate)
+            {
+                _debounceTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            }
+            else
+            {
+                _debounceTimer.Change(DebounceMs, Timeout.Infinite);
+                return;
+            }
+        }
+        FlushPending();
+    }
+
+    public void FlushPending()
+    {
+        string json;
+        long versionToSave;
+        lock (_gate)
+        {
+            if (!_dirty || _version == _savedVersion) return;
+            versionToSave = _version;
+            json = JsonSerializer.Serialize(_current, JsonOptions);
+        }
+
+        try
+        {
+            string? dir = Path.GetDirectoryName(_settingsPath);
+            if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+
+            string tmp = _settingsPath + ".tmp";
+            File.WriteAllText(tmp, json);
+
+            lock (_gate)
+            {
+                // Ensure an older async save never overwrites a newer save.
+                if (versionToSave < _savedVersion)
+                {
+                    try { File.Delete(tmp); } catch { }
+                    return;
+                }
+                if (File.Exists(_settingsPath))
+                {
+                    try { File.Copy(_settingsPath, _backupPath, overwrite: true); } catch { }
+                }
+                File.Move(tmp, _settingsPath, overwrite: true);
+                _savedVersion = versionToSave;
+                if (_savedVersion == _version) _dirty = false;
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private AppUserSettings LoadOrMigrate()
+    {
+        var loaded = TryDeserializeFile(_settingsPath) ?? TryDeserializeFile(_backupPath);
+        if (loaded is not null)
+        {
+            Sanitize(loaded);
+            return loaded;
+        }
+
+        var fresh = new AppUserSettings();
+        // Safe migration from legacy ui-settings.json (do NOT delete old file).
+        try
+        {
+            var legacyTheme = ThemeManager.LoadLegacyLocalPreference();
+            if (legacyTheme.HasValue)
+            {
+                fresh.Theme = legacyTheme.Value;
+            }
+        }
+        catch { }
+        return fresh;
+    }
+
+    private static AppUserSettings? TryDeserializeFile(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            string json = File.ReadAllText(path);
+            return JsonSerializer.Deserialize<AppUserSettings>(json, JsonOptions);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void Sanitize(AppUserSettings s)
+    {
+        if (s.SchemaVersion <= 0) s.SchemaVersion = 1;
+        s.DefaultTablet ??= new TabletUserPreferences();
+        s.TabletProfiles ??= new Dictionary<string, TabletUserPreferences>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(s.PreferredEncoderId)) s.PreferredEncoderId = "AUTO";
+        SanitizeTablet(s.DefaultTablet);
+        foreach (var kv in s.TabletProfiles.Values) SanitizeTablet(kv);
+    }
+
+    private static void SanitizeTablet(TabletUserPreferences t)
+    {
+        if (string.IsNullOrWhiteSpace(t.ProfileId)) t.ProfileId = "AUTO_NATIVE";
+        if (t.Fps is not (15 or 30 or 60)) t.Fps = 60;
+        if (t.BitrateBps is < 5_000_000 or > 50_000_000) t.BitrateBps = 20_000_000;
+        if (t.SharpnessLevel == VideoSharpnessLevel.Off && t.SharpeningEnabled) t.SharpnessLevel = VideoSharpnessLevel.Low;
+    }
+
+    private static TabletUserPreferences CloneTablet(TabletUserPreferences src) => new()
+    {
+        ProfileId = src.ProfileId,
+        ResolutionMode = src.ResolutionMode,
+        CustomWidth = src.CustomWidth,
+        CustomHeight = src.CustomHeight,
+        Fps = src.Fps,
+        BitrateBps = src.BitrateBps,
+        QualityPreset = src.QualityPreset,
+        ScalingAlgorithm = src.ScalingAlgorithm,
+        SharpeningEnabled = src.SharpeningEnabled,
+        SharpnessLevel = src.SharpnessLevel,
+        AdaptiveFps = src.AdaptiveFps,
+        CursorMode = src.CursorMode,
+        PreferredInputMode = src.PreferredInputMode
+    };
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _debounceTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+        FlushPending();
+        _debounceTimer.Dispose();
+    }
+}

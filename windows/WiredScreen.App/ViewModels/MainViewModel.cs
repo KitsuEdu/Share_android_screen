@@ -307,17 +307,18 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         _streamingCoordinator = new VideoStreamingCoordinator(_transport, _perfMonitor);
         _inputController = new InputController(_transport);
 
-        _selectedProfile = Profiles[2]; // AUTO_NATIVE mặc định cho tới khi nhận diện model thiết bị Android
-        _selectedResolution = ResolutionOptions[0]; // Native Tablet (Khớp màn Tablet — Khuyên dùng)
-        _selectedFps = FpsOptions[2];               // 60 FPS mục tiêu
-        _selectedBitrate = BitrateOptions[2];       // 15 Mbps mặc định an toàn cho tới khi nhận diện Tab S9 FE (tự đề xuất 25 Mbps)
-        _selectedEncoderOption = EncoderOptions[0]; // Auto Hardware
-        _selectedCursorModeOption = CursorModeOptions[0];   // Auto Independent Cursor
-        _selectedFramePacingOption = FramePacingOptions[0]; // Adaptive FPS
-        _selectedScalingOption = ScalingAlgorithmOptions[0]; // AutoAdaptive (Bicubic / Area)
-        _selectedSharpnessOption = SharpnessOptions[0];      // Off (mặc định trung thực)
-        _selectedInputModeOption = InputModeOptions[0];     // View Only mặc định an toàn
-        _isTabletInputAllowed = false;                      // Luôn mặc định tắt quyền điều khiển!
+        _selectedProfile = Profiles[2];
+        _selectedResolution = ResolutionOptions[0];
+        _selectedFps = FpsOptions[2];
+        _selectedBitrate = BitrateOptions[3];
+        _selectedEncoderOption = EncoderOptions[0];
+        _selectedCursorModeOption = CursorModeOptions[0];
+        _selectedFramePacingOption = FramePacingOptions[0];
+        _selectedScalingOption = ScalingAlgorithmOptions[0];
+        _selectedSharpnessOption = SharpnessOptions[0];
+        _selectedInputModeOption = InputModeOptions[1]; // DirectTouch default preference
+        _isTabletInputAllowed = false; // Never grant PC control before authenticated connection!
+        InitializeTask09JPersistence();
 
         _transport.LogEmitted += (_, msg) => AppendLog(msg);
         _transport.StateChanged += (_, st) => RunOnUi(() => ApplyTransportState(st));
@@ -471,13 +472,13 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         DryRunDisplayRecoveryCommand = new RelayCommand(RunDryRunDisplayRecoveryAsync, () => !IsBusy);
         OpenLevel5SetupGuideCommand = new RelayCommand(OpenLevel5SetupGuideAsync, () => !IsBusy);
         SelectViewOnlyModeCommand = new RelayCommand(
-            () => _inputController.SelectControlModeUnifiedAsync(RemoteInputMode.ViewOnly, "Người dùng chọn 'Chỉ xem' trên Windows"),
+            () => { SavePreferredInputMode(RemoteInputMode.ViewOnly); return _inputController.SelectControlModeUnifiedAsync(RemoteInputMode.ViewOnly, "Người dùng chọn 'Chỉ xem' trên Windows"); },
             () => !IsBusy);
         SelectDirectTouchModeCommand = new RelayCommand(
-            () => _inputController.SelectControlModeUnifiedAsync(RemoteInputMode.DirectTouch, "Người dùng chọn 'Cảm ứng trực tiếp' trên Windows"),
+            () => { SavePreferredInputMode(RemoteInputMode.DirectTouch); return _inputController.SelectControlModeUnifiedAsync(RemoteInputMode.DirectTouch, "Người dùng chọn 'Cảm ứng trực tiếp' trên Windows"); },
             () => !IsBusy);
         SelectTrackpadModeCommand = new RelayCommand(
-            () => _inputController.SelectControlModeUnifiedAsync(RemoteInputMode.Trackpad, "Người dùng chọn 'Bàn di chuột' trên Windows"),
+            () => { SavePreferredInputMode(RemoteInputMode.Trackpad); return _inputController.SelectControlModeUnifiedAsync(RemoteInputMode.Trackpad, "Người dùng chọn 'Bàn di chuột' trên Windows"); },
             () => !IsBusy);
         EmergencyStopInputCommand = new RelayCommand(
             () => _inputController.EmergencyStopInputAsync("Người dùng chuyển nhanh về 'Chỉ xem' trên Windows"),
@@ -588,7 +589,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                     _userManuallySelectedProfile = true;
                 }
                 OnPropertyChanged();
-                AppendLog($"Đã chọn profile: {value.DisplayName}");
+                OnPropertyChanged(nameof(ProfileSummaryText));
+                SaveActiveTabletPrefs(t => t.ProfileId = value.Id);
+                AppendLog($"Đã chọn cấu hình: {value.DisplayName}");
             }
         }
     }
@@ -675,6 +678,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             {
                 _selectedResolution = value;
                 OnPropertyChanged();
+                OnPropertyChanged(nameof(ProfileSummaryText));
+                SaveActiveTabletPrefs(t => { t.ResolutionMode = value.Mode; t.CustomWidth = value.Width; t.CustomHeight = value.Height; t.QualityPreset = ImageQualityPreset.Custom; });
+                if (!_suppressAutoSave) QualityPreset = ImageQualityPreset.Custom;
                 RefreshImageQualityDiagnosticsText();
                 RefreshDerivedUiProperties();
             }
@@ -684,7 +690,16 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     public FpsOption SelectedFps
     {
         get => _selectedFps;
-        set { _selectedFps = value; OnPropertyChanged(); RefreshDerivedUiProperties(); }
+        set
+        {
+            if (Equals(_selectedFps, value) || value is null) return;
+            _selectedFps = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(ProfileSummaryText));
+            SaveActiveTabletPrefs(t => { t.Fps = value.Fps; t.QualityPreset = ImageQualityPreset.Custom; });
+            if (!_suppressAutoSave) QualityPreset = ImageQualityPreset.Custom;
+            RefreshDerivedUiProperties();
+        }
     }
 
     public BitrateOption SelectedBitrate
@@ -700,6 +715,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                     _userManuallySelectedBitrate = true;
                 }
                 OnPropertyChanged();
+                OnPropertyChanged(nameof(ProfileSummaryText));
+                SaveActiveTabletPrefs(t => { t.BitrateBps = value.BitrateBps; t.QualityPreset = ImageQualityPreset.Custom; });
+                if (!_suppressAutoSave) QualityPreset = ImageQualityPreset.Custom;
             }
         }
     }
@@ -713,6 +731,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             {
                 _selectedScalingOption = value;
                 OnPropertyChanged();
+                SaveActiveTabletPrefs(t => { t.ScalingAlgorithm = value.Algorithm; t.QualityPreset = ImageQualityPreset.Custom; });
+                if (!_suppressAutoSave) QualityPreset = ImageQualityPreset.Custom;
                 _streamingCoordinator.UpdateLiveImageQualityOptions(value.Algorithm, _selectedSharpnessOption.Level);
                 RefreshImageQualityDiagnosticsText();
             }
@@ -728,6 +748,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             {
                 _selectedSharpnessOption = value;
                 OnPropertyChanged();
+                SaveActiveTabletPrefs(t => { t.SharpnessLevel = value.Level; t.SharpeningEnabled = value.Level != VideoSharpnessLevel.Off; });
                 _streamingCoordinator.UpdateLiveImageQualityOptions(_selectedScalingOption.Algorithm, value.Level);
                 RefreshImageQualityDiagnosticsText();
             }
@@ -737,19 +758,37 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     public EncoderSelectionOption SelectedEncoderOption
     {
         get => _selectedEncoderOption;
-        set { _selectedEncoderOption = value; OnPropertyChanged(); }
+        set
+        {
+            if (Equals(_selectedEncoderOption, value) || value is null) return;
+            _selectedEncoderOption = value;
+            OnPropertyChanged();
+            if (!_suppressAutoSave) _userSettings.Update(s => s.PreferredEncoderId = value.Id);
+        }
     }
 
     public CursorModeOption SelectedCursorModeOption
     {
         get => _selectedCursorModeOption;
-        set { _selectedCursorModeOption = value; OnPropertyChanged(); }
+        set
+        {
+            if (Equals(_selectedCursorModeOption, value) || value is null) return;
+            _selectedCursorModeOption = value;
+            OnPropertyChanged();
+            SaveActiveTabletPrefs(t => t.CursorMode = value.Mode);
+        }
     }
 
     public FramePacingOption SelectedFramePacingOption
     {
         get => _selectedFramePacingOption;
-        set { _selectedFramePacingOption = value; OnPropertyChanged(); }
+        set
+        {
+            if (Equals(_selectedFramePacingOption, value) || value is null) return;
+            _selectedFramePacingOption = value;
+            OnPropertyChanged();
+            SaveActiveTabletPrefs(t => t.AdaptiveFps = value.Mode == FramePacingMode.Adaptive);
+        }
     }
 
     public bool IsViewOnlySelected => !_isTabletInputAllowed || _selectedInputModeOption.Mode == RemoteInputMode.ViewOnly;
@@ -900,6 +939,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             _isAutoManageDisplayEnabled = value;
             OnPropertyChanged();
             PersistActiveTabletProfileDisplayPrefs();
+            if (!_suppressAutoSave) _userSettings.Update(s => s.AutoManageDisplay = value);
             AppendLog(value
                 ? "[Quản lý màn hình] Đã BẬT 'Quản lý tự động' cho Dummy Plug đã liên kết (chỉ áp dụng khi Start/Stop Streaming)."
                 : "[Quản lý màn hình] Đã TẮT 'Quản lý tự động' — WiredScreen sẽ giữ nguyên cấu hình màn hình Windows.");
@@ -930,6 +970,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             _selectedDisplayStopPolicy = value;
             OnPropertyChanged();
             PersistActiveTabletProfileDisplayPrefs(disableConfirmed: value.Policy == DisplayStopPolicy.DisableDummyPlug);
+            if (!_suppressAutoSave) _userSettings.Update(s => s.StopPolicy = value.Policy);
         }
     }
 
@@ -942,6 +983,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             _selectedDisplayPosition = value;
             OnPropertyChanged();
             PersistActiveTabletProfileDisplayPrefs();
+            if (!_suppressAutoSave) _userSettings.Update(s => s.PositionPreset = value.Preset);
         }
     }
 
@@ -1122,6 +1164,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         {
             DisplaySources.Add(s);
         }
+        RebuildUserDisplaySources();
 
         // Task 08 (Phase 09): KHÔNG chạy kiểm tra legacy Virtual Display Driver 26.12.3 trên giao diện chính khi khởi động.
         RefreshSmartDisplayStatus();
@@ -2114,7 +2157,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
 
         if (match.Confidence == DisplayMatchConfidence.ExactMatch && match.MatchedDisplay is { } exact)
         {
-            SmartDisplayBadgeText = $"EXACT MATCH ({exact.ShortGdiName})";
+            SmartDisplayBadgeText = $"Đã nhận diện ({exact.ShortGdiName})";
             SmartDisplayDetailsText = $"{exact.FriendlyName} | {exact.ConnectorTypeName} | {exact.EffectiveResolutionText} | Vị trí ({exact.PositionX},{exact.PositionY}) | {exact.StateLabelVi}";
         }
         else if (match.Confidence == DisplayMatchConfidence.HighConfidence && match.MatchedDisplay is { } high)
@@ -2430,6 +2473,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 return (true, "Đã hoàn tất shutdown trước đó.");
             }
             _startupCts?.Cancel();
+            FlushUserSettings();
 
             _isShuttingDown = true;
             _shutdownPhase = AppShutdownPhase.StoppingInput;

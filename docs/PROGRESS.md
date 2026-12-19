@@ -1,5 +1,19 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
+## Task 09J — Lưu Cài đặt Tự động, Việt hóa Triệt để & Hoàn thiện Fluent UI
+
+- **Nguyên nhân gốc rễ settings bị reset**: `MainViewModel` cũ gán cứng mặc định (`_selectedInputModeOption = ViewOnly`, FPS/Bitrate/Resolution/Scaling/Sharpness) trong constructor mỗi lần mở app, chưa có kho lưu trữ thống nhất tại `%LOCALAPPDATA%\WiredScreen\settings.json`; `ThemeManager` cũ lưu tại `.local/ui-settings.json` phụ thuộc thư mục repo; `StreamProfile.DisplayName` vẫn chứa enum thô (`AUTO_NATIVE`, `TAB_S9_FE_RECOMMENDED`, `TAB_A9_TARGET`); `MainViewModel.cs:2117` vẫn in cứng `EXACT MATCH`.
+- **Triển khai**:
+  - [UserSettingsService.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/UserSettingsService.cs): lưu thống nhất `%LOCALAPPDATA%\WiredScreen\settings.json` (schema v1, ghi atomic `.tmp` + `.bak`, debounce autosave `350 ms`, flush đồng bộ khi đóng app, migration an toàn từ `.local/ui-settings.json`, tách rõ App / PC / Per-Tablet).
+  - [MainViewModel.Persistence.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/ViewModels/MainViewModel.Persistence.cs): mặc định `PreferredInputMode = DirectTouch` (nhớ riêng `ViewOnly` / `DirectTouch` / `Trackpad` theo thiết bị, không bypass xác thực USB), khôi phục vị trí/kích thước cửa sổ trong biên màn hình hoạt động, lọc bỏ `Test Pattern` / `Synthetic Test Window` / legacy `VDD` (`PackageMissing`) khỏi dropdown màn hình chính (`UserDisplaySources`), và triển khai **Image Quality Presets** thực tế (`Tiết kiệm` / `Cân bằng` / `Sắc nét` / `Tùy chỉnh`).
+  - [Controls.xaml](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/Themes/Controls.xaml): thêm Style & ControlTemplate **Fluent `ComboBox`** (`MinHeight="36"`, `CornerRadius="6"`, popup giới hạn bằng chiều rộng control + `MaxHeight="260"`) và **`FluentToggleSwitchStyle`** cho tùy chọn Bật/Tắt (Light/Dark aware).
+  - Sửa `StreamProfile.DisplayName` trong `CoreModels.cs` (giữ nguyên backend `Id`), đổi `EXACT MATCH` → `Đã nhận diện`, sắp xếp lại `Settings > Màn hình` và `Settings > Hình ảnh`.
+- **Kiểm thử & Startup**:
+  - Windows `Release` build: **`0 Warning, 0 Error`**.
+  - xUnit `Release` (`ParallelizeTestCollections=false`): **`107/107 PASS`** (gồm `Task09JUiLabelsAndCoreTests`).
+  - Kiểm chứng chạy thật từ `$env:TEMP`: `OPEN_MS = 779 ms`, `FIRST_CONTENT_RENDERED = 784.8 ms`, `Total = 964.5 ms`, `%LOCALAPPDATA%\WiredScreen\settings.json` được tạo và lưu chính xác (`SchemaVersion=1`, `PreferredInputMode=1` DirectTouch, bounds `520x640`).
+- **Chưa kiểm chứng thực tế bằng tay**: Chụp screenshot trực quan đủ các màn hình / dropdown đang mở / Dark Mode / DPI `100%–200%` và kiểm thử 5 chu kỳ đổi setting với thiết bị thật (`PENDING USER VERIFICATION`). Chưa chuyển Task 10.
+
 ## Task 09I — Tinh gọn UX Settings & Tối ưu Khởi động UI-First
 
 - **Đo timeline thực tế (`startup-performance.log`)**:

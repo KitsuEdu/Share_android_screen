@@ -19,11 +19,24 @@ public static class ThemeManager
 
     private static string ResolveSettingsPath()
     {
-        string? repoRoot = OperatingSystem.IsWindows() ? DisplayTopologySnapshotService.TryFindRepoRoot() : null;
-        string dir = !string.IsNullOrWhiteSpace(repoRoot)
-            ? Path.Combine(repoRoot, ".local")
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WiredScreen");
-        return Path.Combine(dir, "ui-settings.json");
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WiredScreen", "ui-settings.json");
+    }
+
+    public static AppThemePreference? LoadLegacyLocalPreference()
+    {
+        try
+        {
+            string? repoRoot = OperatingSystem.IsWindows() ? DisplayTopologySnapshotService.TryFindRepoRoot() : null;
+            if (string.IsNullOrWhiteSpace(repoRoot)) return null;
+            string legacy = Path.Combine(repoRoot, ".local", "ui-settings.json");
+            if (!File.Exists(legacy)) return null;
+            var dto = JsonSerializer.Deserialize<UiSettingsDto>(File.ReadAllText(legacy));
+            return dto?.Theme;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     public static AppThemePreference LoadSavedPreference()

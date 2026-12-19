@@ -667,7 +667,7 @@ public sealed record StreamProfile(
 {
     public static StreamProfile TabS9FeRecommended => new(
         Id: "TAB_S9_FE_RECOMMENDED",
-        DisplayName: "TAB_S9_FE_RECOMMENDED (2304x1440 Native @ 60Hz, 25 Mbps)",
+        DisplayName: "Samsung Galaxy Tab S9 FE",
         Width: 2304,
         Height: 1440,
         Fps: 60,
@@ -681,7 +681,7 @@ public sealed record StreamProfile(
 
     public static StreamProfile TabA9Target => new(
         Id: "TAB_A9_TARGET",
-        DisplayName: "TAB_A9_TARGET (1340x800 @ 60Hz, 15 Mbps)",
+        DisplayName: "Samsung Galaxy Tab A9",
         Width: 1340,
         Height: 800,
         Fps: 60,
@@ -695,7 +695,7 @@ public sealed record StreamProfile(
 
     public static StreamProfile AutoNative => new(
         Id: "AUTO_NATIVE",
-        DisplayName: "AUTO_NATIVE (Tự động theo thiết bị)",
+        DisplayName: "Tự động theo thiết bị",
         Width: 0,
         Height: 0,
         Fps: 60,

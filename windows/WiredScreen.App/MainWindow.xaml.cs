@@ -20,6 +20,7 @@ public partial class MainWindow : Window
         _viewModel = new MainViewModel();
         StartupPerformanceLogger.Mark("VIEWMODEL_CTOR_DONE");
         DataContext = _viewModel;
+        _viewModel.RestoreWindowBounds(this);
         Loaded += MainWindow_OnLoaded;
         ContentRendered += MainWindow_OnContentRendered;
         Closing += MainWindow_OnClosing;
@@ -64,6 +65,9 @@ public partial class MainWindow : Window
         _shutdownInProgress = true;
         try
         {
+            if (WindowState == WindowState.Normal)
+                _viewModel.SaveWindowBounds(Left, Top, Width, Height);
+            _viewModel.FlushUserSettings();
             IsEnabled = false;
             Title = "WiredScreen — Đang ngắt màn hình mở rộng...";
 

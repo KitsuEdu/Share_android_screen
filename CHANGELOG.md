@@ -1,5 +1,13 @@
 # CHANGELOG — WiredScreen
 
+## [Unreleased] — Task 09J
+
+- Thêm `UserSettingsService` (`%LOCALAPPDATA%\WiredScreen\settings.json`, schema v1, ghi atomic + backup `.bak`, debounced autosave `350 ms`, flush khi đóng app, migration an toàn từ `.local/ui-settings.json`).
+- Thêm `MainViewModel.Persistence.cs` khôi phục toàn bộ cài đặt App / PC / Per-Tablet, mặc định `PreferredInputMode = DirectTouch`, triển khai preset chất lượng thực tế (`Tiết kiệm` / `Cân bằng` / `Sắc nét` / `Tùy chỉnh`) và lọc dropdown màn hình sạch (`UserDisplaySources`).
+- Thêm Fluent `ComboBox` (`MinHeight="36"`, popup giới hạn theo chiều rộng control) và `FluentToggleSwitchStyle` trong `Controls.xaml` (sửa `SurfaceSelectedBrush`/`CardBackgroundBrush` về đúng brush của Light/Dark theme).
+- Gỡ bỏ nhãn enum thô khỏi `StreamProfile.DisplayName` (`AUTO_NATIVE`, `TAB_S9_FE_RECOMMENDED`, `TAB_A9_TARGET`) và đổi `EXACT MATCH` → `Đã nhận diện`.
+- Kiểm thử: Release build `0 Warning, 0 Error`, xUnit Release `107/107 PASS`, kiểm chứng chạy thật từ `$env:TEMP` (`OPEN_MS=779 ms`, `settings.json` ghi thành công).
+
 ## [Unreleased] — Task 09I
 
 - Bổ sung `StartupPerformanceLogger` và `EncoderProbeCache` (cache capability H.264 24h, không benchmark lại mỗi lần mở app).
