@@ -11,9 +11,8 @@ public sealed record TrayMenuState(
     string StreamLine,
     bool IsConnected,
     bool IsStreaming,
-    bool CanConnect,
-    bool AutoConnectEnabled,
-    bool AutoStartStreamingEnabled,
+    bool CanStartPresentation,
+    bool AutoPresentOnUsbEnabled,
     bool LaunchAtStartupEnabled);
 
 /// <summary>
@@ -35,12 +34,10 @@ public sealed class SystemTrayService : IDisposable
 
     public event Action? OpenRequested;
     public event Action? SettingsRequested;
-    public event Action? ConnectRequested;
+    public event Action? StartPresentationRequested;
+    public event Action? StopPresentationRequested;
     public event Action? DisconnectRequested;
-    public event Action? StartStreamingRequested;
-    public event Action? StopStreamingRequested;
-    public event Action? ToggleAutoConnectRequested;
-    public event Action? ToggleAutoStartStreamingRequested;
+    public event Action? ToggleAutoPresentOnUsbRequested;
     public event Action? ToggleLaunchAtStartupRequested;
     public event Action? ExitRequested;
 
@@ -83,17 +80,11 @@ public sealed class SystemTrayService : IDisposable
 
         if (state.IsStreaming)
         {
-            _menu.Items.Add("Dừng phát hình", null, (_, _) => StopStreamingRequested?.Invoke());
-            _menu.Items.Add("Ngắt kết nối", null, (_, _) => DisconnectRequested?.Invoke());
+            _menu.Items.Add("Dừng trình chiếu", null, (_, _) => StopPresentationRequested?.Invoke());
         }
-        else if (state.IsConnected)
+        else if (state.CanStartPresentation)
         {
-            _menu.Items.Add("Bắt đầu phát hình", null, (_, _) => StartStreamingRequested?.Invoke());
-            _menu.Items.Add("Ngắt kết nối", null, (_, _) => DisconnectRequested?.Invoke());
-        }
-        else if (state.CanConnect)
-        {
-            _menu.Items.Add("Kết nối thiết bị", null, (_, _) => ConnectRequested?.Invoke());
+            _menu.Items.Add("Bắt đầu trình chiếu", null, (_, _) => StartPresentationRequested?.Invoke());
         }
         else
         {
@@ -102,13 +93,9 @@ public sealed class SystemTrayService : IDisposable
 
         _menu.Items.Add(new Forms.ToolStripSeparator());
 
-        _menu.Items.Add(new Forms.ToolStripMenuItem("Tự động kết nối", null, (_, _) => ToggleAutoConnectRequested?.Invoke())
+        _menu.Items.Add(new Forms.ToolStripMenuItem("Tự động trình chiếu khi cắm USB", null, (_, _) => ToggleAutoPresentOnUsbRequested?.Invoke())
         {
-            Checked = state.AutoConnectEnabled
-        });
-        _menu.Items.Add(new Forms.ToolStripMenuItem("Tự động phát hình", null, (_, _) => ToggleAutoStartStreamingRequested?.Invoke())
-        {
-            Checked = state.AutoStartStreamingEnabled
+            Checked = state.AutoPresentOnUsbEnabled
         });
         _menu.Items.Add(new Forms.ToolStripMenuItem("Khởi động cùng Windows", null, (_, _) => ToggleLaunchAtStartupRequested?.Invoke())
         {
@@ -116,6 +103,10 @@ public sealed class SystemTrayService : IDisposable
         });
 
         _menu.Items.Add(new Forms.ToolStripSeparator());
+        if (state.IsConnected || state.IsStreaming)
+        {
+            _menu.Items.Add("Ngắt kết nối", null, (_, _) => DisconnectRequested?.Invoke());
+        }
         _menu.Items.Add("Cài đặt", null, (_, _) => SettingsRequested?.Invoke());
         _menu.Items.Add("Thoát WiredScreen", null, (_, _) => ExitRequested?.Invoke());
     }

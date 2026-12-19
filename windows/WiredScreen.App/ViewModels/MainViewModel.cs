@@ -1121,9 +1121,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             StartupPerformanceLogger.FlushSession($"ERROR:{ex.GetType().Name}");
         }
 
-        if (!ct.IsCancellationRequested && (autoConnectUsb || AutoConnectUsb))
+        if (!ct.IsCancellationRequested && (autoConnectUsb || AutoPresentOnUsb))
         {
-            await HandleUsbTopologyEventAsync();
+            await HandleUsbTopologyEventAsync(PresentationTrigger.ApplicationStartup);
         }
         else if (!ct.IsCancellationRequested)
         {
@@ -1360,6 +1360,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                     TabletResolutionText = "—";
                     UsbTransportStatusText = "Đang chờ cắm cáp USB & bật USB Debugging";
                     CurrentState = ConnectionState.WaitingForDevice;
+                    if (!_transport.IsRunning && UiState != AppUiState.ReconnectingGracePeriod && UiState != AppUiState.RecoveryRequired)
+                    {
+                        SetUiState(AppUiState.Disconnected);
+                    }
                     return;
                 }
 
@@ -1380,16 +1384,19 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 {
                     TabletNameText = $"Phát hiện {Devices.Count} thiết bị — Hãy chọn thủ công đúng máy tính bảng";
                     CurrentState = ConnectionState.DeviceDetected;
+                    if (!_transport.IsRunning) SetUiState(AppUiState.Disconnected);
                 }
                 else if (SelectedDevice.IsUnauthorized)
                 {
                     CurrentState = ConnectionState.DeviceUnauthorized;
                     UsbTransportStatusText = "Chờ xác nhận hộp thoại RSA USB Debugging trên màn hình tablet";
+                    if (!_transport.IsRunning) SetUiState(AppUiState.Disconnected);
                 }
                 else
                 {
                     CurrentState = ConnectionState.DeviceDetected;
                     UsbTransportStatusText = "Sẵn sàng thiết lập ADB Reverse Loopback (127.0.0.1)";
+                    if (!_transport.IsRunning) SetUiState(AppUiState.DeviceDetected);
                     AppendLog($"Đã sẵn sàng với thiết bị: {SelectedDevice.DisplayName} | Màn hình: {SelectedDevice.ResolutionText}.");
                 }
             }).ConfigureAwait(false);
@@ -2097,6 +2104,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
 
     private void RefreshCommandStates()
     {
+        PrimaryActionCommand?.RaiseCanExecuteChanged();
         RefreshDevicesCommand.RaiseCanExecuteChanged();
         RefreshDisplaysCommand.RaiseCanExecuteChanged();
         OpenTestWindowCommand.RaiseCanExecuteChanged();

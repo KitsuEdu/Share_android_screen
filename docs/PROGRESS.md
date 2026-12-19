@@ -1,5 +1,29 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
+## Task 10.2 — Unified Connection & Streaming Experience (`v0.10.2`)
+
+- **Kiểm tra cấu hình thực tế (không xung đột file)**:
+  - Chỉ tồn tại duy nhất `%LOCALAPPDATA%\WiredScreen\settings.json` (`957 bytes`, `SchemaVersion: 2`); `.local\ui-settings.json` chỉ là legacy fallback `11 bytes` khi chưa có `settings.json`.
+  - Các công tắc tự động trước đây (`AutoConnectUsb=false`, `AutoStartStreaming=false`, `TrustedDevices=[]`) ở giá trị mặc định TẮT, trong khi `LaunchAtStartup=true`, `StartMinimized=true`, `MinimizeToTrayOnClose=true` và `WindowLeft/Top` đã lưu đúng → cơ chế persistence hoạt động bình thường.
+- **Nguyên nhân UX trước vẫn phải nhấn 2 lần**:
+  1. Khi `AutoStartStreaming = false`, `v0.10.1` vẫn giữ quy trình 2 bước (`Kết nối thiết bị` → `Bắt đầu phát hình`).
+  2. `Settings > Kết nối` tách rời 2 công tắc (`AutoConnectUsb` + `AutoStartStreaming`) gây nhầm lẫn.
+  3. **Bug live phát hiện qua UI Automation**: `RefreshDevicesAsync()` chưa gọi `SetUiState(AppUiState.DeviceDetected)` và `RefreshCommandStates()` thiếu `PrimaryActionCommand?.RaiseCanExecuteChanged()`, khiến nút chính bị sai nhãn hoặc khóa `Enabled=False` dù tablet đã sẵn sàng.
+- **Triển khai (`v0.10.2`)**:
+  - [MainViewModel.Automation.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/ViewModels/MainViewModel.Automation.cs): thêm `PresentationTrigger` và command thống nhất **`StartPresentationAsync(trigger)`** (`ManualButton`, `SystemTray`, `AutomaticUsb`, `ApplicationStartup`, `Reconnect`) với guard chống re-entrancy (`_presentationInFlight`). Chế độ thủ công **luôn chạy full flow 1 lần nhấn** kể cả khi `AutoPresentOnUsb = false`; chế độ tự động bắt buộc `AutoPresentOnUsb = true` + thiết bị tin cậy.
+  - [MainViewModel.UiState.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/ViewModels/MainViewModel.UiState.cs) + [MainWindow.xaml](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/MainWindow.xaml): bỏ hoàn toàn nút `"Kết nối thiết bị"` độc lập; quy chuẩn trạng thái nút chính (`"Chờ kết nối USB"` disabled / `"Bắt đầu trình chiếu"` enabled / `"Đang chuẩn bị…"` disabled + `ProgressBar` / `"Dừng trình chiếu"` / `"Đang chờ kết nối lại…"` / `"Thử lại"`).
+  - [UserSettingsService.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/UserSettingsService.cs): nâng **schema v3**, gộp thành công tắc duy nhất **`Tự động trình chiếu khi cắm USB`** (`AutoPresentOnUsb`) kèm migration an toàn (`AutoConnectUsb && AutoStartStreaming` → `true`; khác nhau → `false`, không tự nâng quyền). Thêm gợi ý & nút `Ghi nhớ thiết bị hiện tại` ngay dưới công tắc khi `NeedsTrustedDeviceHint = true`.
+  - [SystemTrayService.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/SystemTrayService.cs) + [MainWindow.xaml.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/MainWindow.xaml.cs): đồng bộ menu khay hệ thống dùng chung `StartPresentationAsync(PresentationTrigger.SystemTray)` và công tắc `AutoPresentOnUsb`.
+  - [MainViewModel.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/ViewModels/MainViewModel.cs): bổ sung `SetUiState(AppUiState.DeviceDetected / Disconnected)` trong `RefreshDevicesAsync()` và **`PrimaryActionCommand?.RaiseCanExecuteChanged()`** trong `RefreshCommandStates()`.
+- **Kiểm thử & Xác minh live**:
+  - Windows `Debug` & `Release` (`v0.10.2`): **`0 Warning, 0 Error`**.
+  - xUnit `Release` (toàn bộ, không skip): **`122/122 PASS` (`0 Failed, 0 Skipped, 22s`)**, gồm test mới `Task10_2_ManualUnifiedCommand_WorksEvenWhenAutoPresentOff_AndAllowsRestartAfterStop`.
+  - **Live UI Automation trên Release thật (`PID=2932`, `FileVersion=0.10.2.0`, build `2026-12-19 22:01:33`)**:
+    - `FIRST_CONTENT_RENDERED = 732.6 ms`, `DISPLAY_DISCOVERY_DONE = 95 ms`, `DEVICE_DISCOVERY_DONE = 1996 ms`, `INSTANCE_COUNT = 1`.
+    - Home hiển thị **`Samsung Galaxy Tab S9 FE`**, **`Đã sẵn sàng kết nối`**, nút **`[Enabled=True] 'Bắt đầu trình chiếu'`**, footer **`v0.10.2`**.
+    - `Settings > Kết nối` chỉ còn 2 công tắc: `Tự động trình chiếu khi cắm USB` và `Tự mở ứng dụng trên máy tính bảng`.
+- **Chưa kiểm chứng trực tiếp bằng thao tác bấm & rút/cắm USB thật (`PENDING USER VERIFICATION`)**: T01–T14 end-to-end trên tablet thật (nhấn `Bắt đầu trình chiếu` 1 lần khi chưa kết nối, bật `Tự động trình chiếu khi cắm USB` + ghi nhớ thiết bị, rút/cắm USB, Dummy Plug inactive, cảm ứng ngay sau trình chiếu, System Tray click, roundtrip toggle). Chưa chuyển Task 11.
+
 ## Task 10.1 — Auto Streaming Fix & One-Click Connection (`v0.10.1`)
 
 - **Bằng chứng điều tra thực tế (trước khi sửa)**:

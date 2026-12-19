@@ -39,18 +39,20 @@ public sealed class TrustedDeviceEntry
 
 public sealed class AppUserSettings
 {
-    public int SchemaVersion { get; set; } = 2;
+    public int SchemaVersion { get; set; } = 3;
     public AppThemePreference Theme { get; set; } = AppThemePreference.System;
     public double? WindowLeft { get; set; }
     public double? WindowTop { get; set; }
     public double? WindowWidth { get; set; }
     public double? WindowHeight { get; set; }
 
-    // Task 10 Smart Automation & System Tray preferences (all OFF by default except StartMinimized when startup enabled + Notifications)
+    // Task 10 / 10.2 Smart Automation & System Tray preferences
     public bool LaunchAtStartup { get; set; }
     public bool StartMinimized { get; set; } = true;
     public bool MinimizeToTrayOnClose { get; set; }
     public bool NotificationsEnabled { get; set; } = true;
+    public bool AutoPresentOnUsb { get; set; }
+    // Legacy v2 fields kept only for safe one-time migration into AutoPresentOnUsb.
     public bool AutoConnectUsb { get; set; }
     public bool AutoLaunchAndroidClient { get; set; }
     public bool AutoStartStreaming { get; set; }
@@ -222,8 +224,13 @@ public sealed class UserSettingsService : IDisposable
 
     private static void Sanitize(AppUserSettings s)
     {
-        if (s.SchemaVersion <= 0) s.SchemaVersion = 2;
-        if (s.SchemaVersion < 2) s.SchemaVersion = 2;
+        if (s.SchemaVersion < 3)
+        {
+            // Safe migration: only enable unified AutoPresentOnUsb if BOTH legacy flags were explicitly enabled.
+            // If they differed (or either was false), never silently elevate permissions.
+            s.AutoPresentOnUsb = s.AutoConnectUsb && s.AutoStartStreaming;
+            s.SchemaVersion = 3;
+        }
         s.DefaultTablet ??= new TabletUserPreferences();
         s.TabletProfiles ??= new Dictionary<string, TabletUserPreferences>(StringComparer.OrdinalIgnoreCase);
         s.TrustedDevices ??= [];

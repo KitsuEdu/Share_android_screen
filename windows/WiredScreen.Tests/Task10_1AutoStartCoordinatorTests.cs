@@ -239,4 +239,27 @@ public sealed class Task10_1AutoStartCoordinatorTests
         Assert.Equal(AutoStartActionKind.Failed, expired.Kind);
         Assert.False(coord.IsPending);
     }
+
+    [Fact]
+    public void Task10_2_ManualUnifiedCommand_WorksEvenWhenAutoPresentOff_AndAllowsRestartAfterStop()
+    {
+        var coord = new AutoStartCoordinator();
+        var t0 = DateTimeOffset.UtcNow;
+
+        // T01: AutoPresent OFF, user clicks "Bắt đầu trình chiếu" once before USB handshake finishes.
+        coord.BeginNewSession();
+        coord.RequestPending(oneClick: true, t0);
+        Assert.Equal(AutoStartActionKind.WaitPending, coord.Evaluate(BaseInputs(autoStart: false, oneClick: true, trusted: false, connected: false), t0).Kind);
+        Assert.Equal(AutoStartActionKind.StartNow, coord.Evaluate(BaseInputs(autoStart: false, oneClick: true, trusted: false, connected: true), t0.AddMilliseconds(300)).Kind);
+        coord.MarkStartCompleted(succeeded: true);
+
+        // T07: User clicks "Dừng trình chiếu" -> must not auto-restart.
+        coord.ResetAfterStreamStopped();
+        Assert.Equal(AutoStartActionKind.None, coord.Evaluate(BaseInputs(autoStart: false, oneClick: false, manualStop: true, connected: true), t0.AddSeconds(2)).Kind);
+
+        // T08: User clicks "Bắt đầu trình chiếu" once again -> immediately starts without reconnecting USB.
+        coord.BeginNewSession();
+        coord.RequestPending(oneClick: true, t0.AddSeconds(3));
+        Assert.Equal(AutoStartActionKind.StartNow, coord.Evaluate(BaseInputs(autoStart: false, oneClick: true, manualStop: false, connected: true), t0.AddSeconds(3)).Kind);
+    }
 }

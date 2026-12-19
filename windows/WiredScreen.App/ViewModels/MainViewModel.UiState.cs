@@ -234,21 +234,25 @@ public sealed partial class MainViewModel
         }
     }
 
+    public bool IsPreparingPresentation =>
+        _uiState is AppUiState.Connecting or AppUiState.Authenticating or AppUiState.Starting or AppUiState.Stopping or AppUiState.RestoringDisplay
+        || _autoStartCoordinator.IsPending;
+
     public string PrimaryActionLabel => _uiState switch
     {
-        AppUiState.Disconnected => AutoStartStreaming ? "Kết nối và phát hình" : "Kết nối thiết bị",
-        AppUiState.DeviceDetected => AutoStartStreaming ? "Kết nối và phát hình" : "Kết nối thiết bị",
-        AppUiState.Connecting => "Đang kết nối…",
-        AppUiState.Authenticating => "Đang xác thực…",
-        AppUiState.Ready => _autoStartCoordinator.IsPending ? (_autoStartStageStatus ?? "Đang bắt đầu phát hình…") : "Bắt đầu phát hình",
-        AppUiState.Starting => "Đang chuẩn bị màn hình…",
-        AppUiState.Streaming => "Dừng phát hình",
-        AppUiState.ReconnectingGracePeriod => "Hủy chờ kết nối",
-        AppUiState.Stopping => "Đang dừng phát hình…",
-        AppUiState.RestoringDisplay => "Đang khôi phục màn hình…",
+        AppUiState.Disconnected => "Chờ kết nối USB",
+        AppUiState.DeviceDetected => _autoStartCoordinator.IsPending ? "Đang chuẩn bị…" : "Bắt đầu trình chiếu",
+        AppUiState.Connecting => "Đang chuẩn bị…",
+        AppUiState.Authenticating => "Đang chuẩn bị…",
+        AppUiState.Ready => _autoStartCoordinator.IsPending ? "Đang chuẩn bị…" : "Bắt đầu trình chiếu",
+        AppUiState.Starting => "Đang chuẩn bị…",
+        AppUiState.Streaming => "Dừng trình chiếu",
+        AppUiState.ReconnectingGracePeriod => "Đang chờ kết nối lại…",
+        AppUiState.Stopping => "Đang chuẩn bị…",
+        AppUiState.RestoringDisplay => "Đang chuẩn bị…",
         AppUiState.RecoveryRequired => "Khôi phục màn hình",
         AppUiState.Error => "Thử lại",
-        _ => AutoStartStreaming ? "Kết nối và phát hình" : "Kết nối thiết bị"
+        _ => "Chờ kết nối USB"
     };
 
     public bool IsPrimaryActionDanger => _uiState is AppUiState.Streaming or AppUiState.ReconnectingGracePeriod;
@@ -272,18 +276,20 @@ public sealed partial class MainViewModel
 
     public string StatusSubtext => _uiState switch
     {
-        AppUiState.Disconnected => "Cắm cáp USB và bật USB Debugging trên máy tính bảng.",
-        AppUiState.DeviceDetected => AutoStartStreaming
-            ? "Nhấn 'Kết nối và phát hình' để tự động mở rộng màn hình sang tablet."
-            : "Nhấn 'Kết nối thiết bị' để thiết lập đường truyền cục bộ.",
-        AppUiState.Connecting => "Đang chờ máy tính bảng…",
-        AppUiState.Authenticating => "Đang kiểm tra chữ ký phiên HMAC bảo mật.",
+        AppUiState.Disconnected => SelectedDevice is { IsUnauthorized: true }
+            ? "Chờ xác nhận quyền USB Debugging trên máy tính bảng."
+            : "Cắm cáp USB và bật USB Debugging trên máy tính bảng.",
+        AppUiState.DeviceDetected => !string.IsNullOrWhiteSpace(_autoStartFailureReason)
+            ? _autoStartFailureReason
+            : "Nhấn 'Bắt đầu trình chiếu' để tự động kết nối và mở rộng màn hình.",
+        AppUiState.Connecting => "Đang kết nối máy tính bảng…",
+        AppUiState.Authenticating => "Đang xác thực thiết bị…",
         AppUiState.Ready => !string.IsNullOrWhiteSpace(_autoStartFailureReason)
             ? _autoStartFailureReason
             : !string.IsNullOrWhiteSpace(_autoStartStageStatus)
-                ? "Tự động chuyển sang phát hình ngay khi sẵn sàng."
-                : "Nhấn 'Bắt đầu phát hình' để mở rộng màn hình sang tablet.",
-        AppUiState.Starting => "Đang chuẩn bị màn hình và khởi tạo bộ mã hóa.",
+                ? _autoStartStageStatus
+                : "Nhấn 'Bắt đầu trình chiếu' để mở rộng màn hình sang tablet.",
+        AppUiState.Starting => "Đang bắt đầu trình chiếu…",
         AppUiState.Streaming => QuickDisplayValue,
         AppUiState.ReconnectingGracePeriod => "Cắm lại cáp USB trước khi hết thời gian chờ để tiếp tục.",
         AppUiState.Stopping => "Đang giải phóng bộ mã hóa và tài nguyên màn hình.",
@@ -379,9 +385,9 @@ public sealed partial class MainViewModel
     private bool CanExecutePrimaryAction() => _uiState switch
     {
         AppUiState.Connecting or AppUiState.Authenticating or AppUiState.Starting or AppUiState.Stopping or AppUiState.RestoringDisplay => false,
-        AppUiState.DeviceDetected => SelectedDevice is { IsAuthorized: true } && !IsBusy,
-        AppUiState.Disconnected => true,
-        AppUiState.Ready => CanStartStreaming(),
+        AppUiState.Disconnected => false,
+        AppUiState.DeviceDetected => SelectedDevice is { IsAuthorized: true } && !IsBusy && !_autoStartCoordinator.IsPending,
+        AppUiState.Ready => !_isShuttingDown && !IsBusy && !_autoStartCoordinator.IsPending && SelectedDisplaySource is { IsAvailable: true },
         AppUiState.Streaming => true,
         AppUiState.ReconnectingGracePeriod => true,
         AppUiState.RecoveryRequired => true,
@@ -393,39 +399,14 @@ public sealed partial class MainViewModel
     {
         switch (_uiState)
         {
-            case AppUiState.Disconnected:
-            case AppUiState.Error:
-                if (AutoStartStreaming)
-                {
-                    await RequestOneClickConnectAndStreamAsync();
-                }
-                else
-                {
-                    await RefreshDevicesAsync();
-                    if (CanConnect()) await ConnectAsync();
-                }
-                break;
-
             case AppUiState.DeviceDetected:
-                if (AutoStartStreaming)
-                {
-                    await RequestOneClickConnectAndStreamAsync();
-                }
-                else
-                {
-                    await ConnectAsync();
-                }
-                break;
-
             case AppUiState.Ready:
-                SetUiState(AppUiState.Starting);
-                await StartStreamingAsync();
-                if (_streamingCoordinator.IsStreaming) SetUiState(AppUiState.Streaming);
-                else if (_transport.IsClientAuthenticated) SetUiState(AppUiState.Ready);
-                else SetUiState(AppUiState.Error);
+            case AppUiState.Error:
+                await StartPresentationAsync(PresentationTrigger.ManualButton);
                 break;
 
             case AppUiState.Streaming:
+                MarkManualStop();
                 SetUiState(AppUiState.Stopping);
                 await StopStreamingUserAsync();
                 break;
@@ -585,6 +566,7 @@ public sealed partial class MainViewModel
     public void RefreshDerivedUiProperties()
     {
         OnPropertyChanged(nameof(FriendlyDeviceDisplayName));
+        OnPropertyChanged(nameof(IsPreparingPresentation));
         OnPropertyChanged(nameof(PrimaryActionLabel));
         OnPropertyChanged(nameof(IsPrimaryActionDanger));
         OnPropertyChanged(nameof(StatusHeadline));

@@ -355,11 +355,16 @@
             </StackPanel>
 
             <!-- Single Dynamic Primary Action Button -->
-            <Button Grid.Row="2"
-                    Content="{Binding PrimaryActionLabel}"
-                    Command="{Binding PrimaryActionCommand}"
-                    Style="{StaticResource CtaDynamicButtonStyle}"
-                    Margin="0,0,0,18"/>
+            <StackPanel Grid.Row="2" Margin="0,0,0,18">
+                <Button Content="{Binding PrimaryActionLabel}"
+                        Command="{Binding PrimaryActionCommand}"
+                        Style="{StaticResource CtaDynamicButtonStyle}"/>
+                <ProgressBar IsIndeterminate="True" Height="3" Margin="18,6,18,0"
+                             Foreground="{DynamicResource AccentBrush}"
+                             Background="{DynamicResource BorderBrushSubtle}"
+                             BorderThickness="0"
+                             Visibility="{Binding IsPreparingPresentation, Converter={StaticResource BoolToVis}}"/>
+            </StackPanel>
 
             <!-- Quick Settings Card (3 rows) -->
             <Border Grid.Row="3" Style="{StaticResource FluentSurfaceStyle}" ClipToBounds="True" Margin="0,0,0,14">
@@ -702,19 +707,24 @@
 
                                 <TextBlock Text="Kết nối tự động" Style="{StaticResource SectionHeadingStyle}" FontSize="15" Margin="0,0,0,10"/>
 
-                                <CheckBox Content="Tự động kết nối USB" Style="{StaticResource FluentToggleSwitchStyle}"
-                                          IsChecked="{Binding AutoConnectUsb, Mode=TwoWay}" Margin="0,0,0,3"/>
-                                <TextBlock Text="Kết nối khi phát hiện máy tính bảng đã tin cậy." FontSize="12"
-                                           Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,0,0,14"/>
+                                <CheckBox Content="Tự động trình chiếu khi cắm USB" Style="{StaticResource FluentToggleSwitchStyle}"
+                                          IsChecked="{Binding AutoPresentOnUsb, Mode=TwoWay}" Margin="0,0,0,3"/>
+                                <TextBlock Text="Tự kết nối và bắt đầu trình chiếu khi phát hiện máy tính bảng đã tin cậy." FontSize="12"
+                                           Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+
+                                <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="6" Padding="10,8" Margin="0,0,0,14"
+                                        Visibility="{Binding NeedsTrustedDeviceHint, Converter={StaticResource BoolToVis}}">
+                                    <StackPanel>
+                                        <TextBlock Text="Chưa có thiết bị nào được tin cậy. Hãy cắm USB và nhấn 'Ghi nhớ thiết bị hiện tại' để bật tự động trình chiếu."
+                                                   FontSize="12" Foreground="{DynamicResource PrimaryTextBrush}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                                        <Button Content="Ghi nhớ thiết bị hiện tại" Command="{Binding TrustCurrentDeviceCommand}"
+                                                Style="{StaticResource FluentSecondaryButtonStyle}" HorizontalAlignment="Left"/>
+                                    </StackPanel>
+                                </Border>
 
                                 <CheckBox Content="Tự mở ứng dụng trên máy tính bảng" Style="{StaticResource FluentToggleSwitchStyle}"
                                           IsChecked="{Binding AutoLaunchAndroidClient, Mode=TwoWay}" Margin="0,0,0,3"/>
-                                <TextBlock Text="Mở WiredScreen trên máy tính bảng khi cắm cáp USB." FontSize="12"
-                                           Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,0,0,14"/>
-
-                                <CheckBox Content="Tự động phát hình" Style="{StaticResource FluentToggleSwitchStyle}"
-                                          IsChecked="{Binding AutoStartStreaming, Mode=TwoWay}" Margin="0,0,0,3"/>
-                                <TextBlock Text="Bắt đầu trình chiếu sau khi kết nối thành công." FontSize="12"
+                                <TextBlock Text="Mở WiredScreen trên máy tính bảng khi kết nối." FontSize="12"
                                            Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,0,0,14"/>
 
                                 <TextBlock Text="Thời gian chờ kết nối lại (giây)" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,6"/>

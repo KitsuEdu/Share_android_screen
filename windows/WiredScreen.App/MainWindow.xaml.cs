@@ -35,20 +35,18 @@ public partial class MainWindow : Window
             RestoreFromTray();
             _viewModel.OpenSettingsCommand.Execute(null);
         });
-        _tray.ConnectRequested += () => Dispatcher.BeginInvoke(() => _viewModel.ConnectCommand.Execute(null));
+        _tray.StartPresentationRequested += () => Dispatcher.BeginInvoke(() => _ = _viewModel.StartPresentationAsync(PresentationTrigger.SystemTray));
+        _tray.StopPresentationRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            _viewModel.MarkManualStop();
+            _viewModel.StopStreamingCommand.Execute(null);
+        });
         _tray.DisconnectRequested += () => Dispatcher.BeginInvoke(() =>
         {
             _viewModel.MarkManualDisconnect();
             _viewModel.DisconnectCommand.Execute(null);
         });
-        _tray.StartStreamingRequested += () => Dispatcher.BeginInvoke(() => _viewModel.StartStreamingCommand.Execute(null));
-        _tray.StopStreamingRequested += () => Dispatcher.BeginInvoke(() =>
-        {
-            _viewModel.MarkManualStop();
-            _viewModel.StopStreamingCommand.Execute(null);
-        });
-        _tray.ToggleAutoConnectRequested += () => Dispatcher.BeginInvoke(() => _viewModel.AutoConnectUsb = !_viewModel.AutoConnectUsb);
-        _tray.ToggleAutoStartStreamingRequested += () => Dispatcher.BeginInvoke(() => _viewModel.AutoStartStreaming = !_viewModel.AutoStartStreaming);
+        _tray.ToggleAutoPresentOnUsbRequested += () => Dispatcher.BeginInvoke(() => _viewModel.AutoPresentOnUsb = !_viewModel.AutoPresentOnUsb);
         _tray.ToggleLaunchAtStartupRequested += () => Dispatcher.BeginInvoke(() => _viewModel.LaunchAtStartup = !_viewModel.LaunchAtStartup);
         _tray.ExitRequested += () => Dispatcher.BeginInvoke(ForceExitFromTray);
 

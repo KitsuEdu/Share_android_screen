@@ -1,5 +1,21 @@
 # CHANGELOG — WiredScreen
 
+## [0.10.2] — 2026-12-19 (Task 10.2 — Unified Connection & Streaming Experience)
+
+### Đã thay đổi (Changed)
+- **Unified Session Command (`StartPresentationAsync`)**: hợp nhất luồng kết nối + xác thực + chuẩn bị màn hình + phát hình + kích hoạt điều khiển vào một command duy nhất dùng chung cho Main Window, System Tray, cắm USB tự động, Startup và Reconnect.
+- **Main Window nút chính**: bỏ bước `"Kết nối thiết bị"` độc lập; nút chính luôn là **`"Bắt đầu trình chiếu"`** (1 lần nhấn cho cả khi tự động TẮT), hiển thị **`"Chờ kết nối USB"`** (disabled) khi chưa có thiết bị, **`"Đang chuẩn bị…"`** + thanh tiến trình khi đang khởi tạo, **`"Dừng trình chiếu"`** khi đang phát.
+- **Settings schema v3**: gộp 2 công tắc `AutoConnectUsb` + `AutoStartStreaming` thành **`Tự động trình chiếu khi cắm USB`** (`AutoPresentOnUsb`) với migration an toàn (chỉ bật nếu cả hai cờ cũ đều bật). Thêm hướng dẫn & nút ghi nhớ thiết bị ngay tại chỗ khi chưa có thiết bị tin cậy.
+- **System Tray**: đồng bộ menu dùng chung `StartPresentationAsync(PresentationTrigger.SystemTray)` và công tắc `Tự động trình chiếu khi cắm USB`.
+
+### Đã sửa (Fixed)
+- Sửa lỗi `RefreshDevicesAsync()` chưa cập nhật `SetUiState(AppUiState.DeviceDetected / Disconnected)` và `RefreshCommandStates()` thiếu `PrimaryActionCommand?.RaiseCanExecuteChanged()` (phát hiện trực tiếp qua UI Automation trên bản chạy thật).
+
+### Đã kiểm thử (Tests)
+- Windows `Debug` & `Release`: `0 Warning, 0 Error` (`v0.10.2`).
+- xUnit `Release` (toàn bộ, không skip): **`122/122 PASS` (`0 Failed, 0 Skipped, 22 s`)**.
+- Live UI Automation (`PID=2932`): `FIRST_CONTENT_RENDERED = 732.6 ms`, Home **`[Enabled=True] 'Bắt đầu trình chiếu'`**, `Settings > Kết nối` chỉ còn 2 công tắc sạch, `v0.10.2`, `INSTANCE_COUNT = 1`.
+
 ## [0.10.1] — 2026-12-19 (Task 10.1 — Auto Streaming Fix & One-Click Connection)
 
 ### Đã sửa (Fixed)
