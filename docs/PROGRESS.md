@@ -1,8 +1,12 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
 **Cập nhật lần cuối**: `2026-12-19`  
-**Phiên bản hiện tại**: `v0.9.0` (Xây dựng trên mốc `v0.8.1` @ commit `e4ebfe8`, tag an toàn `v0.8.1-pre-task09-checkpoint`)  
-**Task vừa hoàn thành**: **TASK 09 — UI/UX Redesign & Streaming State Management (`v0.9.0`)** (**HOÀN TẤT TRIỂN KHAI — `105/105` xUNIT PASS (`--blame-hang-timeout 15s`) + WINDOWS DEBUG/RELEASE `0 WARNING, 0 ERROR` + FLUENT LIGHT/DARK UI + GRACE-PERIOD EXPIRATION FIX — CHỜ NGHIỆM THU RÚT CÁP USB THỰC TẾ 15s**)
+**Phiên bản hiện tại**: `v0.9.0` (Nhánh `release/task09h-stable-native-touch`, khôi phục từ commit Task 09 `715c6be`, tag `v0.9.0-pre-task09a-checkpoint`)  
+**Task vừa hoàn thành**: **TASK 09H — Rollback to Stable Native Touch (`v0.9.0`)** (**HOÀN TẤT — `105/105` xUNIT RELEASE PASS + WINDOWS RELEASE `0 WARNING, 0 ERROR` + ANDROID `v0.9.0` (`versionCode=11`) DEPLOYED — CHỜ NGHIỆM THU THỰC TẾ**)
+
+- **Independent Chrome Touch (`Task 09A–09G.1`)**: **`DEFERRED — Experimental feature archived`** tại nhánh Git cục bộ `archive/independent-chrome-touch` (`b3ae119`). Đã gỡ đăng ký `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.wiredscreen.independent_touch` và xóa manifest cục bộ; không xóa lịch sử Git.
+- **Thành phần giữ nguyên 100%**: USB ADB Reverse, HMAC authentication, DXGI Desktop Duplication, Hardware H.264 Encoding, Android Hardware Decoding, Adaptive FPS, **Independent Cursor Overlay (Task 05)**, Native Direct Touch, Trackpad, Smart Display Management, Dummy Plug lifecycle, Image Quality Optimization (Task 07), UI/UX Fluent redesign & Streaming State Management (Task 09).
+- **Kiểm tra thực tế còn chờ người dùng**: nghiệm thu bằng tay kết nối USB, Start/Stop streaming, Dummy Plug activation/deactivation, timeout 15s, Native Direct Touch, Trackpad, Independent Cursor và độ nét trên Tab S9 FE (`PENDING USER VERIFICATION`). Chưa bắt đầu Task 10.
 
 ---
 

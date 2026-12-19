@@ -42,3 +42,11 @@ flowchart TD
 
 ### TASK 08 — Final Testing & Release v1.0
 - Kiểm thử chạy bền nhiều giờ (8h soak test) trên RTX 4060 + Galaxy Tab A9, đóng gói bộ cài và phát hành `v1.0.0`.
+
+---
+
+## Tính năng Thử nghiệm Đã Tạm dừng
+
+### Independent Chrome Touch (Task 09A–09G.1) — **DEFERRED — Experimental feature archived**
+- Đã dừng phát triển và khôi phục nhánh làm việc ổn định về **Task 09 (`715c6be`, `v0.9.0`)** sử dụng **Native Direct Touch** + **Trackpad** + **Independent Cursor Overlay (Task 05)**.
+- Toàn bộ mã nguồn thử nghiệm (`browser-extension/`, `WiredScreen.NativeHost/`, `HybridInputRouter`, `MultiTouchGestureEngine` và lịch sử `09A–09G.1`) được bảo toàn nguyên vẹn tại nhánh Git cục bộ `archive/independent-chrome-touch` (`b3ae119`).
