@@ -90,7 +90,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private readonly VideoStreamingCoordinator _streamingCoordinator;
     private readonly InputController _inputController;
     private readonly Queue<string> _logRing = new(MaxLogLines);
+    private readonly SemaphoreSlim _shutdownLock = new(1, 1);
 
+    private AppShutdownPhase _shutdownPhase = AppShutdownPhase.Running;
+    private bool _shutdownCompleted;
+    private bool _isShuttingDown;
     private TabletProfile? _activeTabletProfile;
     private DisplayStopPolicyOption _selectedDisplayStopPolicy;
     private DisplayPositionOption _selectedDisplayPosition;
@@ -944,8 +948,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         string buildStamp = File.Exists(exePath)
             ? File.GetLastWriteTime(exePath).ToString("yyyy-MM-dd HH:mm:ss")
             : "N/A";
-        string asmVer = typeof(MainViewModel).Assembly.GetName().Version?.ToString() ?? "0.8.0.0";
-        AppendLog($"Khởi động WiredScreen Host v0.8.0 (Asm={asmVer}, Built={buildStamp}, PID={Environment.ProcessId}, Exe='{Path.GetFileName(exePath)}' tại '{Path.GetDirectoryName(exePath)}')...");
+        string asmVer = typeof(MainViewModel).Assembly.GetName().Version?.ToString() ?? "0.8.1.0";
+        AppendLog($"Khởi động WiredScreen Host v0.8.1 (Asm={asmVer}, Built={buildStamp}, PID={Environment.ProcessId}, Exe='{Path.GetFileName(exePath)}' tại '{Path.GetDirectoryName(exePath)}')...");
+        AppendLog($"[Cấu hình cục bộ] Binding='{_displayIdentityService.BindingFilePath}' | Profiles='{_deviceProfileStore.ProfilesFilePath}' | Log='{DisplayLifecycleFileLogger.LogFilePath}'");
+
+        // Task 08B: Nạp sớm cấu hình đã lưu (Auto Management + Stop Policy) trước khi chờ kết nối USB
+        PreloadSavedDisplayLifecyclePolicyAtStartup();
+
+        DisplayIdentityBinding? startupBinding = _displayIdentityService.LoadBinding();
+        DisplayLifecycleFileLogger.Write("STARTUP", $"Version=0.8.1 BindingLoaded={startupBinding is not null} AutoManagement={_isAutoManageDisplayEnabled} StopPolicy={_selectedDisplayStopPolicy.Policy}");
 
         // Kiểm tra recovery marker còn sót từ phiên bị crash bất thường trước đó (Phase 08 — không tự ghi đè)
         CrashRecoveryMarker? pendingMarker = _smartSnapshotService.LoadPendingCrashRecoveryMarker();
@@ -1051,13 +1062,97 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         // Task 08 (Phase 09): KHÔNG chạy kiểm tra legacy Virtual Display Driver 26.12.3 trên giao diện chính khi khởi động.
         RefreshSmartDisplayStatus();
 
-        // Đặt Màn hình chính Windows (Level 3 — xác định động qua hệ thống IsPrimary) làm nguồn chọn mặc định.
-        // Tuyệt đối không tự động bắt đầu capture cho tới khi người dùng nhấn Start Streaming.
-        SelectedDisplaySource = DisplaySources.FirstOrDefault(s => s.Id == prevId && s.IsAvailable)
-            ?? DisplaySources.FirstOrDefault(s => s.Kind == DisplaySourceKind.PhysicalMonitor && s.IsPrimary && s.IsAvailable)
-            ?? DisplaySources.FirstOrDefault(s => s.IsAvailable);
+        // Task 08B (BUG B): Khi đã liên kết Dummy Plug, TUYỆT ĐỐI ưu tiên chọn đúng màn hình đã liên kết
+        // (hoặc mục chờ kích hoạt khi Inactive / mục khóa an toàn khi NotFound), KHÔNG tự fallback sang Primary Monitor!
+        DisplayIdentityBinding? bound = _displayIdentityService.LoadBinding();
+        DisplayIdentityMatchResult boundMatch = DisplayIdentityService.MatchBoundDisplay(bound, _displayBackend.QueryAllDisplays());
+        DisplaySourceDescriptor? preferredLinkedSource = null;
 
-        AppendLog($"Đã cập nhật {DisplaySources.Count} nguồn hiển thị (Mặc định: {SelectedDisplaySource?.DisplayName ?? "N/A"}).");
+        if (bound is not null)
+        {
+            if (boundMatch.IsSafeForAutomation && boundMatch.MatchedDisplay is { } matchedDisp)
+            {
+                if (matchedDisp.ConnectionState == DisplayConnectionState.Active && !string.IsNullOrWhiteSpace(matchedDisp.GdiDeviceName))
+                {
+                    // Đổi nhãn thành tên thân thiện rõ ràng: "UGREEN — Màn hình mở rộng đã liên kết"
+                    int idx = -1;
+                    for (int i = 0; i < DisplaySources.Count; i++)
+                    {
+                        if (string.Equals(DisplaySources[i].DeviceName, matchedDisp.GdiDeviceName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            idx = i;
+                            break;
+                        }
+                    }
+
+                    if (idx >= 0)
+                    {
+                        DisplaySourceDescriptor existing = DisplaySources[idx];
+                        string linkedLabel = $"{matchedDisp.FriendlyName} — Màn hình mở rộng đã liên kết ({matchedDisp.Width}x{matchedDisp.Height} · {matchedDisp.RefreshRateHz:0.#} Hz)";
+                        DisplaySourceDescriptor renamed = existing with { DisplayName = linkedLabel };
+                        DisplaySources[idx] = renamed;
+                        preferredLinkedSource = renamed;
+                    }
+                }
+                else if (matchedDisp.ConnectionState == DisplayConnectionState.InactiveConnected)
+                {
+                    int w = matchedDisp.NativeWidth > 0 ? matchedDisp.NativeWidth : Math.Max(1280, bound.LastKnownWidth);
+                    int h = matchedDisp.NativeHeight > 0 ? matchedDisp.NativeHeight : Math.Max(800, bound.LastKnownHeight);
+                    double hz = bound.LastKnownRefreshRateHz > 0 ? bound.LastKnownRefreshRateHz : 60.0;
+                    var inactiveItem = new DisplaySourceDescriptor(
+                        Id: $"LINKED_DUMMY:{bound.DisplayFingerprintSha256[..Math.Min(10, bound.DisplayFingerprintSha256.Length)]}",
+                        DisplayName: $"{matchedDisp.FriendlyName} — Đã liên kết (Sẵn sàng kích hoạt)",
+                        Kind: DisplaySourceKind.PhysicalMonitor,
+                        DeviceName: string.Empty,
+                        IsPrimary: false,
+                        IsAvailable: true,
+                        Width: w,
+                        Height: h,
+                        DesktopLeft: bound.LastKnownPositionX,
+                        DesktopTop: bound.LastKnownPositionY,
+                        RefreshRateHz: (int)Math.Round(hz),
+                        DpiScalePercent: 100,
+                        Orientation: DisplayOrientationKind.Landscape,
+                        StatusReason: "Đang tắt (Inactive) — Sẽ tự động kích hoạt khi nhấn Bắt đầu phát hình.");
+                    DisplaySources.Insert(0, inactiveItem);
+                    preferredLinkedSource = inactiveItem;
+                }
+            }
+            else if (_isAutoManageDisplayEnabled)
+            {
+                var missingItem = new DisplaySourceDescriptor(
+                    Id: "LINKED_DUMMY:UNAVAILABLE",
+                    DisplayName: $"Không tìm thấy màn hình '{bound.FriendlyName}' đã liên kết",
+                    Kind: DisplaySourceKind.PhysicalMonitor,
+                    DeviceName: string.Empty,
+                    IsPrimary: false,
+                    IsAvailable: false,
+                    Width: Math.Max(1280, bound.LastKnownWidth),
+                    Height: Math.Max(800, bound.LastKnownHeight),
+                    DesktopLeft: 0,
+                    DesktopTop: 0,
+                    RefreshRateHz: 60,
+                    DpiScalePercent: 100,
+                    Orientation: DisplayOrientationKind.Landscape,
+                    StatusReason: boundMatch.Reason);
+                DisplaySources.Insert(0, missingItem);
+                preferredLinkedSource = missingItem;
+            }
+        }
+
+        if (_isAutoManageDisplayEnabled && preferredLinkedSource is not null)
+        {
+            SelectedDisplaySource = preferredLinkedSource;
+        }
+        else
+        {
+            SelectedDisplaySource = preferredLinkedSource
+                ?? DisplaySources.FirstOrDefault(s => s.Id == prevId && s.IsAvailable)
+                ?? DisplaySources.FirstOrDefault(s => s.Kind == DisplaySourceKind.PhysicalMonitor && s.IsPrimary && s.IsAvailable)
+                ?? DisplaySources.FirstOrDefault(s => s.IsAvailable);
+        }
+
+        AppendLog($"Đã cập nhật {DisplaySources.Count} nguồn hiển thị (Đang chọn: {SelectedDisplaySource?.DisplayName ?? "N/A"}).");
     }
 
     private void CloseTestWindowIfOpen()
@@ -1192,6 +1287,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
     private bool CanStartStreaming() =>
         !IsBusy &&
+        !_isShuttingDown &&
         _transport.IsClientAuthenticated &&
         !_streamingCoordinator.IsStreaming &&
         SelectedDisplaySource is not null &&
@@ -1226,7 +1322,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
     private async Task StartStreamingAsync()
     {
-        if (SelectedDisplaySource is null || !SelectedDisplaySource.IsAvailable || !_transport.IsClientAuthenticated)
+        if (_isShuttingDown || SelectedDisplaySource is null || !SelectedDisplaySource.IsAvailable || !_transport.IsClientAuthenticated)
         {
             return;
         }
@@ -1237,31 +1333,81 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         {
             DisplaySourceDescriptor chosenSource = SelectedDisplaySource;
 
-            // Task 08 (Phase 06): Nếu người dùng đã CHỦ ĐỘNG bật 'Quản lý tự động', kích hoạt Dummy Plug an toàn trước khi khởi tạo DXGI capture.
-            bool activatedDisplayThisCall = false;
-            if (_activeTabletProfile is { Lifecycle.AutoManageDisplay: true } autoProfile &&
-                chosenSource.Kind is DisplaySourceKind.PhysicalMonitor or DisplaySourceKind.VirtualDisplay)
+            // Task 08B (BUG B): Khi người dùng đã bật 'Quản lý tự động', LUÔN xác minh & khóa cứng nguồn capture
+            // theo đúng danh tính Dummy Plug đã liên kết (kể cả khi đã Active sẵn — tuyệt đối KHÔNG fallback sang Primary!).
+            bool requiresLinkedDummy = _isAutoManageDisplayEnabled &&
+                chosenSource.Kind is DisplaySourceKind.PhysicalMonitor or DisplaySourceKind.VirtualDisplay &&
+                !chosenSource.IsPrimary;
+
+            if (_isAutoManageDisplayEnabled &&
+                (chosenSource.Id.StartsWith("LINKED_DUMMY:", StringComparison.OrdinalIgnoreCase) || requiresLinkedDummy))
             {
-                DisplayTopologyOpResult actRes = await _displayLifecycle.ActivateForStreamingAsync(autoProfile);
+                DisplayIdentityBinding? binding = _displayIdentityService.LoadBinding();
+                if (binding is null)
+                {
+                    CurrentState = ConnectionState.Error;
+                    StreamStatusText = "Chưa có màn hình Dummy Plug nào được liên kết. Vui lòng nhấn 'Liên kết màn hình'.";
+                    DisplayLifecycleFileLogger.Write("CAPTURE", "Blocked=NoBinding");
+                    return;
+                }
+
+                // Bước 1: Đảm bảo có effective TabletProfile mang đúng AutoManageDisplay & StopPolicy
+                TabletProfile effectiveProfile = _activeTabletProfile ?? _deviceProfileStore.GetOrCreateProfile(
+                    SelectedDevice?.Model ?? "SM-X510", SelectedDevice?.Serial, 2304, 1440, 90);
+                effectiveProfile = effectiveProfile with
+                {
+                    LinkedDisplayFingerprint = binding.DisplayFingerprintSha256,
+                    Lifecycle = effectiveProfile.Lifecycle with
+                    {
+                        AutoManageDisplay = true,
+                        StopPolicy = _selectedDisplayStopPolicy.Policy,
+                        DisablePolicyConfirmedByUser = _selectedDisplayStopPolicy.Policy == DisplayStopPolicy.DisableDummyPlug || effectiveProfile.Lifecycle.DisablePolicyConfirmedByUser
+                    }
+                };
+
+                // Bước 2: Kích hoạt Dummy Plug nếu đang Inactive (và chờ topology ổn định trong ActivateForStreamingAsync)
+                DisplayTopologyOpResult actRes = await _displayLifecycle.ActivateForStreamingAsync(effectiveProfile);
                 AppendLog($"[Display Lifecycle] {actRes.StatusCode}: {actRes.Message}");
+                DisplayLifecycleFileLogger.Write("DISPLAY", $"PreStreamActivate Status={actRes.StatusCode} Ok={actRes.Succeeded}");
                 if (!actRes.Succeeded)
                 {
                     CurrentState = ConnectionState.Error;
-                    StreamStatusText = $"Không thể kích hoạt màn hình mở rộng: {actRes.Message}";
+                    StreamStatusText = $"Không tìm thấy hoặc không thể kích hoạt màn hình '{binding.FriendlyName}' đã liên kết: {actRes.Message}";
                     return;
                 }
-                activatedDisplayThisCall = _displayLifecycle.DidModifyTopologyInCurrentSession;
-                if (activatedDisplayThisCall)
+
+                // Bước 3: LUÔN re-query active topology & refresh DXGI outputs theo đúng Identity (dù vừa bật hay đã Active sẵn!)
+                RefreshDisplaySources();
+                DisplayIdentityMatchResult postMatch = _displayLifecycle.ResolveBoundDisplay(out _);
+                if (!postMatch.IsSafeForAutomation || postMatch.MatchedDisplay is null ||
+                    postMatch.MatchedDisplay.ConnectionState != DisplayConnectionState.Active ||
+                    string.IsNullOrWhiteSpace(postMatch.MatchedDisplay.GdiDeviceName))
                 {
-                    await Task.Delay(350);
-                    RefreshDisplaySources();
-                    var boundMatch = _displayLifecycle.ResolveBoundDisplay(out _);
-                    if (boundMatch.MatchedDisplay is { } activeDummy && !string.IsNullOrWhiteSpace(activeDummy.GdiDeviceName))
-                    {
-                        chosenSource = DisplaySources.FirstOrDefault(s =>
-                            string.Equals(s.DeviceName, activeDummy.GdiDeviceName, StringComparison.OrdinalIgnoreCase)) ?? chosenSource;
-                    }
+                    CurrentState = ConnectionState.Error;
+                    StreamStatusText = $"Không tìm thấy màn hình '{binding.FriendlyName}' đã liên kết ở trạng thái Active. Đã chặn phát hình để bảo vệ màn hình khác.";
+                    DisplayLifecycleFileLogger.Write("CAPTURE", $"IdentityVerified=False Reason={postMatch.Reason}");
+                    return;
                 }
+
+                ManagedDisplayInfo verifiedDummy = postMatch.MatchedDisplay;
+                DisplaySourceDescriptor? dxgiMatched = DisplaySources.FirstOrDefault(s =>
+                    !s.IsPrimary &&
+                    s.IsAvailable &&
+                    string.Equals(s.DeviceName, verifiedDummy.GdiDeviceName, StringComparison.OrdinalIgnoreCase));
+
+                if (dxgiMatched is null)
+                {
+                    CurrentState = ConnectionState.Error;
+                    StreamStatusText = $"Không ánh xạ được màn hình '{verifiedDummy.FriendlyName}' sang đầu ra DXGI. Đã chặn phát hình.";
+                    DisplayLifecycleFileLogger.Write("CAPTURE", $"DXGIOutputResolved=False Gdi={verifiedDummy.ShortGdiName}");
+                    return;
+                }
+
+                // Xóa mọi frame cũ trong hàng đợi trước khi bắt đầu nguồn đã xác minh
+                _transport.ClearVideoQueue();
+                chosenSource = dxgiMatched;
+                SelectedDisplaySource = dxgiMatched;
+                DisplayLifecycleFileLogger.Write("CAPTURE", $"IdentityVerified=True DXGIOutputResolved=True Target={verifiedDummy.FriendlyName} Gdi={verifiedDummy.ShortGdiName} Res={dxgiMatched.Width}x{dxgiMatched.Height}");
             }
 
             if (chosenSource.Kind == DisplaySourceKind.SyntheticTestWindow)
@@ -1501,9 +1647,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         try
         {
             await _streamingCoordinator.StopStreamingAsync("Người dùng nhấn Dừng phát hình");
-            if (_activeTabletProfile is { Lifecycle.AutoManageDisplay: true } autoProfile)
+            DisplayLifecyclePolicy policy = GetEffectiveDisplayLifecyclePolicy();
+            if (policy.AutoManageDisplay)
             {
-                var stopRes = await _displayLifecycle.HandleStopStreamingAsync(autoProfile.Lifecycle);
+                var stopRes = await _displayLifecycle.HandleStopStreamingAsync(policy);
                 AppendLog($"[Display Lifecycle] {stopRes.StatusCode}: {stopRes.Message}");
                 RefreshSmartDisplayStatus();
             }
@@ -1524,9 +1671,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                 await _streamingCoordinator.StopStreamingAsync("Ngắt kết nối phiên USB");
             }
 
-            if (_activeTabletProfile is { Lifecycle.AutoManageDisplay: true } autoProfile)
+            DisplayLifecyclePolicy policy = GetEffectiveDisplayLifecyclePolicy();
+            if (policy.AutoManageDisplay)
             {
-                var stopRes = await _displayLifecycle.HandleStopStreamingAsync(autoProfile.Lifecycle);
+                var stopRes = await _displayLifecycle.HandleStopStreamingAsync(policy);
                 AppendLog($"[Display Lifecycle] {stopRes.StatusCode}: {stopRes.Message}");
                 RefreshSmartDisplayStatus();
             }
@@ -2103,25 +2251,184 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         return Task.CompletedTask;
     }
 
-    public async ValueTask DisposeAsync()
+    private void PreloadSavedDisplayLifecyclePolicyAtStartup()
     {
-        SystemEvents.DisplaySettingsChanged -= OnSystemDisplaySettingsChanged;
-        if (_testWindow is not null)
+        try
         {
-            RunOnUi(() => _testWindow.Close());
-        }
-        if (_imageQualityTestWindow is not null)
-        {
-            RunOnUi(() => _imageQualityTestWindow.Close());
-        }
+            DisplayIdentityBinding? binding = _displayIdentityService.LoadBinding();
+            IReadOnlyList<TabletProfile> all = _deviceProfileStore.GetAllProfiles();
+            TabletProfile? chosen = null;
+            if (binding is not null)
+            {
+                chosen = all.FirstOrDefault(p => string.Equals(p.LinkedDisplayFingerprint, binding.DisplayFingerprintSha256, StringComparison.OrdinalIgnoreCase));
+            }
+            chosen ??= all.FirstOrDefault();
 
-        await _streamingCoordinator.DisposeAsync();
+            if (chosen is not null)
+            {
+                _activeTabletProfile = chosen;
+                _suppressSmartDisplayFeedback = true;
+                try
+                {
+                    _isAutoManageDisplayEnabled = binding is not null && chosen.Lifecycle.AutoManageDisplay;
+                    OnPropertyChanged(nameof(IsAutoManageDisplayEnabled));
+                    var stopOpt = DisplayStopPolicyOptions.FirstOrDefault(o => o.Policy == chosen.Lifecycle.StopPolicy);
+                    if (stopOpt is not null) { _selectedDisplayStopPolicy = stopOpt; OnPropertyChanged(nameof(SelectedDisplayStopPolicy)); }
+                    var posOpt = DisplayPositionOptions.FirstOrDefault(o => o.Preset == chosen.Display.PreferredPosition);
+                    if (posOpt is not null) { _selectedDisplayPosition = posOpt; OnPropertyChanged(nameof(SelectedDisplayPosition)); }
+                }
+                finally
+                {
+                    _suppressSmartDisplayFeedback = false;
+                }
+
+                TabletProfileSummaryText =
+                    $"Đề xuất hồ sơ: {chosen.CustomName} ({chosen.Display.PreferredWindowsWidth}x{chosen.Display.PreferredWindowsHeight}, {chosen.Streaming.BitrateBps / 1_000_000.0:0.#} Mbps) | Đang chọn phát: {SelectedBitrate.BitrateBps / 1_000_000.0:0.#} Mbps";
+            }
+        }
+        catch (Exception ex)
+        {
+            DisplayLifecycleFileLogger.Write("STARTUP", $"PreloadProfileError={ex.Message}");
+        }
+    }
+
+    public DisplayLifecyclePolicy GetEffectiveDisplayLifecyclePolicy()
+    {
         if (_activeTabletProfile is not null)
         {
-            await _displayLifecycle.HandleAppExitAsync(_activeTabletProfile.Lifecycle);
+            return _activeTabletProfile.Lifecycle with
+            {
+                AutoManageDisplay = _isAutoManageDisplayEnabled,
+                StopPolicy = _selectedDisplayStopPolicy.Policy,
+                DisablePolicyConfirmedByUser = _selectedDisplayStopPolicy.Policy == DisplayStopPolicy.DisableDummyPlug
+                    ? (_activeTabletProfile.Lifecycle.DisablePolicyConfirmedByUser || _isAutoManageDisplayEnabled)
+                    : _activeTabletProfile.Lifecycle.DisablePolicyConfirmedByUser
+            };
         }
-        _displayLifecycle.Dispose();
-        _inputController.Dispose();
-        await _transport.DisposeAsync();
+
+        return new DisplayLifecyclePolicy(
+            AutoManageDisplay: _isAutoManageDisplayEnabled,
+            StopPolicy: _selectedDisplayStopPolicy.Policy,
+            DisconnectGracePeriodSeconds: 15,
+            DisablePolicyConfirmedByUser: _selectedDisplayStopPolicy.Policy == DisplayStopPolicy.DisableDummyPlug);
+    }
+
+    /// <summary>
+    /// Quy trình Shutdown thống nhất (Task 08B — BUG A):
+    /// Idempotent, dùng CancellationToken độc lập có timeout hữu hạn, không bao giờ chặn UI thread bằng Wait/Result.
+    /// Đảm bảo dừng input -> dừng streaming -> giải phóng DXGI/Encoder -> thực thi DisableDummyPlug/RestorePreSession -> xác minh -> xóa recovery marker.
+    /// </summary>
+    public async Task<(bool Succeeded, string Message)> ShutdownAsync(string reason = "WindowClose")
+    {
+        using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await _shutdownLock.WaitAsync(shutdownCts.Token).ConfigureAwait(false);
+        try
+        {
+            if (_shutdownCompleted)
+            {
+                return (true, "Đã hoàn tất shutdown trước đó.");
+            }
+
+            _isShuttingDown = true;
+            _shutdownPhase = AppShutdownPhase.StoppingInput;
+            DisplayLifecycleFileLogger.Write("SHUTDOWN", $"Reason={reason} Phase={_shutdownPhase}");
+
+            if (_testWindow is not null)
+            {
+                RunOnUi(() => { try { _testWindow.Close(); } catch { } });
+            }
+            if (_imageQualityTestWindow is not null)
+            {
+                RunOnUi(() => { try { _imageQualityTestWindow.Close(); } catch { } });
+            }
+
+            try
+            {
+                await _inputController.EmergencyStopInputAsync($"App shutdown: {reason}").ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                DisplayLifecycleFileLogger.Write("SHUTDOWN", $"StopInputError={ex.Message}");
+            }
+
+            _shutdownPhase = AppShutdownPhase.StoppingStreaming;
+            try
+            {
+                if (_streamingCoordinator.IsStreaming)
+                {
+                    await _streamingCoordinator.StopStreamingAsync($"App shutdown: {reason}").ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex)
+            {
+                DisplayLifecycleFileLogger.Write("SHUTDOWN", $"StopStreamingError={ex.Message}");
+            }
+
+            _shutdownPhase = AppShutdownPhase.ReleasingCapture;
+            try
+            {
+                await _streamingCoordinator.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                DisplayLifecycleFileLogger.Write("SHUTDOWN", $"ReleaseCaptureError={ex.Message}");
+            }
+
+            _shutdownPhase = AppShutdownPhase.RestoringDisplay;
+            DisplayLifecyclePolicy policy = GetEffectiveDisplayLifecyclePolicy();
+            DisplayLifecycleFileLogger.Write("SHUTDOWN", $"Policy={policy.StopPolicy} AutoManagement={policy.AutoManageDisplay} DisableConfirmed={policy.DisablePolicyConfirmedByUser}");
+
+            bool displayOk = true;
+            string displayMsg = "Không cần thay đổi màn hình.";
+            try
+            {
+                DisplayTopologyOpResult dispRes = await _displayLifecycle.HandleAppExitAsync(policy, shutdownCts.Token).ConfigureAwait(false);
+                displayOk = dispRes.Succeeded;
+                displayMsg = $"{dispRes.StatusCode}: {dispRes.Message}";
+                _shutdownPhase = AppShutdownPhase.VerifyingDisplay;
+                DisplayLifecycleFileLogger.Write("SHUTDOWN", $"DisplayExitResult Ok={dispRes.Succeeded} Status={dispRes.StatusCode} Msg={dispRes.Message}");
+            }
+            catch (Exception ex)
+            {
+                displayOk = false;
+                displayMsg = $"Lỗi khi ngắt/khôi phục màn hình: {ex.Message}";
+                DisplayLifecycleFileLogger.Write("SHUTDOWN", $"DisplayExitException={ex.Message}");
+            }
+
+            SystemEvents.DisplaySettingsChanged -= OnSystemDisplaySettingsChanged;
+            try { _inputController.Dispose(); } catch { }
+            try { await _transport.DisposeAsync().ConfigureAwait(false); } catch { }
+            try { _displayLifecycle.Dispose(); } catch { }
+
+            if (displayOk)
+            {
+                _shutdownPhase = AppShutdownPhase.Completed;
+                _shutdownCompleted = true;
+                DisplayLifecycleFileLogger.Write("SHUTDOWN", "Completed=True");
+                return (true, "Shutdown hoàn tất an toàn.");
+            }
+
+            _shutdownPhase = AppShutdownPhase.RecoveryRequired;
+            DisplayLifecycleFileLogger.Write("SHUTDOWN", $"Completed=False Phase=RecoveryRequired Msg={displayMsg}");
+            return (false, displayMsg);
+        }
+        catch (Exception ex)
+        {
+            _shutdownPhase = AppShutdownPhase.RecoveryRequired;
+            DisplayLifecycleFileLogger.Write("SHUTDOWN", $"FatalShutdownException={ex.Message}");
+            return (false, ex.Message);
+        }
+        finally
+        {
+            _shutdownLock.Release();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (!_shutdownCompleted)
+        {
+            await ShutdownAsync("DisposeAsync").ConfigureAwait(false);
+        }
     }
 }

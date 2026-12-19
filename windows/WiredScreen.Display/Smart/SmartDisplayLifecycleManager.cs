@@ -465,23 +465,39 @@ public sealed class SmartDisplayLifecycleManager : IDisposable
             _wiredScreenChangedDisplayInSession = true;
             SetState(DisplayLifecycleState.StabilizingTopology);
 
-            // Xác minh sau Apply: màn hình vật lý không bị thay đổi và Dummy Plug đã active
-            IReadOnlyList<ManagedDisplayInfo> afterDisplays = _backend.QueryAllDisplays();
+            // Chờ event-driven/retry hữu hạn để Windows hoàn tất cập nhật topology trước khi tra DXGI
+            ManagedDisplayInfo? verifiedActive = null;
+            IReadOnlyList<ManagedDisplayInfo> afterDisplays = Array.Empty<ManagedDisplayInfo>();
+            for (int attempt = 0; attempt < 15; attempt++)
+            {
+                afterDisplays = _backend.QueryAllDisplays();
+                verifiedActive = afterDisplays.FirstOrDefault(d =>
+                    string.Equals(d.MonitorDevicePath, _activeTargetMonitorPath, StringComparison.OrdinalIgnoreCase) &&
+                    d.ConnectionState == DisplayConnectionState.Active &&
+                    !string.IsNullOrWhiteSpace(d.GdiDeviceName) &&
+                    d.Width > 0 && d.Height > 0);
+                if (verifiedActive is not null)
+                {
+                    break;
+                }
+                await Task.Delay(120, ct).ConfigureAwait(false);
+            }
+
             var externalDiffs = SmartSnapshotAndRecoveryService.DetectExternalPhysicalChanges(preSnap, afterDisplays, targetFp);
-            bool targetNowActive = afterDisplays.Any(d =>
-                string.Equals(d.MonitorDevicePath, _activeTargetMonitorPath, StringComparison.OrdinalIgnoreCase) &&
-                d.ConnectionState == DisplayConnectionState.Active);
+            bool targetNowActive = verifiedActive is not null;
 
             if (externalDiffs.Count > 0 || !targetNowActive)
             {
                 string why = externalDiffs.Count > 0
                     ? $"Phát hiện thay đổi ngoài ý muốn trên màn hình vật lý: {string.Join("; ", externalDiffs)}"
                     : "Dummy Plug chưa chuyển sang trạng thái Active sau Apply.";
+                DisplayLifecycleFileLogger.Write("DISPLAY", $"ActivationVerify=Failed Reason={why}");
                 return RollbackLocked(why);
             }
 
+            DisplayLifecycleFileLogger.Write("DISPLAY", $"Activation=Success Gdi={verifiedActive!.ShortGdiName} Mode={verifiedActive.Width}x{verifiedActive.Height}@{verifiedActive.RefreshRateHz:0.#}Hz Pos=({verifiedActive.PositionX},{verifiedActive.PositionY})");
             SetState(DisplayLifecycleState.Streaming);
-            return new DisplayTopologyOpResult(true, 0, "ACTIVATED", $"Đã kích hoạt Dummy Plug '{plan.Request.TargetDisplay.FriendlyName}' thành công và xác minh 0 ảnh hưởng màn hình vật lý.");
+            return new DisplayTopologyOpResult(true, 0, "ACTIVATED", $"Đã kích hoạt Dummy Plug '{plan.Request.TargetDisplay.FriendlyName}' thành công ({verifiedActive.ShortGdiName}) và xác minh 0 ảnh hưởng màn hình vật lý.");
         }
         finally
         {
@@ -574,13 +590,21 @@ public sealed class SmartDisplayLifecycleManager : IDisposable
         }
     }
 
-    public async Task<DisplayTopologyOpResult> HandleAppExitAsync(DisplayLifecyclePolicy policy)
+    public async Task<DisplayTopologyOpResult> HandleAppExitAsync(DisplayLifecyclePolicy policy, CancellationToken ct = default)
     {
-        await _opLock.WaitAsync().ConfigureAwait(false);
+        await _opLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             CancelPendingGracePeriodLocked();
-            if (!_wiredScreenChangedDisplayInSession)
+            DisplayLifecycleFileLogger.Write("DISPLAY", $"AppExit AutoManagement={policy.AutoManageDisplay} StopPolicy={policy.StopPolicy} DisableConfirmed={policy.DisablePolicyConfirmedByUser} ModifiedInSession={_wiredScreenChangedDisplayInSession}");
+
+            // Task 08B (BUG A): Nếu người dùng đã bật Auto Management VÀ đã xác nhận DisableDummyPlug,
+            // LUÔN phải ngắt riêng Dummy Plug khi đóng app — kể cả nếu Dummy Plug đã bật sẵn trước khi mở app!
+            bool mustDisableExplicitly = policy.AutoManageDisplay &&
+                                         policy.StopPolicy == DisplayStopPolicy.DisableDummyPlug &&
+                                         policy.DisablePolicyConfirmedByUser;
+
+            if (!mustDisableExplicitly && !_wiredScreenChangedDisplayInSession)
             {
                 _snapshotService.ClearCrashRecoveryMarker();
                 SetState(DisplayLifecycleState.Idle);
@@ -603,6 +627,7 @@ public sealed class SmartDisplayLifecycleManager : IDisposable
                 _snapshotService.ClearCrashRecoveryMarker();
                 _wiredScreenChangedDisplayInSession = false;
                 SetState(DisplayLifecycleState.Idle);
+                DisplayLifecycleFileLogger.Write("DISPLAY", "Policy=KeepAlwaysActive ClearedMarker=True");
                 return new DisplayTopologyOpResult(true, 0, "KEPT_ACTIVE", "Giữ Dummy Plug luôn hoạt động theo chính sách người dùng.");
 
             case DisplayStopPolicy.DisableDummyPlug:
@@ -610,10 +635,35 @@ public sealed class SmartDisplayLifecycleManager : IDisposable
                 if (!policy.DisablePolicyConfirmedByUser)
                 {
                     SetState(DisplayLifecycleState.Idle);
+                    DisplayLifecycleFileLogger.Write("DISPLAY", "Policy=DisableDummyPlug Skipped=NotConfirmedByUser");
                     return new DisplayTopologyOpResult(false, 5, "DISABLE_NOT_CONFIRMED", "Chính sách tắt Dummy Plug chưa được người dùng xác nhận tường minh.");
                 }
 
+                var boundCheck = ResolveBoundDisplay(out IReadOnlyList<ManagedDisplayInfo> beforeDisplays);
+                if (!boundCheck.IsSafeForAutomation || boundCheck.MatchedDisplay is null)
+                {
+                    SetState(DisplayLifecycleState.Idle);
+                    DisplayLifecycleFileLogger.Write("DISPLAY", $"Policy=DisableDummyPlug Skipped={boundCheck.Confidence} Reason={boundCheck.Reason}");
+                    return new DisplayTopologyOpResult(false, 1168, "DISABLE_TARGET_UNRESOLVED", boundCheck.Reason);
+                }
+
+                if (boundCheck.MatchedDisplay.ConnectionState == DisplayConnectionState.InactiveConnected)
+                {
+                    _snapshotService.ClearCrashRecoveryMarker();
+                    _wiredScreenChangedDisplayInSession = false;
+                    SetState(DisplayLifecycleState.Idle);
+                    DisplayLifecycleFileLogger.Write("DISPLAY", "Policy=DisableDummyPlug AlreadyInactive=True VerifiedInactive=True");
+                    return new DisplayTopologyOpResult(true, 0, "ALREADY_INACTIVE", "Dummy Plug đã ở trạng thái Inactive.");
+                }
+
+                var physicalBefore = beforeDisplays
+                    .Where(d => d.ConnectionState == DisplayConnectionState.Active &&
+                                !string.Equals(d.MonitorDevicePath, boundCheck.MatchedDisplay.MonitorDevicePath, StringComparison.OrdinalIgnoreCase))
+                    .Select(d => d.MonitorDevicePath)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
                 DisplayActivationPlan offPlan = BuildActivationPlan(enableTarget: false);
+                DisplayLifecycleFileLogger.Write("DISPLAY", $"Policy=DisableDummyPlug Validation={(offPlan.ValidationPassed ? "Passed" : "Failed")} Strict={offPlan.StrictValidationPassed} Win32={offPlan.ValidationWin32Error}");
                 if (!offPlan.CanProceed || offPlan.Request is null)
                 {
                     SetState(DisplayLifecycleState.Faulted);
@@ -623,12 +673,34 @@ public sealed class SmartDisplayLifecycleManager : IDisposable
                 SetState(DisplayLifecycleState.Restoring);
                 Interlocked.Exchange(ref _lastSelfDisplayChangeTick, Stopwatch.GetTimestamp());
                 (bool ok, int err, string msg) = _backend.ApplyTopologyChange(offPlan.Request);
+                DisplayLifecycleFileLogger.Write("DISPLAY", $"Policy=DisableDummyPlug Apply={(ok ? "Success" : "Failed")} Win32={err} Msg={msg}");
                 if (ok)
                 {
-                    _snapshotService.ClearCrashRecoveryMarker();
-                    _wiredScreenChangedDisplayInSession = false;
-                    SetState(DisplayLifecycleState.Idle);
-                    return new DisplayTopologyOpResult(true, 0, "DISABLED_DUMMY", "Đã ngắt riêng Dummy Plug thành công.");
+                    // Xác minh sau Apply: UGREEN phải thực sự Inactive VÀ các màn hình vật lý vẫn Active!
+                    string targetPath = boundCheck.MatchedDisplay.MonitorDevicePath;
+                    IReadOnlyList<ManagedDisplayInfo> afterDisplays = _backend.QueryAllDisplays();
+                    bool stillActive = afterDisplays.Any(d =>
+                        string.Equals(d.MonitorDevicePath, targetPath, StringComparison.OrdinalIgnoreCase) &&
+                        d.ConnectionState == DisplayConnectionState.Active);
+                    bool physicalAllActive = physicalBefore.All(p =>
+                        afterDisplays.Any(d => string.Equals(d.MonitorDevicePath, p, StringComparison.OrdinalIgnoreCase) &&
+                                               d.ConnectionState == DisplayConnectionState.Active));
+
+                    DisplayLifecycleFileLogger.Write("DISPLAY", $"VerifiedInactive={!stillActive} PhysicalAllActive={physicalAllActive}");
+                    if (!stillActive && physicalAllActive)
+                    {
+                        _snapshotService.ClearCrashRecoveryMarker();
+                        _wiredScreenChangedDisplayInSession = false;
+                        _activePreSessionSnapshot = null;
+                        SetState(DisplayLifecycleState.Idle);
+                        return new DisplayTopologyOpResult(true, 0, "DISABLED_DUMMY", "Đã ngắt riêng Dummy Plug thành công và xác minh 2 màn hình vật lý vẫn hoạt động.");
+                    }
+
+                    SetState(DisplayLifecycleState.Faulted);
+                    return new DisplayTopologyOpResult(false, -1, "DISABLE_VERIFY_FAILED",
+                        stillActive
+                            ? "Đã gọi SetDisplayConfig nhưng Dummy Plug vẫn báo Active."
+                            : "Phát hiện màn hình vật lý không còn Active sau khi tắt Dummy Plug — giữ recovery marker!");
                 }
 
                 SetState(DisplayLifecycleState.Faulted);

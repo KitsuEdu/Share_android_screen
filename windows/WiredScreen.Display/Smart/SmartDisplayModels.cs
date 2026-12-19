@@ -54,6 +54,18 @@ public enum DisplayLifecycleState
     Faulted
 }
 
+public enum AppShutdownPhase
+{
+    Running,
+    StoppingInput,
+    StoppingStreaming,
+    ReleasingCapture,
+    RestoringDisplay,
+    VerifyingDisplay,
+    Completed,
+    RecoveryRequired
+}
+
 public enum DisplaySnapshotKind
 {
     PreSession,

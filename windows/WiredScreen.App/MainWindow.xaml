@@ -1,7 +1,7 @@
 ﻿<Window x:Class="WiredScreen.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="WiredScreen Host v0.8.0 — Quản lý Màn hình Thông minh &amp; Truyền hình ảnh độ trễ thấp qua USB"
+        Title="WiredScreen Host v0.8.1 — Quản lý Màn hình Thông minh &amp; Truyền hình ảnh độ trễ thấp qua USB"
         Width="1160"
         Height="990"
         MinWidth="980"
@@ -142,7 +142,7 @@
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Grid.Column="0">
-                    <TextBlock Text="WiredScreen Host v0.8.0" FontSize="19" FontWeight="Bold" Foreground="#14181F"/>
+                    <TextBlock Text="WiredScreen Host v0.8.1" FontSize="19" FontWeight="Bold" Foreground="#14181F"/>
                     <TextBlock Text="Quản lý Dummy Plug thông minh + H.264 High Profile 60 FPS (BT.709) + Con trỏ độc lập 165 Hz + Cảm ứng qua USB"
                                Foreground="#5A6472" FontSize="12" Margin="0,2,0,0"/>
                 </StackPanel>
@@ -539,7 +539,7 @@
                        Foreground="#5A6472"
                        FontSize="11"/>
             <TextBlock Grid.Column="1"
-                       Text="Phiên bản 0.8.0"
+                       Text="Phiên bản 0.8.1"
                        Foreground="#5A6472"
                        FontSize="11"/>
         </Grid>

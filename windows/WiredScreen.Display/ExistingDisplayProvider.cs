@@ -18,6 +18,22 @@ public sealed class ExistingDisplayProvider : IDisplayProvider
     {
         var results = new List<DisplaySourceDescriptor>();
         var gdiMonitorMap = QueryGdiMonitorMetadata();
+        // Task 08B: Bổ sung tên thân thiện thực tế từ EDID (QueryDisplayConfig) để không hiển thị "Generic PnP Monitor (DISPLAY2)"
+        var ccdFriendlyByGdi = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var ccdBackend = new Smart.WindowsDisplayConfigurationBackend();
+            foreach (var info in ccdBackend.QueryAllDisplays())
+            {
+                if (!string.IsNullOrWhiteSpace(info.GdiDeviceName) && !string.IsNullOrWhiteSpace(info.FriendlyName))
+                {
+                    ccdFriendlyByGdi[info.GdiDeviceName] = info.FriendlyName;
+                }
+            }
+        }
+        catch
+        {
+        }
 
         Guid iidFactory = new("7b7166ec-21c7-44ae-b21a-c9ae321ae369");
         if (CreateDXGIFactory1(ref iidFactory, out IDXGIFactory1? factory) != 0 || factory is null)
@@ -96,14 +112,21 @@ public sealed class ExistingDisplayProvider : IDisplayProvider
                                 _ => width >= height ? DisplayOrientationKind.Landscape : DisplayOrientationKind.Portrait
                             };
 
+                            if (ccdFriendlyByGdi.TryGetValue(devName, out string? edidFriendly) &&
+                                !string.IsNullOrWhiteSpace(edidFriendly) &&
+                                !edidFriendly.StartsWith(@"\\.\DISPLAY", StringComparison.OrdinalIgnoreCase))
+                            {
+                                friendlyMonitorName = edidFriendly;
+                            }
+
                             bool looksVirtual = friendlyMonitorName.Contains("VDD", StringComparison.OrdinalIgnoreCase) ||
                                                 friendlyMonitorName.Contains("Virtual", StringComparison.OrdinalIgnoreCase) ||
                                                 friendlyMonitorName.Contains("Idd", StringComparison.OrdinalIgnoreCase);
 
                             string roleTag = looksVirtual
-                                ? "Màn hình ảo (Level 5)"
-                                : (isPrimary ? "Màn hình chính Windows (Level 3)" : "Màn hình phụ vật lý (Level 4)");
-                            string label = $"{roleTag}: {friendlyMonitorName} ({devName.Replace("\\\\.\\", string.Empty)})";
+                                ? "Màn hình ảo"
+                                : (isPrimary ? "Màn hình chính" : "Màn hình phụ");
+                            string label = $"{friendlyMonitorName} — {roleTag} ({width}x{height} · {refreshHz:0.#} Hz)";
 
                             results.Add(new DisplaySourceDescriptor(
                                 Id: $"MONITOR:{adapterIdx}:{outputIdx}:{devName}",
