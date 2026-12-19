@@ -1621,6 +1621,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                     Orientation: chosenSource.Orientation);
 
                 await _inputController.NotifyStreamStartedAsync(inputGeom, TabletNameText);
+                // Task 09J.2 FIX (FLOW A == FLOW B): Apply persisted PreferredInputMode to the new authenticated streaming session immediately.
+                await ApplyPreferredInputModeAsync("StartStreaming");
             }
         }
         catch (Exception ex)

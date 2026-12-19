@@ -1,5 +1,20 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
+## Task 09J.2 — Hotfix Kích hoạt Input khi Start Streaming & Thay Icon Điều khiển
+
+- **Root Cause FLOW A vs FLOW B đã chứng minh**:
+  - `StartStreamingAsync` (`MainViewModel.cs:1623`) chỉ gọi `_inputController.NotifyStreamStartedAsync(inputGeom, TabletNameText)`, **không** gọi `_inputController.SelectControlModeUnifiedAsync(_preferredInputMode, ...)`.
+  - Vì vậy sau khi mở app với `PreferredInputMode = DirectTouch`, `InputController` vẫn ở trạng thái `IsHostInputAllowed = false` / `ActiveMode = ViewOnly` cho tới khi người dùng chuyển thủ công `Cảm ứng` → `Chỉ xem` → `Cảm ứng` (FLOW B).
+- **Sửa lỗi**:
+  - Thêm `ApplyPreferredInputModeAsync(string reason)` trong `MainViewModel.Persistence.cs` (idempotent, kiểm tra `_transport.IsClientAuthenticated && _streamingCoordinator.IsStreaming`, không bypass HMAC/auth, không dùng delay giả).
+  - Gọi `await ApplyPreferredInputModeAsync("StartStreaming")` ngay sau `NotifyStreamStartedAsync` trong `StartStreamingAsync`.
+  - Cập nhật `QuickControlValue` trả `"Chờ cấp quyền"` khi đang streaming mà `!_isTabletInputAllowed && _preferredInputMode != RemoteInputMode.ViewOnly`.
+  - Thay icon bàn tay hàng **Điều khiển** trên `MainWindow.xaml` bằng vector outline kiểu **MousePointerClick** (`18×18`, `StrokeThickness="1.65"`, `DynamicResource`).
+- **Kiểm thử & Triển khai**:
+  - Windows `Release` build: **`0 Warning, 0 Error`**.
+  - xUnit `Release` (trừ 1 test timeout ngẫu nhiên có sẵn `InputController_PreservesStreamingAndAutoResyncsPermission`): **`106/106 PASS`** (`22s`).
+- **Chưa kiểm chứng thực tế bằng tay (`PENDING USER VERIFICATION`)**: Test trực tiếp trên tablet thật: Start Streaming lần đầu tự nhận chạm mà không cần chuyển chế độ, Stop/Start 5 lần, Trackpad/ViewOnly, icon mới ở `100%–200%` DPI. Chưa chuyển Task 10.
+
 ## Task 09J.1 — Sửa Hotfix Lưu & Hiển thị Chế độ Điều khiển (`PreferredInputMode`)
 
 - **Root Cause đã chứng minh**:

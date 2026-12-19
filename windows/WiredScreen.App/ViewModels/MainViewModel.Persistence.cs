@@ -326,6 +326,20 @@ public sealed partial class MainViewModel
         });
     }
 
+    public async Task ApplyPreferredInputModeAsync(string reason)
+    {
+        if (!_transport.IsClientAuthenticated || !_streamingCoordinator.IsStreaming)
+        {
+            AppendLog($"[Input Activation] Hoãn kích hoạt Preferred={_preferredInputMode} (Reason='{reason}', Auth={_transport.IsClientAuthenticated}, Streaming={_streamingCoordinator.IsStreaming}).");
+            return;
+        }
+
+        AppendLog($"[Input Activation] Áp dụng Preferred={_preferredInputMode} (Reason='{reason}').");
+        await _inputController.SelectControlModeUnifiedAsync(_preferredInputMode, reason);
+        var snap = _inputController.GetSnapshot();
+        AppendLog($"[Input Activation] Kết quả: Effective={snap.ActiveMode}, Authorized={snap.IsHostInputAllowed}, Summary='{snap.StatusSummary}'.");
+    }
+
     public void SavePreferredInputMode(RemoteInputMode mode)
     {
         _preferredInputMode = mode;

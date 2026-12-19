@@ -342,12 +342,22 @@ public sealed partial class MainViewModel
         }
     }
 
-    public string QuickControlValue => _preferredInputMode switch
+    public string QuickControlValue
     {
-        RemoteInputMode.DirectTouch => "Cảm ứng",
-        RemoteInputMode.Trackpad => "Bàn di chuột",
-        _ => "Chỉ xem"
-    };
+        get
+        {
+            if (_streamingCoordinator.IsStreaming && !_isTabletInputAllowed && _preferredInputMode != RemoteInputMode.ViewOnly)
+            {
+                return "Chờ cấp quyền";
+            }
+            return _preferredInputMode switch
+            {
+                RemoteInputMode.DirectTouch => "Cảm ứng",
+                RemoteInputMode.Trackpad => "Bàn di chuột",
+                _ => "Chỉ xem"
+            };
+        }
+    }
 
     public string UsbFooterStatusText => _uiState switch
     {
