@@ -1910,7 +1910,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
 
         TabletProfileSummaryText =
-            $"Hồ sơ: {profile.CustomName} (Gốc {profile.NativeWidth}x{profile.NativeHeight}@{profile.NativeRefreshRateHz:0.#}Hz | Ưu tiên {profile.Display.PreferredWindowsWidth}x{profile.Display.PreferredWindowsHeight}, {profile.Streaming.BitrateBps / 1_000_000.0:0.#} Mbps)";
+            $"Đề xuất hồ sơ: {profile.CustomName} ({profile.Display.PreferredWindowsWidth}x{profile.Display.PreferredWindowsHeight}, {profile.Streaming.BitrateBps / 1_000_000.0:0.#} Mbps) | Đang chọn phát: {SelectedBitrate.BitrateBps / 1_000_000.0:0.#} Mbps";
     }
 
     private void PersistActiveTabletProfileDisplayPrefs(bool? disableConfirmed = null)
@@ -1985,21 +1985,58 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
     private Task PreviewDisplayChangesAsync()
     {
-        DisplayActivationPlan plan = _displayLifecycle.BuildActivationPlan(enableTarget: true, _activeTabletProfile, _selectedDisplayPosition.Preset);
+        DisplayLifecycleFullDryRunReport report = _displayLifecycle.BuildFullLifecycleDryRunReport(
+            profile: _activeTabletProfile,
+            positionOverride: _selectedDisplayPosition.Preset,
+            stopPolicyOverride: _selectedDisplayStopPolicy.Policy,
+            selectedUiBitrateBps: SelectedBitrate.BitrateBps);
+
         var sb = new StringBuilder();
-        sb.AppendLine($"=== XEM TRƯỚC THAY ĐỔI MÀN HÌNH (DRY RUN — SDC_VALIDATE) ===");
-        foreach (DisplayDiffEntry d in plan.Diffs)
+        sb.AppendLine("=== XEM TRƯỚC VÒNG ĐỜI MÀN HÌNH ĐẦY ĐỦ (DRY RUN — KHÔNG GỌI SDC_APPLY) ===");
+        sb.AppendLine($"Màn hình liên kết: {report.BoundDisplayLabel}");
+        sb.AppendLine($"Chính sách dừng phát: {report.StopPolicy}");
+        sb.AppendLine();
+
+        foreach (var sc in new[] { report.ScenarioAStart, report.ScenarioBStop, report.ScenarioCRestart })
         {
-            sb.AppendLine($"• {d.DisplayLabel}: {d.BeforeSummary} -> {d.AfterSummary}");
+            sb.AppendLine($"[{sc.Title}]");
+            sb.AppendLine($"  Evidence: {sc.EvidenceKind}");
+            sb.AppendLine($"  Strict Validation (no SDC_ALLOW_CHANGES): {(sc.StrictValidationPassed ? "PASSED" : $"FAILED (Win32={sc.StrictWin32Error})")}");
+            if (sc.UsedAllowChangesFallback)
+            {
+                sb.AppendLine($"  ALLOW_CHANGES Validation: PASSED (chỉ đạt khi Windows được phép điều chỉnh mode)");
+            }
+            foreach (var d in sc.Diffs)
+            {
+                sb.AppendLine($"  • {d.DisplayLabel}: {d.BeforeSummary} -> {d.AfterSummary}");
+            }
+            sb.AppendLine("  • Primary Monitor: Không thay đổi");
+            foreach (var n in sc.Notes)
+            {
+                sb.AppendLine($"  Ghi chú: {n}");
+            }
+            sb.AppendLine();
         }
-        sb.AppendLine($"Primary monitor: Không thay đổi");
-        sb.AppendLine(plan.Summary);
-        foreach (string w in plan.Warnings) sb.AppendLine($"[Cảnh báo] {w}");
-        foreach (string e in plan.Errors) sb.AppendLine($"[Lỗi] {e}");
+
+        sb.AppendLine("=== KIỂM TRA RECOVERY & ĐỒNG BỘ PROFILE ===");
+        sb.AppendLine($"• Recovery Snapshot: {report.RecoverySnapshotStatus}");
+        sb.AppendLine($"• Nhận diện Dummy Plug khi Inactive: {(report.InactiveIdentityResolvable ? "PASSED" : "FAILED / CHƯA LIÊN KẾT")}");
+        sb.AppendLine($"• Rollback: {report.RollbackPlanSummary}");
+        sb.AppendLine($"• Profile Sync: {report.ProfileSyncNote}");
+        sb.AppendLine();
+        sb.AppendLine("=== PENDING HARDWARE VERIFICATION ===");
+        foreach (var p in report.PendingHardwareVerificationItems)
+        {
+            sb.AppendLine($"• {p}");
+        }
+
+        bool allOk = report.ScenarioAStart.NativeValidationPassed &&
+                     report.ScenarioBStop.NativeValidationPassed &&
+                     report.ScenarioCRestart.NativeValidationPassed;
 
         AppendLog(sb.ToString().TrimEnd());
-        MessageBox.Show(sb.ToString(), "Xem trước thay đổi màn hình (Dry Run)", MessageBoxButton.OK,
-            plan.ValidationPassed ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        MessageBox.Show(sb.ToString(), "Xem trước vòng đời Dummy Plug (A / B / C Dry Run)", MessageBoxButton.OK,
+            allOk ? MessageBoxImage.Information : MessageBoxImage.Warning);
         return Task.CompletedTask;
     }
 

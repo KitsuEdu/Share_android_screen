@@ -296,7 +296,39 @@ public sealed record DisplayActivationPlan(
     IReadOnlyList<DisplayDiffEntry> Diffs,
     DisplayTopologyChangeRequest? Request,
     IReadOnlyList<string> Warnings,
-    IReadOnlyList<string> Errors);
+    IReadOnlyList<string> Errors,
+    bool StrictValidationPassed = false,
+    int StrictValidationWin32Error = 0,
+    bool UsedAllowChangesFallback = false,
+    string ValidationEvidenceKind = "Native SDC_VALIDATE");
+
+public sealed record DisplayLifecycleDryRunScenario(
+    string ScenarioCode,
+    string Title,
+    string EvidenceKind,
+    bool NativeValidationPassed,
+    bool StrictValidationPassed,
+    int StrictWin32Error,
+    bool AllowChangesValidationPassed,
+    int AllowChangesWin32Error,
+    bool UsedAllowChangesFallback,
+    string Summary,
+    IReadOnlyList<DisplayDiffEntry> Diffs,
+    IReadOnlyList<string> Notes);
+
+public sealed record DisplayLifecycleFullDryRunReport(
+    DateTimeOffset GeneratedAtUtc,
+    string BoundDisplayLabel,
+    DisplayStopPolicy StopPolicy,
+    bool RecoverySnapshotValid,
+    string RecoverySnapshotStatus,
+    bool InactiveIdentityResolvable,
+    string RollbackPlanSummary,
+    string ProfileSyncNote,
+    DisplayLifecycleDryRunScenario ScenarioAStart,
+    DisplayLifecycleDryRunScenario ScenarioBStop,
+    DisplayLifecycleDryRunScenario ScenarioCRestart,
+    IReadOnlyList<string> PendingHardwareVerificationItems);
 
 public sealed record DisplayTopologyOpResult(
     bool Succeeded,

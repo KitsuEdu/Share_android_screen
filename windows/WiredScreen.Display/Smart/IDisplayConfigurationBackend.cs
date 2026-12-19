@@ -18,6 +18,19 @@ public interface IDisplayConfigurationBackend
     /// <summary>Kiểm tra tính hợp lệ của thay đổi topology qua <c>SDC_VALIDATE</c> (KHÔNG thay đổi hệ thống).</summary>
     (bool Passed, int ErrorCode, string Message) ValidateTopologyChange(DisplayTopologyChangeRequest request);
 
+    /// <summary>Kiểm tra strict qua <c>SDC_VALIDATE</c> KHÔNG dùng <c>SDC_ALLOW_CHANGES</c> (KHÔNG thay đổi hệ thống).</summary>
+    (bool Passed, int ErrorCode, string Message) ValidateTopologyChangeStrict(DisplayTopologyChangeRequest request)
+        => ValidateTopologyChange(request);
+
+    /// <summary>Mô phỏng Scenario C (tắt giả định mục tiêu rồi bật lại đúng mode/position/rotation) chỉ bằng <c>SDC_VALIDATE</c>.</summary>
+    (bool StrictPassed, int StrictError, bool AllowChangesPassed, int AllowChangesError, string Message)
+        ValidateRestartFromInactiveSimulation(DisplayTopologyChangeRequest request)
+    {
+        var strict = ValidateTopologyChangeStrict(request);
+        var relaxed = strict.Passed ? strict : ValidateTopologyChange(request);
+        return (strict.Passed, strict.ErrorCode, relaxed.Passed, relaxed.ErrorCode, relaxed.Message);
+    }
+
     /// <summary>Áp dụng thay đổi topology tạm thời trong phiên hiện tại (không lưu vĩnh viễn database).</summary>
     (bool Succeeded, int ErrorCode, string Message) ApplyTopologyChange(DisplayTopologyChangeRequest request);
 

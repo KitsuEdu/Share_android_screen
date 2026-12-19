@@ -168,10 +168,29 @@ public sealed class SmartDisplayLifecycleManager : IDisposable
             TargetPositionY: targetY,
             CurrentDisplays: allDisplays);
 
-        (bool valPassed, int valErr, string valMsg) = _backend.ValidateTopologyChange(request);
-        if (!valPassed)
+        (bool strictPassed, int strictErr, string strictMsg) = _backend.ValidateTopologyChangeStrict(request);
+        bool valPassed = strictPassed;
+        int valErr = strictErr;
+        string valMsg = strictMsg;
+        bool usedAllowChangesFallback = false;
+
+        if (!strictPassed)
         {
-            errors.Add(valMsg);
+            var relaxed = _backend.ValidateTopologyChange(request);
+            if (relaxed.Passed)
+            {
+                valPassed = true;
+                valErr = 0;
+                usedAllowChangesFallback = true;
+                valMsg = $"Strict FAIL (Win32={strictErr}); chỉ PASSED khi cho phép Windows điều chỉnh mode (SDC_ALLOW_CHANGES).";
+                warnings.Add(valMsg);
+            }
+            else
+            {
+                valErr = relaxed.ErrorCode;
+                valMsg = $"Cả Strict (Win32={strictErr}) và AllowChanges (Win32={relaxed.ErrorCode}) đều FAIL: {relaxed.Message}";
+                errors.Add(valMsg);
+            }
         }
 
         return new DisplayActivationPlan(
@@ -179,12 +198,206 @@ public sealed class SmartDisplayLifecycleManager : IDisposable
             ValidationPassed: valPassed,
             ValidationWin32Error: valErr,
             Summary: valPassed
-                ? $"Validation: Passed ({valMsg})"
-                : $"Validation: Failed ({valMsg})",
+                ? (usedAllowChangesFallback ? $"Validation: Passed (ALLOW_CHANGES FALLBACK) — {valMsg}" : $"Validation: Passed (STRICT) — {valMsg}")
+                : $"Validation: Failed — {valMsg}",
             Diffs: diffs,
             Request: request,
             Warnings: warnings,
-            Errors: errors);
+            Errors: errors,
+            StrictValidationPassed: strictPassed,
+            StrictValidationWin32Error: strictErr,
+            UsedAllowChangesFallback: usedAllowChangesFallback,
+            ValidationEvidenceKind: strictPassed ? "Native SDC_VALIDATE (STRICT)" : (usedAllowChangesFallback ? "Native SDC_VALIDATE (ALLOW_CHANGES)" : "Native SDC_VALIDATE (FAILED)"));
+    }
+
+    /// <summary>
+    /// Thực hiện Dry Run đầy đủ cả 3 kịch bản vòng đời (A: Start, B: Stop, C: Restart từ Inactive -> Active)
+    /// hoàn toàn bằng <c>SDC_VALIDATE</c> (TUYỆT ĐỐI KHÔNG gọi <c>SDC_APPLY</c> và KHÔNG sửa cấu hình Windows).
+    /// </summary>
+    public DisplayLifecycleFullDryRunReport BuildFullLifecycleDryRunReport(
+        TabletProfile? profile = null,
+        DisplayPositionPreset? positionOverride = null,
+        DisplayStopPolicy? stopPolicyOverride = null,
+        int selectedUiBitrateBps = 0)
+    {
+        DisplayIdentityMatchResult match = ResolveBoundDisplay(out IReadOnlyList<ManagedDisplayInfo> allDisplays);
+        DisplayStopPolicy effectiveStopPolicy = stopPolicyOverride ?? profile?.Lifecycle.StopPolicy ?? DisplayStopPolicy.RestorePreSession;
+        string boundLabel = match.MatchedDisplay is { } m
+            ? $"{m.FriendlyName} ({m.ShortGdiName} | {m.ConnectorTypeName} | {m.EffectiveResolutionText} | Pos ({m.PositionX},{m.PositionY}))"
+            : (match.Reason);
+
+        // Kịch bản A: Bắt đầu phát (Start Streaming)
+        DisplayActivationPlan planA = BuildActivationPlan(enableTarget: true, profile, positionOverride);
+        var scenarioA = new DisplayLifecycleDryRunScenario(
+            ScenarioCode: "A",
+            Title: "Kịch bản A — Bắt đầu phát (Start Streaming)",
+            EvidenceKind: planA.ValidationEvidenceKind,
+            NativeValidationPassed: planA.ValidationPassed,
+            StrictValidationPassed: planA.StrictValidationPassed,
+            StrictWin32Error: planA.StrictValidationWin32Error,
+            AllowChangesValidationPassed: planA.ValidationPassed,
+            AllowChangesWin32Error: planA.ValidationWin32Error,
+            UsedAllowChangesFallback: planA.UsedAllowChangesFallback,
+            Summary: planA.Summary,
+            Diffs: planA.Diffs,
+            Notes: planA.Warnings.Concat(planA.Errors).ToList());
+
+        // Kịch bản B: Dừng phát (Stop Streaming)
+        bool disableOnStop = effectiveStopPolicy == DisplayStopPolicy.DisableDummyPlug
+            || (effectiveStopPolicy == DisplayStopPolicy.RestorePreSession && match.MatchedDisplay?.ConnectionState == DisplayConnectionState.InactiveConnected);
+        DisplayActivationPlan planB = BuildActivationPlan(enableTarget: !disableOnStop, profile, positionOverride);
+        var notesB = new List<string> { $"Chính sách dừng hiện tại: {effectiveStopPolicy}." };
+        if (effectiveStopPolicy == DisplayStopPolicy.RestorePreSession && match.MatchedDisplay?.ConnectionState == DisplayConnectionState.Active)
+        {
+            notesB.Add("Dummy Plug đang Active trước phiên nên RestorePreSession sẽ giữ Active sau khi dừng.");
+        }
+        notesB.AddRange(planB.Warnings);
+        notesB.AddRange(planB.Errors);
+
+        var scenarioB = new DisplayLifecycleDryRunScenario(
+            ScenarioCode: "B",
+            Title: $"Kịch bản B — Dừng phát ({effectiveStopPolicy})",
+            EvidenceKind: planB.ValidationEvidenceKind,
+            NativeValidationPassed: planB.ValidationPassed,
+            StrictValidationPassed: planB.StrictValidationPassed,
+            StrictWin32Error: planB.StrictValidationWin32Error,
+            AllowChangesValidationPassed: planB.ValidationPassed,
+            AllowChangesWin32Error: planB.ValidationWin32Error,
+            UsedAllowChangesFallback: planB.UsedAllowChangesFallback,
+            Summary: planB.Summary,
+            Diffs: planB.Diffs,
+            Notes: notesB);
+
+        // Kịch bản C: Mô phỏng Bắt đầu phát trở lại từ trạng thái Inactive -> Active (khôi phục đúng mode/vị trí/rotation)
+        DisplayLifecycleDryRunScenario scenarioC;
+        if (match.IsSafeForAutomation && match.MatchedDisplay is { } targetC && planA.Request is { } reqC)
+        {
+            var simDiffs = new List<DisplayDiffEntry>();
+            foreach (ManagedDisplayInfo d in allDisplays.Where(x => x.ConnectionState == DisplayConnectionState.Active ||
+                                                                    string.Equals(x.MonitorDevicePath, targetC.MonitorDevicePath, StringComparison.OrdinalIgnoreCase)))
+            {
+                bool isTgt = string.Equals(d.MonitorDevicePath, targetC.MonitorDevicePath, StringComparison.OrdinalIgnoreCase);
+                if (!isTgt)
+                {
+                    simDiffs.Add(new DisplayDiffEntry(
+                        d.IsPrimary ? $"Màn hình chính ({d.ShortGdiName})" : $"Màn hình phụ ({d.ShortGdiName})",
+                        d.ShortGdiName,
+                        d.IsPrimary,
+                        false,
+                        "Active",
+                        "Active (Không thay đổi)",
+                        false));
+                }
+                else
+                {
+                    simDiffs.Add(new DisplayDiffEntry(
+                        $"WiredScreen Dummy ({d.FriendlyName})",
+                        d.ShortGdiName,
+                        false,
+                        true,
+                        "Inactive (Mô phỏng sau khi dừng phát)",
+                        $"Active {reqC.TargetWidth}x{reqC.TargetHeight} @ {reqC.TargetRefreshRateHz:0.#}Hz ({reqC.TargetPositionX},{reqC.TargetPositionY}, Rot={d.Rotation})",
+                        true));
+                }
+            }
+
+            var (cStrictOk, cStrictErr, cAllowOk, cAllowErr, cMsg) = _backend.ValidateRestartFromInactiveSimulation(reqC);
+            bool cUsedFallback = !cStrictOk && cAllowOk;
+            var cNotes = new List<string>
+            {
+                "Evidence: Mô phỏng trạng thái Inactive trong bộ nhớ kết hợp gọi native SetDisplayConfig(SDC_VALIDATE) thực tế (KHÔNG gọi SDC_APPLY).",
+                $"Khôi phục đúng: {reqC.TargetWidth}x{reqC.TargetHeight} @ {reqC.TargetRefreshRateHz:0.#}Hz, Position=({reqC.TargetPositionX},{reqC.TargetPositionY}), Rotation={targetC.Rotation}."
+            };
+            if (cUsedFallback)
+            {
+                cNotes.Add($"LƯU Ý: Strict FAIL (Win32={cStrictErr}), chỉ PASSED khi cho phép SDC_ALLOW_CHANGES.");
+            }
+
+            scenarioC = new DisplayLifecycleDryRunScenario(
+                ScenarioCode: "C",
+                Title: "Kịch bản C — Bắt đầu phát trở lại (Mô phỏng Inactive -> Active)",
+                EvidenceKind: cStrictOk ? "Simulation + Native SDC_VALIDATE (STRICT)" : (cAllowOk ? "Simulation + Native SDC_VALIDATE (ALLOW_CHANGES)" : "Simulation + Native SDC_VALIDATE (FAILED)"),
+                NativeValidationPassed: cStrictOk || cAllowOk,
+                StrictValidationPassed: cStrictOk,
+                StrictWin32Error: cStrictErr,
+                AllowChangesValidationPassed: cAllowOk,
+                AllowChangesWin32Error: cAllowErr,
+                UsedAllowChangesFallback: cUsedFallback,
+                Summary: cMsg,
+                Diffs: simDiffs,
+                Notes: cNotes);
+        }
+        else
+        {
+            scenarioC = new DisplayLifecycleDryRunScenario(
+                ScenarioCode: "C",
+                Title: "Kịch bản C — Bắt đầu phát trở lại (Mô phỏng Inactive -> Active)",
+                EvidenceKind: "Blocked",
+                NativeValidationPassed: false,
+                StrictValidationPassed: false,
+                StrictWin32Error: 0,
+                AllowChangesValidationPassed: false,
+                AllowChangesWin32Error: 0,
+                UsedAllowChangesFallback: false,
+                Summary: "Không thể mô phỏng vì chưa liên kết chắc chắn Dummy Plug.",
+                Diffs: Array.Empty<DisplayDiffEntry>(),
+                Notes: [match.Reason]);
+        }
+
+        // Kiểm tra Recovery Snapshot & khả năng nhận diện khi Inactive
+        SmartDisplaySnapshot? snap = _snapshotService.LoadSnapshot(DisplaySnapshotKind.PreSession)
+            ?? _snapshotService.LoadSnapshot(DisplaySnapshotKind.NormalWorkspace);
+        bool snapValid = snap is not null && _snapshotService.ValidateSnapshot(snap, out _);
+        string snapStatus = snap is null
+            ? "Chưa có snapshot (hệ thống sẽ tự chụp PreSession atomic ngay trước khi Apply thực tế)."
+            : (snapValid ? $"Hợp lệ ({snap.Kind}, {snap.Displays.Count(d => d.IsActive)} active, Primary={snap.PrimaryGdiDeviceName})." : "Snapshot hiện tại không hợp lệ — cần lưu mới trước khi Apply.");
+
+        bool inactiveResolvable = false;
+        if (match.MatchedDisplay is { } mDisp)
+        {
+            var binding = _identityService.LoadBinding();
+            var simulatedList = allDisplays.Select(d =>
+                string.Equals(d.MonitorDevicePath, mDisp.MonitorDevicePath, StringComparison.OrdinalIgnoreCase)
+                    ? d with { ConnectionState = DisplayConnectionState.InactiveConnected, GdiDeviceName = string.Empty, Width = 0, Height = 0 }
+                    : d).ToList();
+            var simMatch = DisplayIdentityService.MatchBoundDisplay(binding, simulatedList);
+            inactiveResolvable = simMatch.IsSafeForAutomation;
+        }
+
+        string profileSyncNote;
+        if (profile is null)
+        {
+            profileSyncNote = "Chưa có Tablet Profile đang kết nối.";
+        }
+        else if (selectedUiBitrateBps > 0 && selectedUiBitrateBps != profile.Streaming.BitrateBps)
+        {
+            profileSyncNote =
+                $"Khác biệt đồng bộ mặc định (KHÔNG phải lỗi ghi đè): UI đang chọn {selectedUiBitrateBps / 1_000_000.0:0.#} Mbps (từ StreamProfile.TabS9FeRecommended Task 07), " +
+                $"trong khi TabletProfile đề xuất {profile.Streaming.BitrateBps / 1_000_000.0:0.#} Mbps (mẫu Task 08). Ứng dụng giữ nguyên lựa chọn hiện tại của bạn.";
+        }
+        else
+        {
+            profileSyncNote = $"Đồng bộ: {profile.Streaming.BitrateBps / 1_000_000.0:0.#} Mbps.";
+        }
+
+        return new DisplayLifecycleFullDryRunReport(
+            GeneratedAtUtc: DateTimeOffset.UtcNow,
+            BoundDisplayLabel: boundLabel,
+            StopPolicy: effectiveStopPolicy,
+            RecoverySnapshotValid: snapValid,
+            RecoverySnapshotStatus: snapStatus,
+            InactiveIdentityResolvable: inactiveResolvable,
+            RollbackPlanSummary: "Trước Apply sẽ chụp PreSession snapshot atomic + ghi CrashRecoveryMarker (PID+StartTime). Nếu Apply lỗi, sai lệch màn hình vật lý, hoặc khởi tạo streaming thất bại -> tự động rollback riêng Dummy Plug; DXGI capture được tra lại theo DeviceIdentity sau khi topology ổn định (không phụ thuộc cứng số DISPLAYx).",
+            ProfileSyncNote: profileSyncNote,
+            ScenarioAStart: scenarioA,
+            ScenarioBStop: scenarioB,
+            ScenarioCRestart: scenarioC,
+            PendingHardwareVerificationItems:
+            [
+                "Chuyển thực tế UGREEN từ Active -> Inactive (SDC_APPLY) và xác nhận 2 màn vật lý không nháy lệch vị trí.",
+                "Chuyển thực tế UGREEN từ Inactive -> Active (SDC_APPLY) và xác nhận khôi phục đúng 1920x1200@60Hz tại (0,1080).",
+                "Kiểm tra DXGI capture & Direct Touch khi Windows cấp lại số DISPLAY khác sau reconnect."
+            ]);
     }
 
     public async Task<DisplayTopologyOpResult> ActivateForStreamingAsync(
@@ -206,6 +419,15 @@ public sealed class SmartDisplayLifecycleManager : IDisposable
             {
                 SetState(DisplayLifecycleState.Faulted);
                 return new DisplayTopologyOpResult(false, plan.ValidationWin32Error, "VALIDATION_FAILED", plan.Summary);
+            }
+            if (plan.UsedAllowChangesFallback)
+            {
+                SetState(DisplayLifecycleState.Faulted);
+                return new DisplayTopologyOpResult(
+                    false,
+                    plan.StrictValidationWin32Error,
+                    "STRICT_VALIDATION_REQUIRED",
+                    $"Strict validation thất bại (Win32={plan.StrictValidationWin32Error}); ứng dụng KHÔNG tự động nới lỏng cấu hình với SDC_ALLOW_CHANGES khi Apply. Hãy kiểm tra 'Xem trước thay đổi' và chọn lại độ phân giải / tần số quét.");
             }
 
             bool targetNeedsChange = plan.Diffs.Any(d => d.IsManagedTarget && d.WillChange);

@@ -262,10 +262,30 @@ public sealed class WindowsDisplayConfigurationBackend : IDisplayConfigurationBa
     }
 
     public (bool Passed, int ErrorCode, string Message) ValidateTopologyChange(DisplayTopologyChangeRequest request)
-        => ExecuteSetDisplayConfigInternal(request, apply: false);
+        => ExecuteSetDisplayConfigInternal(request, apply: false, allowChanges: true);
+
+    public (bool Passed, int ErrorCode, string Message) ValidateTopologyChangeStrict(DisplayTopologyChangeRequest request)
+        => ExecuteSetDisplayConfigInternal(request, apply: false, allowChanges: false);
+
+    public (bool StrictPassed, int StrictError, bool AllowChangesPassed, int AllowChangesError, string Message)
+        ValidateRestartFromInactiveSimulation(DisplayTopologyChangeRequest request)
+    {
+        // Xây dựng topology giả định "Dummy Plug đang Inactive -> kích hoạt lại đúng mode/vị trí/rotation"
+        // bằng cách chỉ gọi SDC_VALIDATE (TUYỆT ĐỐI KHÔNG GỌN SDC_APPLY).
+        var (sOk, sErr, sMsg) = ExecuteSetDisplayConfigInternal(request, apply: false, allowChanges: false, forceSimulateFromInactive: true);
+        if (sOk)
+        {
+            return (true, 0, true, 0, $"Strict SDC_VALIDATE (không SDC_ALLOW_CHANGES) PASSED cho mô phỏng Inactive -> Active ({request.TargetWidth}x{request.TargetHeight} @ {request.TargetRefreshRateHz:0.#}Hz tại ({request.TargetPositionX},{request.TargetPositionY})).");
+        }
+
+        var (rOk, rErr, rMsg) = ExecuteSetDisplayConfigInternal(request, apply: false, allowChanges: true, forceSimulateFromInactive: true);
+        return (false, sErr, rOk, rErr, rOk
+            ? $"Strict FAIL (Win32={sErr}); chỉ PASSED khi bật SDC_ALLOW_CHANGES ({rMsg})."
+            : $"Cả Strict (Win32={sErr}) và AllowChanges (Win32={rErr}) đều FAIL: {rMsg}");
+    }
 
     public (bool Succeeded, int ErrorCode, string Message) ApplyTopologyChange(DisplayTopologyChangeRequest request)
-        => ExecuteSetDisplayConfigInternal(request, apply: true);
+        => ExecuteSetDisplayConfigInternal(request, apply: true, allowChanges: false);
 
     public (bool Succeeded, int ErrorCode, string Message) RestoreFromSnapshot(SmartDisplaySnapshot snapshot, string? targetMonitorPathOnly)
     {
@@ -303,7 +323,11 @@ public sealed class WindowsDisplayConfigurationBackend : IDisplayConfigurationBa
         return ApplyTopologyChange(req);
     }
 
-    private (bool Ok, int ErrorCode, string Message) ExecuteSetDisplayConfigInternal(DisplayTopologyChangeRequest request, bool apply)
+    private (bool Ok, int ErrorCode, string Message) ExecuteSetDisplayConfigInternal(
+        DisplayTopologyChangeRequest request,
+        bool apply,
+        bool allowChanges = false,
+        bool forceSimulateFromInactive = false)
     {
         if (request.TargetDisplay.IsPrimary)
         {
@@ -343,9 +367,10 @@ public sealed class WindowsDisplayConfigurationBackend : IDisplayConfigurationBa
 
             if (isTarget)
             {
-                if (!request.EnableTarget)
+                if (!request.EnableTarget || forceSimulateFromInactive)
                 {
-                    // Tắt riêng Dummy Plug mục tiêu — giữ nguyên 100% đường dẫn màn hình vật lý khác!
+                    // Tắt riêng Dummy Plug mục tiêu (hoặc giả lập trạng thái đã ngắt trước khi dựng lại path cho Scenario C)
+                    // — giữ nguyên 100% đường dẫn màn hình vật lý khác!
                     continue;
                 }
 
@@ -425,18 +450,19 @@ public sealed class WindowsDisplayConfigurationBackend : IDisplayConfigurationBa
 
         var pathArr = activeList.ToArray();
         var modeArr = modeList.ToArray();
-        uint flags = (apply ? SDC_APPLY : SDC_VALIDATE) | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES;
+        uint flags = (apply ? SDC_APPLY : SDC_VALIDATE) | SDC_USE_SUPPLIED_DISPLAY_CONFIG | (allowChanges ? SDC_ALLOW_CHANGES : 0u);
         int rc = SetDisplayConfig((uint)pathArr.Length, pathArr, (uint)modeArr.Length, modeArr, flags);
+        string modeLabel = allowChanges ? "SDC_ALLOW_CHANGES" : "STRICT (không SDC_ALLOW_CHANGES)";
         if (rc == 0)
         {
             return (true, 0, apply
-                ? "SetDisplayConfig(SDC_APPLY) thành công."
-                : "SetDisplayConfig(SDC_VALIDATE) hợp lệ (Passed — chưa thay đổi hệ thống).");
+                ? $"SetDisplayConfig(SDC_APPLY, {modeLabel}) thành công."
+                : $"SetDisplayConfig(SDC_VALIDATE, {modeLabel}) hợp lệ (Passed — chưa thay đổi hệ thống).");
         }
 
         return (false, rc, apply
-            ? $"SetDisplayConfig(SDC_APPLY) thất bại với mã lỗi Win32={rc}."
-            : $"SetDisplayConfig(SDC_VALIDATE) từ chối cấu hình (Win32={rc}).");
+            ? $"SetDisplayConfig(SDC_APPLY, {modeLabel}) thất bại với mã lỗi Win32={rc}."
+            : $"SetDisplayConfig(SDC_VALIDATE, {modeLabel}) từ chối cấu hình (Win32={rc}).");
     }
 
     private static string MapConnectorTechnologyName(uint tech) => tech switch

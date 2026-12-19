@@ -561,4 +561,58 @@ public sealed class Task08SmartDisplayTests : IDisposable
         mgr.HandleUsbReconnected();
         Assert.Equal(DisplayLifecycleState.Streaming, mgr.State);
     }
+
+    [Fact]
+    public async Task T31_FullLifecycleDryRun_CoversABC_StrictFallback_AndBlocksSilentRelaxedApply()
+    {
+        var p1 = MakeDisplay("Mi Monitor", @"\\.\DISPLAY3", @"\\?\MON1", true, DisplayConnectionState.Active, 0, 0, 1920, 1080, targetId: 1);
+        var p2 = MakeDisplay("LG IPS FULLHD", @"\\.\DISPLAY1", @"\\?\MON2", false, DisplayConnectionState.Active, -1920, 0, 1920, 1080, prod: 0x1002, serial: "SN2", targetId: 2);
+        var dummy = MakeDisplay("UGREEN", @"\\.\DISPLAY2", @"\\?\UGREEN", false, DisplayConnectionState.Active, 0, 1080, 1920, 1200, mfg: "UGR", prod: 0xC775, serial: "U1", targetId: 3);
+        _identityService.CreateAndSaveBinding(dummy, true);
+
+        var backend = new MockDisplayBackend { Displays = [p1, p2, dummy] };
+        using var mgr = new SmartDisplayLifecycleManager(backend, _identityService, _snapshotService);
+        var prof = _profileStore.GetOrCreateProfile("SM-X510", "S1", 2304, 1440, 90);
+        prof = prof with
+        {
+            Display = prof.Display with { PreferredPosition = DisplayPositionPreset.RememberCurrent },
+            Lifecycle = prof.Lifecycle with { AutoManageDisplay = true, StopPolicy = DisplayStopPolicy.DisableDummyPlug, DisablePolicyConfirmedByUser = true }
+        };
+
+        DisplayLifecycleFullDryRunReport report = mgr.BuildFullLifecycleDryRunReport(
+            profile: prof,
+            positionOverride: DisplayPositionPreset.RememberCurrent,
+            stopPolicyOverride: DisplayStopPolicy.DisableDummyPlug,
+            selectedUiBitrateBps: 25_000_000);
+
+        Assert.True(report.ScenarioAStart.NativeValidationPassed);
+        Assert.True(report.ScenarioBStop.NativeValidationPassed);
+        Assert.True(report.ScenarioCRestart.NativeValidationPassed);
+        Assert.True(report.InactiveIdentityResolvable);
+        Assert.Contains("25 Mbps", report.ProfileSyncNote);
+        Assert.Contains("20 Mbps", report.ProfileSyncNote);
+        Assert.Equal(0, backend.ApplyCalls);
+
+        // Nếu chỉ validate OK khi SDC_ALLOW_CHANGES thì ActivateForStreamingAsync phải chặn không tự nới lỏng!
+        var strictFailBackend = new MockStrictFailBackend([p1, p2, dummy]);
+        using var strictMgr = new SmartDisplayLifecycleManager(strictFailBackend, _identityService, _snapshotService);
+        var blocked = await strictMgr.ActivateForStreamingAsync(prof);
+        Assert.False(blocked.Succeeded);
+        Assert.Equal("STRICT_VALIDATION_REQUIRED", blocked.StatusCode);
+        Assert.Equal(0, strictFailBackend.ApplyCalls);
+    }
+
+    private sealed class MockStrictFailBackend : IDisplayConfigurationBackend
+    {
+        private readonly List<ManagedDisplayInfo> _displays;
+        public int ApplyCalls { get; private set; }
+        public MockStrictFailBackend(List<ManagedDisplayInfo> d) => _displays = d;
+        public IReadOnlyList<ManagedDisplayInfo> QueryAllDisplays() => _displays;
+        public IReadOnlyList<DisplayModeInfo> QuerySupportedModes(ManagedDisplayInfo display) => display.SupportedModes;
+        public SmartDisplaySnapshot CaptureSnapshot(DisplaySnapshotKind kind, string fp) => throw new NotSupportedException();
+        public (bool, int, string) ValidateTopologyChangeStrict(DisplayTopologyChangeRequest request) => (false, 87, "Strict failed");
+        public (bool, int, string) ValidateTopologyChange(DisplayTopologyChangeRequest request) => (true, 0, "AllowChanges ok");
+        public (bool, int, string) ApplyTopologyChange(DisplayTopologyChangeRequest request) { ApplyCalls++; return (true, 0, "ok"); }
+        public (bool, int, string) RestoreFromSnapshot(SmartDisplaySnapshot snapshot, string? targetMonitorPathOnly) => (true, 0, "ok");
+    }
 }
