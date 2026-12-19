@@ -119,6 +119,7 @@ public sealed class Task08SmartDisplayTests : IDisposable
                 Displays[idx] = cur with
                 {
                     ConnectionState = request.EnableTarget ? DisplayConnectionState.Active : DisplayConnectionState.InactiveConnected,
+                    GdiDeviceName = request.EnableTarget ? (string.IsNullOrWhiteSpace(cur.GdiDeviceName) ? @"\\.\DISPLAY9" : cur.GdiDeviceName) : string.Empty,
                     Width = request.EnableTarget ? request.TargetWidth : 0,
                     Height = request.EnableTarget ? request.TargetHeight : 0,
                     PositionX = request.EnableTarget ? request.TargetPositionX : 0,
