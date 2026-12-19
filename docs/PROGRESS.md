@@ -1,5 +1,24 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
+## Task 10.1 — Auto Streaming Fix & One-Click Connection (`v0.10.1`)
+
+- **Bằng chứng điều tra thực tế (trước khi sửa)**:
+  - `%LOCALAPPDATA%\WiredScreen\settings.json`: `AutoConnectUsb=false`, `AutoLaunchAndroidClient=false`, `AutoStartStreaming=false`, `TrustedDevices=[]`, `AutoManageDisplay=false` (trong khi `LaunchAtStartup=true`, `StartMinimized=true`, `MinimizeToTrayOnClose=true` đã lưu đúng). Không ghi đè cấu hình người dùng.
+  - Log `host-streaming-stages.log` (`21:27:51`) ghi nhận **6 lần `TaskScheduler.UnobservedTaskException`** (`InvalidOperationException: The calling thread cannot access this object because a different thread owns it.`).
+  - **Root cause kỹ thuật đã chứng minh**:
+    1. **Cross-thread `RefreshDevicesAsync()`**: cả `InitializeAsync` (`MainViewModel.cs:1066`) và `HandleUsbTopologyEventAsync` (`MainViewModel.Automation.cs:240`) đều gọi `RefreshDevicesAsync()` từ background thread → `Devices.Clear()`/`Add()` ném ngoại lệ WPF `InvalidOperationException`, khiến `DEVICE_DISCOVERY_DONE` **không bao giờ xuất hiện** trong log Task 10 (`PID=21212`).
+    2. **Drop `AutoStartStreaming` do race `IsBusy` / `_automationGate` / `DisplayDiscovery`**: `ApplyTransportState(Connected)` bỏ qua khi `_automationGate.CurrentCount == 0` hoặc `IsBusy == true` (trong lúc `ConnectAsync` chưa kết thúc) hoặc `SelectedDisplaySource == null` mà không lưu yêu cầu chờ để đánh giá lại.
+    3. **Thiếu One-Click Connection**: nút chính luôn hiển thị `"Kết nối thiết bị"` và `ExecutePrimaryActionAsync` chưa xếp hàng AutoStart khi `AutoStartStreaming = true`.
+- **Triển khai (`v0.10.1`)**:
+  - [AutoStartCoordinator.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.Core/Services/AutoStartCoordinator.cs): state machine thuần, thread-safe, event-driven (không `Task.Delay` chữa race, không polling), đảm bảo tối đa 1 lần khởi chạy mỗi phiên, tôn trọng `ManualStop`/`ManualDisconnect`/thiết bị chưa tin cậy, giữ pending qua race handshake ↔ display discovery ↔ `IsBusy`, timeout một lần (`20s`) kèm lý do rõ ràng.
+  - [MainViewModel.Automation.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/ViewModels/MainViewModel.Automation.cs) + [MainViewModel.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/ViewModels/MainViewModel.cs): bọc toàn bộ thao tác `Devices`/`SelectedDevice`/`IsBusy` trong `RefreshDevicesAsync` vào UI Dispatcher, gắn `EvaluatePendingAutoStart` tại mọi điểm chuyển trạng thái (`DisplayDiscoveryDone`, `RefreshDevicesDone`, `ConnectAsyncDone`, `TransportConnected`, `DisplaySourceChanged`, `DeviceTrusted`, `AutoStartSettingEnabled`, `UsbTopologyAfterConnect`), hỗ trợ `RequestOneClickConnectAndStreamAsync()`, đồng bộ trạng thái Main Window & System Tray.
+  - [MainViewModel.UiState.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/ViewModels/MainViewModel.UiState.cs): nút chính đổi thành **`"Kết nối và phát hình"`** khi `AutoStartStreaming` bật (giữ 2 bước khi tắt), hiển thị đúng tiến trình (`Đang kết nối…`, `Đang chờ máy tính bảng…`, `Đang chuẩn bị màn hình…`, `Đang bắt đầu phát hình…`, `Đang phát hình`), đồng bộ `AppVersionDisplay` trong báo cáo chẩn đoán.
+- **Kiểm thử & Xác minh live**:
+  - Windows `Debug` & `Release` (`v0.10.1`): **`0 Warning, 0 Error`**.
+  - xUnit `Release` (toàn bộ, không skip): **`121/121 PASS` (`0 Failed, 0 Skipped, 21s`)**, gồm 14 test mới trong [Task10_1AutoStartCoordinatorTests.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.Tests/Task10_1AutoStartCoordinatorTests.cs).
+  - Live `Release` (`PID=4008`, `FileVersion=0.10.1.0`, build `2026-12-19 21:36:49`): **`DEVICE_DISCOVERY_DONE | 857ms`** đã xuất hiện sạch trong `startup-performance.log`, **0** `UnobservedTaskException`, `INSTANCE_COUNT=1`, `1` tiến trình `adb track-devices`.
+- **Chưa kiểm chứng trực tiếp bằng ngón tay/cáp USB thật (`PENDING USER VERIFICATION`)**: Bật `AutoConnectUsb` + `AutoStartStreaming` + `Ghi nhớ thiết bị hiện tại` trên máy người dùng rồi test cắm/rút USB thật (T01–T05, T08–T12, T17–T18) và đo timeline frame đầu tiên từ AutoStart thực tế. Chưa chuyển Task 11.
+
 ## Task 10 — Smart Automation & System Tray (`v0.10.0`)
 
 - **Nhánh**: `release/task09h-stable-native-touch` (checkpoint trước Task 10: `checkpoint/task10-pre` @ `1b163b0`).

@@ -236,11 +236,11 @@ public sealed partial class MainViewModel
 
     public string PrimaryActionLabel => _uiState switch
     {
-        AppUiState.Disconnected => "Kết nối thiết bị",
-        AppUiState.DeviceDetected => "Kết nối thiết bị",
+        AppUiState.Disconnected => AutoStartStreaming ? "Kết nối và phát hình" : "Kết nối thiết bị",
+        AppUiState.DeviceDetected => AutoStartStreaming ? "Kết nối và phát hình" : "Kết nối thiết bị",
         AppUiState.Connecting => "Đang kết nối…",
         AppUiState.Authenticating => "Đang xác thực…",
-        AppUiState.Ready => "Bắt đầu phát hình",
+        AppUiState.Ready => _autoStartCoordinator.IsPending ? (_autoStartStageStatus ?? "Đang bắt đầu phát hình…") : "Bắt đầu phát hình",
         AppUiState.Starting => "Đang chuẩn bị màn hình…",
         AppUiState.Streaming => "Dừng phát hình",
         AppUiState.ReconnectingGracePeriod => "Hủy chờ kết nối",
@@ -248,7 +248,7 @@ public sealed partial class MainViewModel
         AppUiState.RestoringDisplay => "Đang khôi phục màn hình…",
         AppUiState.RecoveryRequired => "Khôi phục màn hình",
         AppUiState.Error => "Thử lại",
-        _ => "Kết nối thiết bị"
+        _ => AutoStartStreaming ? "Kết nối và phát hình" : "Kết nối thiết bị"
     };
 
     public bool IsPrimaryActionDanger => _uiState is AppUiState.Streaming or AppUiState.ReconnectingGracePeriod;
@@ -257,11 +257,11 @@ public sealed partial class MainViewModel
     {
         AppUiState.Disconnected => "Chưa kết nối qua USB",
         AppUiState.DeviceDetected => "Đã sẵn sàng kết nối",
-        AppUiState.Connecting => "Đang thiết lập kết nối USB…",
+        AppUiState.Connecting => !string.IsNullOrWhiteSpace(_autoStartStageStatus) ? _autoStartStageStatus : "Đang kết nối…",
         AppUiState.Authenticating => "Đang xác thực thiết bị…",
-        AppUiState.Ready => "Đã kết nối qua USB",
-        AppUiState.Starting => "Đang chuẩn bị màn hình mở rộng…",
-        AppUiState.Streaming => "Đang truyền hình ảnh trực tiếp",
+        AppUiState.Ready => !string.IsNullOrWhiteSpace(_autoStartStageStatus) ? _autoStartStageStatus : "Đã kết nối qua USB",
+        AppUiState.Starting => !string.IsNullOrWhiteSpace(_autoStartStageStatus) ? _autoStartStageStatus : "Đang bắt đầu phát hình…",
+        AppUiState.Streaming => "Đang phát hình",
         AppUiState.ReconnectingGracePeriod => $"Đang chờ kết nối lại ({Math.Max(0, _graceCountdownSeconds)} giây)",
         AppUiState.Stopping => "Đang dừng phát hình…",
         AppUiState.RestoringDisplay => "Đang khôi phục màn hình…",
@@ -273,17 +273,23 @@ public sealed partial class MainViewModel
     public string StatusSubtext => _uiState switch
     {
         AppUiState.Disconnected => "Cắm cáp USB và bật USB Debugging trên máy tính bảng.",
-        AppUiState.DeviceDetected => "Nhấn 'Kết nối thiết bị' để thiết lập đường truyền cục bộ.",
-        AppUiState.Connecting => "Đang chờ ứng dụng trên máy tính bảng tự kết nối.",
+        AppUiState.DeviceDetected => AutoStartStreaming
+            ? "Nhấn 'Kết nối và phát hình' để tự động mở rộng màn hình sang tablet."
+            : "Nhấn 'Kết nối thiết bị' để thiết lập đường truyền cục bộ.",
+        AppUiState.Connecting => "Đang chờ máy tính bảng…",
         AppUiState.Authenticating => "Đang kiểm tra chữ ký phiên HMAC bảo mật.",
-        AppUiState.Ready => "Nhấn 'Bắt đầu phát hình' để mở rộng màn hình sang tablet.",
-        AppUiState.Starting => "Đang xác minh đúng màn hình và khởi tạo bộ mã hóa.",
+        AppUiState.Ready => !string.IsNullOrWhiteSpace(_autoStartFailureReason)
+            ? _autoStartFailureReason
+            : !string.IsNullOrWhiteSpace(_autoStartStageStatus)
+                ? "Tự động chuyển sang phát hình ngay khi sẵn sàng."
+                : "Nhấn 'Bắt đầu phát hình' để mở rộng màn hình sang tablet.",
+        AppUiState.Starting => "Đang chuẩn bị màn hình và khởi tạo bộ mã hóa.",
         AppUiState.Streaming => QuickDisplayValue,
         AppUiState.ReconnectingGracePeriod => "Cắm lại cáp USB trước khi hết thời gian chờ để tiếp tục.",
         AppUiState.Stopping => "Đang giải phóng bộ mã hóa và tài nguyên màn hình.",
         AppUiState.RestoringDisplay => "Đang thực thi chính sách khôi phục màn hình.",
         AppUiState.RecoveryRequired => "Nhấn 'Khôi phục màn hình' để kiểm tra an toàn.",
-        AppUiState.Error => StreamStatusText,
+        AppUiState.Error => !string.IsNullOrWhiteSpace(_autoStartFailureReason) ? _autoStartFailureReason : StreamStatusText,
         _ => string.Empty
     };
 
@@ -389,12 +395,26 @@ public sealed partial class MainViewModel
         {
             case AppUiState.Disconnected:
             case AppUiState.Error:
-                await RefreshDevicesAsync();
-                if (CanConnect()) await ConnectAsync();
+                if (AutoStartStreaming)
+                {
+                    await RequestOneClickConnectAndStreamAsync();
+                }
+                else
+                {
+                    await RefreshDevicesAsync();
+                    if (CanConnect()) await ConnectAsync();
+                }
                 break;
 
             case AppUiState.DeviceDetected:
-                await ConnectAsync();
+                if (AutoStartStreaming)
+                {
+                    await RequestOneClickConnectAndStreamAsync();
+                }
+                else
+                {
+                    await ConnectAsync();
+                }
                 break;
 
             case AppUiState.Ready:
@@ -459,6 +479,8 @@ public sealed partial class MainViewModel
         {
             DisplayLifecycleFileLogger.Write("SESSION", $"EndingSessionAfterGrace Reason={reason}");
             _displayLifecycle.CancelGracePeriod();
+            _wasStreamingBeforeDisconnect = false;
+            ClearAutoStartOnDisconnect();
             RunOnUi(() =>
             {
                 GraceCountdownSeconds = 0;
@@ -583,7 +605,7 @@ public sealed partial class MainViewModel
         try
         {
             string report =
-                $"WiredScreen Diagnostic Report (v0.9.0)\n" +
+                $"WiredScreen Diagnostic Report ({AppVersionDisplay})\n" +
                 $"State: {UiState}\n" +
                 $"Device: {FriendlyDeviceDisplayName} ({TabletResolutionText})\n" +
                 $"Display: {SmartDisplayBadgeText} | {SmartDisplayDetailsText}\n" +

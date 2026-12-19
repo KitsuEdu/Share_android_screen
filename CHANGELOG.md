@@ -1,5 +1,21 @@
 # CHANGELOG — WiredScreen
 
+## [0.10.1] — 2026-12-19 (Task 10.1 — Auto Streaming Fix & One-Click Connection)
+
+### Đã sửa (Fixed)
+- **Cross-thread `RefreshDevicesAsync()`**: sửa lỗi gọi `RefreshDevicesAsync()` từ background thread trong `InitializeAsync` và `HandleUsbTopologyEventAsync` gây `TaskScheduler.UnobservedTaskException` (`InvalidOperationException`) và làm `DEVICE_DISCOVERY_DONE` không bao giờ hoàn tất.
+- **Race condition `AutoStartStreaming`**: thêm `AutoStartCoordinator` (state machine thuần, thread-safe, event-driven) giữ yêu cầu chờ qua các race `IsBusy` / `_automationGate` / `DisplayDiscovery` / `Handshake`, bảo đảm chỉ gọi `StartStreamingAsync` tối đa 1 lần mỗi phiên, có timeout một lần `20s` và thông báo lỗi rõ ràng.
+- Sửa `CopySanitizedReportAsync` đọc `AppVersionDisplay` thay vì `v0.9.0` cứng.
+
+### Đã thêm (Added)
+- **One-Click Connection**: khi bật `AutoStartStreaming`, nút chính hiển thị **`"Kết nối và phát hình"`** và chạy thống nhất luồng kết nối → xác thực → chuẩn bị màn hình → phát hình → áp dụng `PreferredInputMode`. Khi tắt vẫn giữ nguyên quy trình 2 bước thủ công.
+- 14 unit test mới trong `Task10_1AutoStartCoordinatorTests` bao phủ toàn bộ kịch bản T01–T18 của state machine (`121/121 PASS`, `0 Skipped`).
+
+### Đã kiểm thử (Tests)
+- Windows `Debug` & `Release`: `0 Warning, 0 Error` (`v0.10.1`).
+- xUnit `Release` (toàn bộ, không loại trừ): **`121/121 PASS` (`0 Failed, 0 Skipped, 21 s`)**.
+- Live `Release` (`PID=4008`): `DEVICE_DISCOVERY_DONE | 857ms` hoàn tất sạch, `0` `UnobservedTaskException`, `INSTANCE_COUNT=1`.
+
 ## [0.10.0] — 2026-12-19 (Task 10 — Smart Automation & System Tray)
 
 ### Đã thêm (Added)

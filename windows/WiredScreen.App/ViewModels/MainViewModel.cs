@@ -670,6 +670,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 RefreshImageQualityDiagnosticsText();
                 RefreshDerivedUiProperties();
                 RefreshCommandStates();
+                NotifyTrayStateChanged();
+                EvaluatePendingAutoStart("DisplaySourceChanged");
             }
         }
     }
@@ -1102,6 +1104,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             if (!ct.IsCancellationRequested)
             {
                 RefreshDisplaySources();
+                _displayDiscoveryCompleted = true;
+                EvaluatePendingAutoStart("DisplayDiscoveryDone");
             }
             await Task.WhenAll(adbAndDeviceTask, encoderTask).ConfigureAwait(true);
             StartupPerformanceLogger.FlushSession("OK");
@@ -1117,9 +1121,13 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             StartupPerformanceLogger.FlushSession($"ERROR:{ex.GetType().Name}");
         }
 
-        if (!ct.IsCancellationRequested && autoConnectUsb && CanConnect())
+        if (!ct.IsCancellationRequested && (autoConnectUsb || AutoConnectUsb))
         {
-            await ConnectAsync();
+            await HandleUsbTopologyEventAsync();
+        }
+        else if (!ct.IsCancellationRequested)
+        {
+            EvaluatePendingAutoStart("StartupInitDone");
         }
     }
 
@@ -1332,65 +1340,72 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             return;
         }
 
-        IsBusy = true;
+        await RunOnUiActionAsync(() => IsBusy = true).ConfigureAwait(false);
         try
         {
-            IReadOnlyList<AndroidDeviceInfo> found = await _adbClient.GetConnectedUsbDevicesAsync();
-            string? prevSerial = SelectedDevice?.Serial;
-            Devices.Clear();
-            foreach (AndroidDeviceInfo d in found)
+            IReadOnlyList<AndroidDeviceInfo> found = await _adbClient.GetConnectedUsbDevicesAsync().ConfigureAwait(false);
+            await RunOnUiActionAsync(() =>
             {
-                Devices.Add(d);
-            }
+                string? prevSerial = SelectedDevice?.Serial;
+                Devices.Clear();
+                foreach (AndroidDeviceInfo d in found)
+                {
+                    Devices.Add(d);
+                }
 
-            if (Devices.Count == 0)
-            {
-                SelectedDevice = null;
-                TabletNameText = "Không phát hiện thiết bị USB";
-                TabletResolutionText = "—";
-                UsbTransportStatusText = "Đang chờ cắm cáp USB & bật USB Debugging";
-                CurrentState = ConnectionState.WaitingForDevice;
-                return;
-            }
+                if (Devices.Count == 0)
+                {
+                    SelectedDevice = null;
+                    TabletNameText = "Không phát hiện thiết bị USB";
+                    TabletResolutionText = "—";
+                    UsbTransportStatusText = "Đang chờ cắm cáp USB & bật USB Debugging";
+                    CurrentState = ConnectionState.WaitingForDevice;
+                    return;
+                }
 
-            AndroidDeviceInfo? preferred = Devices.FirstOrDefault(d => d.Serial == prevSerial)
-                ?? Devices.FirstOrDefault(d =>
-                    d.Model.Contains("Tab", StringComparison.OrdinalIgnoreCase) ||
-                    d.Model.Contains("SM-X", StringComparison.OrdinalIgnoreCase) ||
-                    d.Model.Contains("Samsung", StringComparison.OrdinalIgnoreCase));
+                AndroidDeviceInfo? preferred = Devices.FirstOrDefault(d => d.Serial == prevSerial)
+                    ?? Devices.FirstOrDefault(d =>
+                        d.Model.Contains("Tab", StringComparison.OrdinalIgnoreCase) ||
+                        d.Model.Contains("SM-X", StringComparison.OrdinalIgnoreCase) ||
+                        d.Model.Contains("Samsung", StringComparison.OrdinalIgnoreCase));
 
-            if (preferred is null && Devices.Count == 1)
-            {
-                preferred = Devices[0];
-            }
+                if (preferred is null && Devices.Count == 1)
+                {
+                    preferred = Devices[0];
+                }
 
-            SelectedDevice = preferred;
+                SelectedDevice = preferred;
 
-            if (SelectedDevice is null)
-            {
-                TabletNameText = $"Phát hiện {Devices.Count} thiết bị — Hãy chọn thủ công đúng máy tính bảng";
-                CurrentState = ConnectionState.DeviceDetected;
-            }
-            else if (SelectedDevice.IsUnauthorized)
-            {
-                CurrentState = ConnectionState.DeviceUnauthorized;
-                UsbTransportStatusText = "Chờ xác nhận hộp thoại RSA USB Debugging trên màn hình tablet";
-            }
-            else
-            {
-                CurrentState = ConnectionState.DeviceDetected;
-                UsbTransportStatusText = "Sẵn sàng thiết lập ADB Reverse Loopback (127.0.0.1)";
-                AppendLog($"Đã sẵn sàng với thiết bị: {SelectedDevice.DisplayName} | Màn hình: {SelectedDevice.ResolutionText}.");
-            }
+                if (SelectedDevice is null)
+                {
+                    TabletNameText = $"Phát hiện {Devices.Count} thiết bị — Hãy chọn thủ công đúng máy tính bảng";
+                    CurrentState = ConnectionState.DeviceDetected;
+                }
+                else if (SelectedDevice.IsUnauthorized)
+                {
+                    CurrentState = ConnectionState.DeviceUnauthorized;
+                    UsbTransportStatusText = "Chờ xác nhận hộp thoại RSA USB Debugging trên màn hình tablet";
+                }
+                else
+                {
+                    CurrentState = ConnectionState.DeviceDetected;
+                    UsbTransportStatusText = "Sẵn sàng thiết lập ADB Reverse Loopback (127.0.0.1)";
+                    AppendLog($"Đã sẵn sàng với thiết bị: {SelectedDevice.DisplayName} | Màn hình: {SelectedDevice.ResolutionText}.");
+                }
+            }).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            CurrentState = ConnectionState.Error;
-            AppendLog($"Lỗi khi quét thiết bị USB: {ex.Message}");
+            await RunOnUiActionAsync(() =>
+            {
+                CurrentState = ConnectionState.Error;
+                AppendLog($"Lỗi khi quét thiết bị USB: {ex.Message}");
+            }).ConfigureAwait(false);
         }
         finally
         {
-            IsBusy = false;
+            await RunOnUiActionAsync(() => IsBusy = false).ConfigureAwait(false);
+            EvaluatePendingAutoStart("RefreshDevicesDone");
         }
     }
 
@@ -1432,6 +1447,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         finally
         {
             IsBusy = false;
+            EvaluatePendingAutoStart("ConnectAsyncDone");
         }
     }
 
@@ -1439,9 +1455,17 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     {
         if (_isShuttingDown || SelectedDisplaySource is null || !SelectedDisplaySource.IsAvailable || !_transport.IsClientAuthenticated)
         {
+            string? reason = SelectedDisplaySource is { IsAvailable: false } src
+                ? src.StatusReason
+                : !_transport.IsClientAuthenticated
+                    ? "Máy tính bảng chưa kết nối và xác thực USB."
+                    : "Chưa chọn nguồn màn hình hợp lệ.";
+            NotifyAutoStartStreamAttemptCompleted(false, reason);
             return;
         }
 
+        bool startedOk = false;
+        string? startFailReason = null;
         IsBusy = true;
         CurrentState = ConnectionState.PreparingStream;
         try
@@ -1628,10 +1652,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 await _inputController.NotifyStreamStartedAsync(inputGeom, TabletNameText);
                 // Task 09J.2 FIX (FLOW A == FLOW B): Apply persisted PreferredInputMode to the new authenticated streaming session immediately.
                 await ApplyPreferredInputModeAsync("StartStreaming");
+                startedOk = _streamingCoordinator.IsStreaming;
             }
         }
         catch (Exception ex)
         {
+            startFailReason = $"Không thể bắt đầu phát hình: {ex.Message}";
             if (_displayLifecycle.DidModifyTopologyInCurrentSession)
             {
                 var rb = await _displayLifecycle.NotifyStreamingStartupFailedAsync();
@@ -1639,12 +1665,17 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             }
             CrashDiagnosticsService.RecordException("StartStreamingAsync", ex);
             CurrentState = ConnectionState.Error;
-            StreamStatusText = $"Không thể bắt đầu phát hình: {ex.Message}";
+            StreamStatusText = startFailReason;
             AppendLog($"Lỗi khởi chạy phát hình: {ex.Message}");
         }
         finally
         {
             IsBusy = false;
+            if (!startedOk && string.IsNullOrWhiteSpace(startFailReason))
+            {
+                startFailReason = StreamStatusText;
+            }
+            NotifyAutoStartStreamAttemptCompleted(startedOk, startFailReason);
         }
     }
 
@@ -1775,11 +1806,13 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         finally
         {
             IsBusy = false;
+            NotifyAutoStartManualStop();
         }
     }
 
     private async Task DisconnectSessionAsync()
     {
+        ClearAutoStartOnDisconnect();
         IsBusy = true;
         try
         {
@@ -1883,11 +1916,15 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             }
             else
             {
+                bool resumeAfterGrace = _wasStreamingBeforeDisconnect && UiState == AppUiState.ReconnectingGracePeriod;
+                _wasStreamingBeforeDisconnect = false;
                 SetUiState(AppUiState.Ready);
-                if (AutoStartStreaming && !_manualStopSuppressAutoStart && _automationGate.CurrentCount > 0)
+                if (resumeAfterGrace && !_manualStopSuppressAutoStart)
                 {
-                    _ = TryAutoStartStreamingAfterConnectAsync();
+                    _autoStartCoordinator.BeginNewSession();
+                    _autoStartCoordinator.RequestPending(oneClick: false, DateTimeOffset.UtcNow);
                 }
+                EvaluatePendingAutoStart("TransportConnected");
             }
         }
         else if (state == ConnectionState.WaitingForClient)
@@ -1903,6 +1940,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         else if (state == ConnectionState.Reconnecting)
         {
             bool wasStreaming = _streamingCoordinator.IsStreaming || UiState == AppUiState.Streaming;
+            _wasStreamingBeforeDisconnect = wasStreaming;
+            CancelAutoStartTimeoutWatcher();
             if (wasStreaming || (_activeTabletProfile is { Lifecycle.AutoManageDisplay: true }))
             {
                 DisplayLifecyclePolicy pol = GetEffectiveDisplayLifecyclePolicy();
@@ -1919,6 +1958,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         }
         else if (state == ConnectionState.Disconnected)
         {
+            ClearAutoStartOnDisconnect();
             if (UiState != AppUiState.RecoveryRequired)
             {
                 SetUiState(AppUiState.Disconnected);
@@ -2484,6 +2524,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             }
             _startupCts?.Cancel();
             StopUsbMonitor();
+            ClearAutoStartOnDisconnect();
             FlushUserSettings();
 
             _isShuttingDown = true;

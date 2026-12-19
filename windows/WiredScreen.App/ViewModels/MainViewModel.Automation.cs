@@ -2,16 +2,24 @@ using System.Collections.ObjectModel;
 using System.Security.Cryptography;
 using System.Text;
 using WiredScreen.Core.Models;
+using WiredScreen.Core.Services;
 
 namespace WiredScreen.App.ViewModels;
 
 public sealed partial class MainViewModel
 {
     private UsbDeviceMonitorService? _usbMonitor;
+    private readonly AutoStartCoordinator _autoStartCoordinator = new(TimeSpan.FromSeconds(20));
+    private CancellationTokenSource? _autoStartTimeoutCts;
     private bool _manualStopSuppressAutoStart;
     private bool _manualDisconnectSuppressAutoConnect;
+    private bool _wasStreamingBeforeDisconnect;
+    private bool _displayDiscoveryCompleted;
     private string? _lastSeenDeviceHash;
     private string? _autoLaunchedDeviceHash;
+    private string? _autoStartStageStatus;
+    private string? _autoStartFailureReason;
+    private int _autoStartInvocationCount;
     private readonly SemaphoreSlim _automationGate = new(1, 1);
 
     public int[] GracePeriodOptions { get; } = [5, 10, 15, 30, 60];
@@ -19,6 +27,11 @@ public sealed partial class MainViewModel
 
     public event EventHandler<TrayMenuState>? TrayStateChanged;
     public event EventHandler<(string Title, string Message, bool IsWarning)>? NotificationRequested;
+
+    public string? AutoStartStageStatus => _autoStartStageStatus;
+    public string? AutoStartFailureReason => _autoStartFailureReason;
+    public bool IsAutoStartPending => _autoStartCoordinator.IsPending;
+    public int AutoStartInvocationCount => Volatile.Read(ref _autoStartInvocationCount);
 
     public bool LaunchAtStartup
     {
@@ -85,6 +98,10 @@ public sealed partial class MainViewModel
             _userSettings.Update(s => s.AutoConnectUsb = value, immediate: true);
             OnPropertyChanged();
             NotifyTrayStateChanged();
+            if (value)
+            {
+                _ = HandleUsbTopologyEventAsync();
+            }
         }
     }
 
@@ -107,7 +124,21 @@ public sealed partial class MainViewModel
             if (_userSettings.Current.AutoStartStreaming == value) return;
             _userSettings.Update(s => s.AutoStartStreaming = value, immediate: true);
             OnPropertyChanged();
+            RefreshDerivedUiProperties();
             NotifyTrayStateChanged();
+            if (value)
+            {
+                EvaluatePendingAutoStart("AutoStartSettingEnabled");
+            }
+            else
+            {
+                CancelAutoStartTimeoutWatcher();
+                if (!_autoStartCoordinator.IsOneClickRequested)
+                {
+                    _autoStartCoordinator.ClearPending();
+                    SetAutoStartFeedback(null, null);
+                }
+            }
         }
     }
 
@@ -162,10 +193,50 @@ public sealed partial class MainViewModel
     }
 
     public void StartUsbMonitor() => _usbMonitor?.Start();
-    public void StopUsbMonitor() => _usbMonitor?.Stop();
+    public void StopUsbMonitor()
+    {
+        CancelAutoStartTimeoutWatcher();
+        _usbMonitor?.Stop();
+    }
 
-    public void MarkManualStop() => _manualStopSuppressAutoStart = true;
-    public void MarkManualDisconnect() => _manualDisconnectSuppressAutoConnect = true;
+    public void MarkManualStop()
+    {
+        _manualStopSuppressAutoStart = true;
+        _wasStreamingBeforeDisconnect = false;
+        CancelAutoStartTimeoutWatcher();
+        _autoStartCoordinator.ResetAfterStreamStopped();
+        SetAutoStartFeedback(null, null);
+    }
+
+    public void MarkManualDisconnect()
+    {
+        _manualDisconnectSuppressAutoConnect = true;
+        _wasStreamingBeforeDisconnect = false;
+        ClearAutoStartOnDisconnect();
+    }
+
+    private void ClearAutoStartOnDisconnect()
+    {
+        CancelAutoStartTimeoutWatcher();
+        _autoStartCoordinator.CancelForDisconnectOrShutdown();
+        SetAutoStartFeedback(null, null);
+    }
+
+    private void NotifyAutoStartManualStop()
+    {
+        CancelAutoStartTimeoutWatcher();
+        _autoStartCoordinator.ResetAfterStreamStopped();
+        SetAutoStartFeedback(null, null);
+    }
+
+    private void NotifyAutoStartStreamAttemptCompleted(bool succeeded, string? failureReason)
+    {
+        CancelAutoStartTimeoutWatcher();
+        _autoStartCoordinator.MarkStartCompleted(succeeded, failureReason);
+        SetAutoStartFeedback(
+            stageStatus: succeeded ? "Đang phát hình" : null,
+            failureReason: succeeded ? null : failureReason);
+    }
 
     public static string ComputeDeviceHash(string serial)
     {
@@ -205,6 +276,7 @@ public sealed partial class MainViewModel
         }, immediate: true);
         ReloadTrustedDevicesUi();
         AppendLog($"[Thiết bị tin cậy] Đã ghi nhớ '{name}'.");
+        EvaluatePendingAutoStart("DeviceTrusted");
     }
 
     public void ForgetDevice(string deviceHash)
@@ -232,22 +304,237 @@ public sealed partial class MainViewModel
         });
     }
 
+    private void SetAutoStartFeedback(string? stageStatus, string? failureReason)
+    {
+        RunOnUi(() =>
+        {
+            if (string.Equals(_autoStartStageStatus, stageStatus, StringComparison.Ordinal) &&
+                string.Equals(_autoStartFailureReason, failureReason, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _autoStartStageStatus = stageStatus;
+            _autoStartFailureReason = failureReason;
+            OnPropertyChanged(nameof(AutoStartStageStatus));
+            OnPropertyChanged(nameof(AutoStartFailureReason));
+            OnPropertyChanged(nameof(IsAutoStartPending));
+            RefreshDerivedUiProperties();
+            NotifyTrayStateChanged();
+        });
+    }
+
+    private void ArmAutoStartTimeoutWatcher(long generation)
+    {
+        CancelAutoStartTimeoutWatcher();
+        var cts = new CancellationTokenSource();
+        _autoStartTimeoutCts = cts;
+        var timeout = _autoStartCoordinator.PendingTimeout;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(timeout, cts.Token).ConfigureAwait(false);
+                if (!cts.IsCancellationRequested && generation == _autoStartCoordinator.CurrentSessionGeneration)
+                {
+                    EvaluatePendingAutoStart("PendingTimeout");
+                }
+            }
+            catch (OperationCanceledException) { }
+        }, cts.Token);
+    }
+
+    private void CancelAutoStartTimeoutWatcher()
+    {
+        var old = Interlocked.Exchange(ref _autoStartTimeoutCts, null);
+        if (old is not null)
+        {
+            try { old.Cancel(); } catch { }
+            old.Dispose();
+        }
+    }
+
+    private AutoStartInputs BuildAutoStartInputs()
+    {
+        bool displayReady = SelectedDisplaySource is { IsAvailable: true };
+        string? displayReason = SelectedDisplaySource is { IsAvailable: false } src
+            ? src.StatusReason
+            : null;
+        return new AutoStartInputs(
+            AutoStartSettingEnabled: AutoStartStreaming,
+            OneClickRequested: _autoStartCoordinator.IsOneClickRequested,
+            IsDeviceTrusted: SelectedDevice is { IsAuthorized: true } d && IsDeviceTrusted(d.Serial),
+            IsManualStopSuppressed: _manualStopSuppressAutoStart,
+            IsManualDisconnectSuppressed: _manualDisconnectSuppressAutoConnect,
+            IsTransportConnectedAndAuthenticated: _transport.IsClientAuthenticated,
+            IsDisplaySourceReady: displayReady,
+            IsDisplayDiscoveryCompleted: _displayDiscoveryCompleted,
+            IsStreamingActive: _streamingCoordinator.IsStreaming,
+            IsBusy: IsBusy,
+            IsShuttingDown: _isShuttingDown,
+            IsInGracePeriod: UiState == AppUiState.ReconnectingGracePeriod,
+            IsStartInFlight: _autoStartCoordinator.IsStartInFlight,
+            DisplayUnavailableReason: displayReason);
+    }
+
+    /// <summary>
+    /// Single unified event-driven evaluator for AutoStart and One-Click Connection.
+    /// Zero polling, zero fixed Task.Delay race workarounds, and guaranteed at-most-once launch per session.
+    /// </summary>
+    private void EvaluatePendingAutoStart(string trigger)
+    {
+        RunOnUi(() =>
+        {
+            AutoStartInputs inputs = BuildAutoStartInputs();
+            AutoStartDecision decision = _autoStartCoordinator.Evaluate(inputs, DateTimeOffset.UtcNow);
+
+            switch (decision.Kind)
+            {
+                case AutoStartActionKind.None:
+                    if (!_autoStartCoordinator.IsPending && !_autoStartCoordinator.IsStartInFlight)
+                    {
+                        CancelAutoStartTimeoutWatcher();
+                        if (_streamingCoordinator.IsStreaming)
+                        {
+                            SetAutoStartFeedback("Đang phát hình", null);
+                        }
+                        else if (string.IsNullOrEmpty(_autoStartFailureReason))
+                        {
+                            SetAutoStartFeedback(null, null);
+                        }
+                    }
+                    break;
+
+                case AutoStartActionKind.WaitPending:
+                    if (_autoStartTimeoutCts is null)
+                    {
+                        ArmAutoStartTimeoutWatcher(decision.SessionGeneration);
+                    }
+                    SetAutoStartFeedback(decision.StageStatus, null);
+                    AppendLog($"[AutoStart:{trigger}] Đang chờ: {decision.Reason}");
+                    break;
+
+                case AutoStartActionKind.Blocked:
+                    CancelAutoStartTimeoutWatcher();
+                    SetAutoStartFeedback(null, null);
+                    AppendLog($"[AutoStart:{trigger}] Tạm dừng: {decision.Reason}");
+                    break;
+
+                case AutoStartActionKind.Failed:
+                    CancelAutoStartTimeoutWatcher();
+                    SetAutoStartFeedback(null, decision.Reason);
+                    AppendLog($"[AutoStart:{trigger}] Không thể tự phát hình: {decision.Reason}");
+                    EmitUserNotification("WiredScreen", $"Không thể tự phát hình: {decision.Reason}", isWarning: true);
+                    break;
+
+                case AutoStartActionKind.StartNow:
+                    CancelAutoStartTimeoutWatcher();
+                    int n = Interlocked.Increment(ref _autoStartInvocationCount);
+                    SetAutoStartFeedback("Đang bắt đầu phát hình…", null);
+                    SetUiState(AppUiState.Starting);
+                    AppendLog($"[AutoStart:{trigger}] Đủ điều kiện — bắt đầu phát hình tự động (Lần #{n}, Gen={decision.SessionGeneration}).");
+                    _ = LaunchAutoStartStreamingAsync(decision.SessionGeneration);
+                    break;
+            }
+        });
+    }
+
+    private async Task LaunchAutoStartStreamingAsync(long expectedGeneration)
+    {
+        if (expectedGeneration != _autoStartCoordinator.CurrentSessionGeneration || _isShuttingDown || !_transport.IsClientAuthenticated)
+        {
+            NotifyAutoStartStreamAttemptCompleted(false, null);
+            return;
+        }
+
+        await StartStreamingAsync();
+    }
+
+    /// <summary>
+    /// Unified One-Click Connection flow triggered when the user clicks "Kết nối và phát hình".
+    /// Works seamlessly whether the tablet is already authenticated or needs USB tunnel + handshake first.
+    /// </summary>
+    public async Task RequestOneClickConnectAndStreamAsync()
+    {
+        _manualDisconnectSuppressAutoConnect = false;
+        _manualStopSuppressAutoStart = false;
+        SetAutoStartFeedback("Đang kết nối…", null);
+
+        if (!_transport.IsRunning && !_transport.IsClientAuthenticated)
+        {
+            _autoStartCoordinator.BeginNewSession();
+            _autoStartCoordinator.RequestPending(oneClick: true, DateTimeOffset.UtcNow);
+            ArmAutoStartTimeoutWatcher(_autoStartCoordinator.CurrentSessionGeneration);
+
+            await RefreshDevicesAsync();
+            if (!CanConnect())
+            {
+                if (SelectedDevice is null)
+                {
+                    _autoStartCoordinator.ClearPending("Chưa phát hiện máy tính bảng USB.");
+                    CancelAutoStartTimeoutWatcher();
+                    SetAutoStartFeedback(null, "Chưa phát hiện máy tính bảng USB.");
+                }
+                else if (SelectedDevice.IsUnauthorized)
+                {
+                    _autoStartCoordinator.ClearPending("Hãy xác nhận quyền USB Debugging trên máy tính bảng.");
+                    CancelAutoStartTimeoutWatcher();
+                    SetAutoStartFeedback(null, "Hãy xác nhận quyền USB Debugging trên máy tính bảng.");
+                }
+                return;
+            }
+
+            await ConnectAsync();
+
+            if (AutoLaunchAndroidClient && SelectedDevice is { IsAuthorized: true } dev && !_transport.IsClientAuthenticated)
+            {
+                string hash = ComputeDeviceHash(dev.Serial);
+                if (!string.Equals(_autoLaunchedDeviceHash, hash, StringComparison.OrdinalIgnoreCase))
+                {
+                    _autoLaunchedDeviceHash = hash;
+                    bool woke = await _adbClient.WakeClientForAutoConnectAsync(dev.Serial);
+                    AppendLog(woke
+                        ? "[OneClick] Đã gửi yêu cầu mở ứng dụng Android trên máy tính bảng."
+                        : "[OneClick] Không thể tự mở ứng dụng Android — vui lòng mở WiredScreen trên máy tính bảng.");
+                }
+            }
+        }
+        else if (_transport.IsClientAuthenticated && !_streamingCoordinator.IsStreaming)
+        {
+            _autoStartCoordinator.RequestPending(oneClick: true, DateTimeOffset.UtcNow);
+        }
+
+        EvaluatePendingAutoStart("OneClick");
+    }
+
     private async Task HandleUsbTopologyEventAsync()
     {
         if (!await _automationGate.WaitAsync(0).ConfigureAwait(false))
             return;
         try
         {
+            // Always run RefreshDevicesAsync safely onto the UI Dispatcher so ObservableCollection mutations never throw cross-thread exceptions.
             await RefreshDevicesAsync().ConfigureAwait(false);
 
-            AndroidDeviceInfo? dev = SelectedDevice;
+            AndroidDeviceInfo? dev = null;
+            int deviceCount = 0;
+            bool isRunning = false;
+            RunOnUi(() =>
+            {
+                dev = SelectedDevice;
+                deviceCount = Devices.Count;
+                isRunning = _transport.IsRunning;
+            });
+
             if (dev is null)
             {
-                // Cable physically unplugged: reset manual disconnect suppression for next plug-in.
+                // Cable physically unplugged: reset manual suppression for the next plug-in.
                 _lastSeenDeviceHash = null;
                 _autoLaunchedDeviceHash = null;
                 _manualDisconnectSuppressAutoConnect = false;
                 _manualStopSuppressAutoStart = false;
+                _wasStreamingBeforeDisconnect = false;
+                ClearAutoStartOnDisconnect();
                 NotifyTrayStateChanged();
                 return;
             }
@@ -257,6 +544,7 @@ public sealed partial class MainViewModel
             {
                 _lastSeenDeviceHash = hash;
                 _manualStopSuppressAutoStart = false;
+                _autoStartCoordinator.BeginNewSession();
             }
 
             if (!dev.IsAuthorized)
@@ -266,8 +554,12 @@ public sealed partial class MainViewModel
             }
 
             // Never auto-connect untrusted devices or override manual disconnect.
-            if (!AutoConnectUsb || _manualDisconnectSuppressAutoConnect || _transport.IsRunning)
+            if (!AutoConnectUsb || _manualDisconnectSuppressAutoConnect || isRunning)
             {
+                if (_transport.IsClientAuthenticated && AutoStartStreaming)
+                {
+                    EvaluatePendingAutoStart("UsbEventAlreadyConnected");
+                }
                 return;
             }
 
@@ -278,10 +570,17 @@ public sealed partial class MainViewModel
                 return;
             }
 
-            if (Devices.Count > 1)
+            if (deviceCount > 1)
             {
                 AppendLog("[Automation] Phát hiện nhiều thiết bị USB — không tự động chọn.");
                 return;
+            }
+
+            if (AutoStartStreaming && !_manualStopSuppressAutoStart)
+            {
+                _autoStartCoordinator.RequestPending(oneClick: false, DateTimeOffset.UtcNow);
+                ArmAutoStartTimeoutWatcher(_autoStartCoordinator.CurrentSessionGeneration);
+                SetAutoStartFeedback("Đang kết nối…", null);
             }
 
             AppendLog("[Automation] Tự động kết nối thiết bị đã tin cậy...");
@@ -299,35 +598,17 @@ public sealed partial class MainViewModel
                     : "[Automation] Không thể tự mở ứng dụng Android — vui lòng mở WiredScreen trên máy tính bảng.");
             }
 
-            if (AutoStartStreaming && !_manualStopSuppressAutoStart && _transport.IsClientAuthenticated && !_streamingCoordinator.IsStreaming)
-            {
-                await TryAutoStartStreamingAfterConnectAsync().ConfigureAwait(false);
-            }
+            EvaluatePendingAutoStart("UsbTopologyAfterConnect");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[Automation] Lỗi xử lý sự kiện USB: {ex.Message}");
         }
         finally
         {
             _automationGate.Release();
             NotifyTrayStateChanged();
         }
-    }
-
-    private async Task TryAutoStartStreamingAfterConnectAsync()
-    {
-        if (!AutoStartStreaming || _manualStopSuppressAutoStart || _streamingCoordinator.IsStreaming)
-            return;
-        if (SelectedDevice is not { IsAuthorized: true } dev || !IsDeviceTrusted(dev.Serial))
-            return;
-        if (!_transport.IsClientAuthenticated)
-            return;
-
-        await RunOnUiAsync(async () =>
-        {
-            if (CanStartStreaming())
-            {
-                AppendLog("[Automation] Tự động bắt đầu phát hình...");
-                await StartStreamingAsync();
-            }
-        }).ConfigureAwait(false);
     }
 
     private Task RunOnUiAsync(Func<Task> action)
@@ -349,6 +630,16 @@ public sealed partial class MainViewModel
         return tcs.Task;
     }
 
+    private Task RunOnUiActionAsync(Action action)
+    {
+        if (_dispatcher.CheckAccess())
+        {
+            action();
+            return Task.CompletedTask;
+        }
+        return _dispatcher.InvokeAsync(action).Task;
+    }
+
     public void EmitUserNotification(string title, string message, bool isWarning = false)
     {
         if (!NotificationsEnabled) return;
@@ -359,11 +650,17 @@ public sealed partial class MainViewModel
     {
         bool streaming = _streamingCoordinator.IsStreaming;
         bool connected = _transport.IsClientAuthenticated;
-        string header = streaming ? "WiredScreen · Đang phát" : connected ? "WiredScreen · Đã kết nối" : "WiredScreen";
+        string header = streaming
+            ? "WiredScreen · Đang phát"
+            : !string.IsNullOrWhiteSpace(_autoStartStageStatus)
+                ? $"WiredScreen · {_autoStartStageStatus}"
+                : connected ? "WiredScreen · Đã kết nối" : "WiredScreen";
         string deviceLine = (connected || streaming) && !string.IsNullOrWhiteSpace(TabletNameText)
             ? $"● {TabletNameText}"
             : SelectedDevice is not null ? SelectedDevice.DisplayName : "Chưa kết nối máy tính bảng";
-        string streamLine = streaming ? ProfileSummaryText : string.Empty;
+        string streamLine = streaming
+            ? ProfileSummaryText
+            : !string.IsNullOrWhiteSpace(_autoStartFailureReason) ? _autoStartFailureReason : string.Empty;
 
         return new TrayMenuState(
             StatusHeader: header,
