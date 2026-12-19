@@ -1,5 +1,32 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
+## Task 10.3 — P0 Fix: Một Lần Nhấn Duy Nhất Hoàn Thành Trình Chiếu (`v0.10.3`)
+
+- **Tái hiện lỗi thực tế trên `v0.10.2` (`PID=5924`, UI Automation)**:
+  - Nhấn lần 1 (`22:20:59.551`): chuyển sang `Đang chuẩn bị…` rồi dừng tại `Đã kết nối qua USB` (`[Enabled=True] 'Bắt đầu trình chiếu'`), **không có `STAGE-01`**.
+  - Nhấn lần 2 (`22:21:27.655`): lập tức phát hình (`STAGE-01` → `STAGE-16` sau `2.73s`).
+- **Root Cause đã chứng minh bằng `presentation-flow.log` (cách nhau `9ms`)**:
+  - `AdbReverseLoopbackTransport.StartSessionAsync()` (dòng 95) gọi `DisconnectAsync("Restarting session")` phát ra `ConnectionState.Disconnected` ngay đầu `CONNECT_BEGIN`.
+  - `MainViewModel.ApplyTransportState(ConnectionState.Disconnected)` (dòng 1998) gọi `ClearAutoStartOnDisconnect()` vô điều kiện → tăng `Gen=3→4` và **xóa mất `Pending=True, OneClick=True` của Click #1** (`22:24:03.628`), khiến khi `AUTHENTICATION_COMPLETED` tới sau `310ms`, `Evaluate()` trả `Decision=None` và dừng ở `Đã kết nối qua USB`.
+  - Đồng thời bảo vệ `HandleUsbTopologyEventAsync` không gọi `BeginNewSession()` khi đã có request trình chiếu đang hoạt động, và ghi `_lastSeenDeviceHash` trước `ConnectAsync`.
+- **Triển khai (`v0.10.3`)**:
+  - [PresentationFlowLogger.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.Core/Services/PresentationFlowLogger.cs): log chẩn đoán `%LOCALAPPDATA%\WiredScreen\diagnostics\presentation-flow.log` (giới hạn `512 KB`, không ghi serial/token/HMAC, không ghi mỗi frame).
+  - [MainViewModel.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/ViewModels/MainViewModel.cs): thêm cờ `_isStartingSession` trong `ConnectAsync()`, bỏ qua `ClearAutoStartOnDisconnect()` và `SetUiState(Disconnected)` đối với sự kiện `Disconnected` pre-cleanup nội bộ của `StartSessionAsync()`.
+  - [MainViewModel.Automation.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/ViewModels/MainViewModel.Automation.cs) + [MainViewModel.UiState.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/ViewModels/MainViewModel.UiState.cs): gắn log đầy đủ các mốc (`PRIMARY_ACTION_INVOKED`, `PRESENTATION_REQUEST_CREATED`, `CONNECT_BEGIN/RETURNED`, `AUTHENTICATION_COMPLETED`, `START_STREAMING_ENTER/RETURNED`, `INPUT_MODE_APPLIED`, `FIRST_FRAME_DECODED`, `FIRST_FRAME_SENT`, `PRESENTATION_COMPLETED`).
+- **Kiểm thử & Bằng chứng 5/5 chu kỳ cold-launch thật (`v0.10.3`, `AutoPresentOnUsb=false`, `AutoManageDisplay=true`)**:
+  - Windows `Debug` & `Release` (`v0.10.3`): **`0 Warning, 0 Error`**.
+  - xUnit `Release` (toàn bộ, không skip): **`122/122 PASS` (`0 Failed, 0 Skipped, 21s`)**.
+  - **UI Automation thật — 5 chu kỳ cold-launch liên tiếp (`Clicks=1` mỗi chu kỳ)**:
+    - Chu kỳ 1 (`PID=13012`): `Clicks=1 Reqs=1 Starts=1 Stream=True Sent=True(2946ms) Dec=True S16=True Input=True`.
+    - Chu kỳ 2 (`PID=11044`): `Clicks=1 Reqs=1 Starts=1 Stream=True Sent=True(6394ms) Dec=True S16=True Input=True`.
+    - Chu kỳ 3 (`PID=16896`): `Clicks=1 Reqs=1 Starts=1 Stream=True Sent=True(5881ms) Dec=True S16=True Input=True`.
+    - Chu kỳ 4 (`PID=11816`): `Clicks=1 Reqs=1 Starts=1 Stream=True Sent=True(6183ms) Dec=True S16=True Input=True`.
+    - Chu kỳ 5 (`PID=21124`, đang chạy live): `Clicks=1 Reqs=1 Starts=1 Stream=True Sent=True(6213ms) Dec=True S16=True Input=True`.
+- **Phân tách trạng thái kiểm chứng**:
+  - **HOST STREAMING VERIFIED**: `PASS` (5/5 chu kỳ `FIRST_FRAME_SENT=True`).
+  - **ANDROID DISPLAY VERIFIED (telemetry)**: `PASS` (5/5 chu kỳ `FIRST_FRAME_DECODED=True` & `STAGE-16 AndroidFirstFrameAcknowledged` với `c2.exynos.h264.decoder`; quan sát hình ảnh bằng mắt người vẫn ghi nhận thêm xác nhận cuối của người dùng).
+  - **TOUCH VERIFIED**: `INPUT_MODE_APPLIED (Preferred=DirectTouch Allowed=True)` 5/5 chu kỳ; **thao tác chạm bằng ngón tay thật** giữ trạng thái `PENDING USER VERIFICATION`. Chưa chuyển Task 11.
+
 ## Task 10.2 — Unified Connection & Streaming Experience (`v0.10.2`)
 
 - **Kiểm tra cấu hình thực tế (không xung đột file)**:

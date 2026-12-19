@@ -123,6 +123,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     private bool _isInputDiagnosticsEnabled;
     private bool _suppressInputControlFeedback;
     private bool _userManuallySelectedProfile;
+    private int _isStartingSession;
     private bool _suppressProfileManualFlag;
     private bool _userManuallySelectedBitrate;
     private bool _suppressBitrateManualFlag;
@@ -356,6 +357,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                     return; // Bỏ qua gói stats cũ đến muộn sau khi phiên phát đã kết thúc
                 }
                 _lastClientStats = cStats;
+                if (!_flowLoggedFirstDecoded && cStats.RenderedFps > 0)
+                {
+                    _flowLoggedFirstDecoded = true;
+                    PresentationFlowLogger.Log("FIRST_FRAME_DECODED", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration,
+                        elapsedMs: ActiveElapsedMs, detail: $"DecFps={cStats.DecodedFps:0.0} RenderFps={cStats.RenderedFps:0.0} Decoder={cStats.DecoderName}");
+                }
                 LiveAndroidFpsDisplay = $"{cStats.RenderedFps:0.0} FPS";
                 LiveDecodeLatencyDisplay = $"{cStats.AverageDecodeMs:0.00} ms";
                 string decKind = cStats.IsHardwareDecoder ? "HW" : "SW";
@@ -416,6 +423,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                     return; // Bỏ qua metrics đến muộn sau khi phiên phát đã kết thúc
                 }
                 _lastHostStats = hStats;
+                if (!_flowLoggedFirstSent && hStats.TotalFramesSent > 0)
+                {
+                    _flowLoggedFirstSent = true;
+                    PresentationFlowLogger.Log("FIRST_FRAME_SENT", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration,
+                        elapsedMs: ActiveElapsedMs, detail: $"OutFps={hStats.OutputFps:0.0} TotalSent={hStats.TotalFramesSent} Bitrate={hStats.ActualBitrateMbps:0.00}Mbps");
+                }
                 LiveHostFpsDisplay = $"{hStats.OutputFps:0.0} FPS";
                 LiveBitrateDisplay = $"{hStats.ActualBitrateMbps:0.00} Mbps";
                 string encTag = hStats.IsHardwareEncoder
@@ -1105,6 +1118,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             {
                 RefreshDisplaySources();
                 _displayDiscoveryCompleted = true;
+                PresentationFlowLogger.Log("DISPLAY_DISCOVERY_COMPLETED", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration,
+                    detail: $"Sources={DisplaySources.Count} Selected='{SelectedDisplaySource?.DisplayName}' Avail={SelectedDisplaySource?.IsAvailable}");
                 EvaluatePendingAutoStart("DisplayDiscoveryDone");
             }
             await Task.WhenAll(adbAndDeviceTask, encoderTask).ConfigureAwait(true);
@@ -1438,21 +1453,26 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         }
 
         IsBusy = true;
+        Interlocked.Exchange(ref _isStartingSession, 1);
+        PresentationFlowLogger.Log("CONNECT_BEGIN", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration, elapsedMs: ActiveElapsedMs);
         try
         {
             PingRttText = "—";
             UsbTransportStatusText = $"Đang mở tunnel 127.0.0.1:{WireProtocolConstants.DefaultLoopbackPort}...";
             await _transport.StartSessionAsync(SelectedDevice.Serial, SelectedProfile);
             UsbTransportStatusText = $"Đang lắng nghe tại 127.0.0.1:{_transport.BoundLoopbackPort} (Chờ ứng dụng Android kết nối)";
+            PresentationFlowLogger.Log("CONNECT_RETURNED", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration, elapsedMs: ActiveElapsedMs, detail: $"Port={_transport.BoundLoopbackPort}");
         }
         catch (Exception ex)
         {
+            PresentationFlowLogger.LogException("PRESENTATION_FAILED", ex, _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration);
             CurrentState = ConnectionState.Error;
             UsbTransportStatusText = "Lỗi khởi tạo tunnel USB";
             AppendLog($"Không thể bắt đầu phiên kết nối: {ex.Message}");
         }
         finally
         {
+            Interlocked.Exchange(ref _isStartingSession, 0);
             IsBusy = false;
             EvaluatePendingAutoStart("ConnectAsyncDone");
         }
@@ -1475,6 +1495,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         string? startFailReason = null;
         IsBusy = true;
         CurrentState = ConnectionState.PreparingStream;
+        PresentationFlowLogger.Log("START_STREAMING_ENTER", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration,
+            elapsedMs: ActiveElapsedMs, detail: FormatFlowStateSnapshot());
         try
         {
             DisplaySourceDescriptor chosenSource = SelectedDisplaySource;
@@ -1659,12 +1681,20 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 await _inputController.NotifyStreamStartedAsync(inputGeom, TabletNameText);
                 // Task 09J.2 FIX (FLOW A == FLOW B): Apply persisted PreferredInputMode to the new authenticated streaming session immediately.
                 await ApplyPreferredInputModeAsync("StartStreaming");
+                PresentationFlowLogger.Log("INPUT_MODE_APPLIED", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration,
+                    elapsedMs: ActiveElapsedMs, detail: $"Preferred={_preferredInputMode} Allowed={_isTabletInputAllowed}");
                 startedOk = _streamingCoordinator.IsStreaming;
+                if (startedOk)
+                {
+                    PresentationFlowLogger.Log("PRESENTATION_COMPLETED", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration,
+                        elapsedMs: ActiveElapsedMs, detail: $"StreamGen={_streamingCoordinator.CurrentStreamGeneration}");
+                }
             }
         }
         catch (Exception ex)
         {
             startFailReason = $"Không thể bắt đầu phát hình: {ex.Message}";
+            PresentationFlowLogger.LogException("PRESENTATION_FAILED", ex, _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration);
             if (_displayLifecycle.DidModifyTopologyInCurrentSession)
             {
                 var rb = await _displayLifecycle.NotifyStreamingStartupFailedAsync();
@@ -1678,6 +1708,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         finally
         {
             IsBusy = false;
+            PresentationFlowLogger.Log("START_STREAMING_RETURNED", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration,
+                elapsedMs: ActiveElapsedMs, detail: $"Succeeded={startedOk} Reason='{startFailReason}'");
             if (!startedOk && string.IsNullOrWhiteSpace(startFailReason))
             {
                 startFailReason = StreamStatusText;
@@ -1917,6 +1949,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             _displayLifecycle.HandleUsbReconnected();
             GraceCountdownSeconds = 0;
             UsbTransportStatusText = $"Đã kết nối bảo mật (127.0.0.1:{_transport.BoundLoopbackPort} | Reconnect: {_transport.ReconnectCount})";
+            PresentationFlowLogger.Log("AUTHENTICATION_COMPLETED", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration,
+                elapsedMs: ActiveElapsedMs, detail: $"ReconnectCount={_transport.ReconnectCount} | {FormatFlowStateSnapshot()}");
             if (_streamingCoordinator.IsStreaming)
             {
                 SetUiState(AppUiState.Streaming);
@@ -1965,12 +1999,22 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         }
         else if (state == ConnectionState.Disconnected)
         {
-            ClearAutoStartOnDisconnect();
-            if (UiState != AppUiState.RecoveryRequired)
+            if (Volatile.Read(ref _isStartingSession) != 0)
             {
-                SetUiState(AppUiState.Disconnected);
+                // AdbReverseLoopbackTransport.StartSessionAsync calls DisconnectAsync("Restarting session")
+                // before opening the new listener — never wipe an active Click #1 / AutoStart request here!
+                PresentationFlowLogger.Log("PRESENTATION_GUARD_EVALUATED", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration,
+                    trigger: "TransportDisconnectedDuringConnect", detail: "Skipped ClearAutoStartOnDisconnect (StartSessionAsync pre-cleanup)");
             }
-            UsbTransportStatusText = "Đã ngắt kết nối";
+            else
+            {
+                ClearAutoStartOnDisconnect();
+                if (UiState != AppUiState.RecoveryRequired)
+                {
+                    SetUiState(AppUiState.Disconnected);
+                }
+                UsbTransportStatusText = "Đã ngắt kết nối";
+            }
         }
         else if (state == ConnectionState.DeviceDetected)
         {

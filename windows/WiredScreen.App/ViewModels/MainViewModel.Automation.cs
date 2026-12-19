@@ -25,6 +25,12 @@ public sealed partial class MainViewModel
     private bool _wasStreamingBeforeDisconnect;
     private bool _displayDiscoveryCompleted;
     private int _presentationInFlight;
+    private long _requestCounter;
+    private long _activeRequestId;
+    private int _clickSequence;
+    private bool _flowLoggedFirstSent;
+    private bool _flowLoggedFirstDecoded;
+    private System.Diagnostics.Stopwatch? _activeRequestSw;
     private string? _lastSeenDeviceHash;
     private string? _autoLaunchedDeviceHash;
     private string? _autoStartStageStatus;
@@ -244,8 +250,25 @@ public sealed partial class MainViewModel
         ClearAutoStartOnDisconnect();
     }
 
+    private long ActiveElapsedMs => _activeRequestSw?.ElapsedMilliseconds ?? 0;
+
+    private string FormatFlowStateSnapshot() =>
+        $"Busy={IsBusy}, Conn={_transport.IsRunning}, Auth={_transport.IsClientAuthenticated}, Stream={_streamingCoordinator.IsStreaming}, " +
+        $"PresInFlight={Volatile.Read(ref _presentationInFlight)}, AutoPresent={AutoPresentOnUsb}, Trusted={IsCurrentDeviceTrusted}, " +
+        $"HasDev={SelectedDevice is not null}, DevAuth={SelectedDevice?.IsAuthorized ?? false}, " +
+        $"HasDisp={SelectedDisplaySource is not null}, DispAvail={SelectedDisplaySource?.IsAvailable ?? false}, DispDone={_displayDiscoveryCompleted}, " +
+        $"AutoManageDisp={_isAutoManageDisplayEnabled}, Pending={_autoStartCoordinator.IsPending}, OneClick={_autoStartCoordinator.IsOneClickRequested}, " +
+        $"StartInFlight={_autoStartCoordinator.IsStartInFlight}, ManStop={_manualStopSuppressAutoStart}, ManDisc={_manualDisconnectSuppressAutoConnect}, " +
+        $"CanStart={CanStartStreaming()}, CanPrimary={PrimaryActionCommand?.CanExecute(null) ?? false}, " +
+        $"GateCount={_automationGate.CurrentCount}, Gen={_autoStartCoordinator.CurrentSessionGeneration}";
+
     private void ClearAutoStartOnDisconnect()
     {
+        if (_autoStartCoordinator.IsPending || _autoStartCoordinator.IsStartInFlight)
+        {
+            PresentationFlowLogger.Log("AUTOSTART_PENDING_CLEARED", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration,
+                elapsedMs: ActiveElapsedMs, detail: $"Reason=DisconnectOrShutdown | {FormatFlowStateSnapshot()}");
+        }
         CancelAutoStartTimeoutWatcher();
         _autoStartCoordinator.CancelForDisconnectOrShutdown();
         SetAutoStartFeedback(null, null);
@@ -424,6 +447,8 @@ public sealed partial class MainViewModel
         {
             AutoStartInputs inputs = BuildAutoStartInputs();
             AutoStartDecision decision = _autoStartCoordinator.Evaluate(inputs, DateTimeOffset.UtcNow);
+            PresentationFlowLogger.Log("AUTOSTART_EVALUATED", _activeRequestId, decision.SessionGeneration,
+                trigger: trigger, elapsedMs: ActiveElapsedMs, detail: $"Decision={decision.Kind} Reason='{decision.Reason}' | {FormatFlowStateSnapshot()}");
 
             switch (decision.Kind)
             {
@@ -454,12 +479,16 @@ public sealed partial class MainViewModel
                 case AutoStartActionKind.Blocked:
                     CancelAutoStartTimeoutWatcher();
                     SetAutoStartFeedback(null, null);
+                    PresentationFlowLogger.Log("AUTOSTART_BLOCKED", _activeRequestId, decision.SessionGeneration,
+                        trigger: trigger, elapsedMs: ActiveElapsedMs, detail: decision.Reason);
                     AppendLog($"[Presentation:{trigger}] Tạm dừng: {decision.Reason}");
                     break;
 
                 case AutoStartActionKind.Failed:
                     CancelAutoStartTimeoutWatcher();
                     SetAutoStartFeedback(null, decision.Reason);
+                    PresentationFlowLogger.Log("PRESENTATION_FAILED", _activeRequestId, decision.SessionGeneration,
+                        trigger: trigger, elapsedMs: ActiveElapsedMs, detail: decision.Reason);
                     AppendLog($"[Presentation:{trigger}] Không thể bắt đầu trình chiếu: {decision.Reason}");
                     EmitUserNotification("WiredScreen", $"Không thể bắt đầu trình chiếu: {decision.Reason}", isWarning: true);
                     break;
@@ -513,13 +542,32 @@ public sealed partial class MainViewModel
         bool isManual = trigger is PresentationTrigger.ManualButton or PresentationTrigger.SystemTray;
 
         if (_streamingCoordinator.IsStreaming || _isShuttingDown)
+        {
+            PresentationFlowLogger.Log("PRESENTATION_GUARD_EVALUATED", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration,
+                trigger: trigger.ToString(), detail: $"EarlyReturn=(Streaming={_streamingCoordinator.IsStreaming},ShuttingDown={_isShuttingDown})");
             return;
+        }
 
         if (Interlocked.CompareExchange(ref _presentationInFlight, 1, 0) != 0)
+        {
+            PresentationFlowLogger.Log("PRESENTATION_GUARD_EVALUATED", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration,
+                trigger: trigger.ToString(), detail: "EarlyReturn=PresentationInFlight");
             return;
+        }
+
+        long reqId = Interlocked.Increment(ref _requestCounter);
+        _activeRequestId = reqId;
+        _activeRequestSw = System.Diagnostics.Stopwatch.StartNew();
+        _flowLoggedFirstSent = false;
+        _flowLoggedFirstDecoded = false;
+        PresentationFlowLogger.Log("PRESENTATION_REQUEST_CREATED", reqId, _autoStartCoordinator.CurrentSessionGeneration,
+            trigger: trigger.ToString(), clickSequence: _clickSequence, detail: FormatFlowStateSnapshot());
 
         try
         {
+            PresentationFlowLogger.Log("PRESENTATION_ENTER", reqId, _autoStartCoordinator.CurrentSessionGeneration,
+                trigger: trigger.ToString(), clickSequence: _clickSequence, elapsedMs: ActiveElapsedMs);
+
             if (isManual)
             {
                 _manualDisconnectSuppressAutoConnect = false;
@@ -527,6 +575,8 @@ public sealed partial class MainViewModel
             }
             else if (!AutoPresentOnUsb || _manualDisconnectSuppressAutoConnect || _manualStopSuppressAutoStart)
             {
+                PresentationFlowLogger.Log("PRESENTATION_GUARD_EVALUATED", reqId, _autoStartCoordinator.CurrentSessionGeneration,
+                    trigger: trigger.ToString(), elapsedMs: ActiveElapsedMs, detail: $"EarlyReturn=AutoBlocked | {FormatFlowStateSnapshot()}");
                 return;
             }
 
@@ -541,6 +591,8 @@ public sealed partial class MainViewModel
 
                 if (dev is null)
                 {
+                    PresentationFlowLogger.Log("PRESENTATION_FAILED", reqId, _autoStartCoordinator.CurrentSessionGeneration,
+                        trigger: trigger.ToString(), elapsedMs: ActiveElapsedMs, detail: "EarlyReturn=NoUsbDevice");
                     if (isManual) SetAutoStartFeedback(null, "Chưa phát hiện máy tính bảng USB.");
                     return;
                 }
@@ -548,6 +600,8 @@ public sealed partial class MainViewModel
                 if (dev.IsUnauthorized)
                 {
                     string msg = "Chờ xác nhận quyền USB Debugging trên máy tính bảng.";
+                    PresentationFlowLogger.Log("PRESENTATION_FAILED", reqId, _autoStartCoordinator.CurrentSessionGeneration,
+                        trigger: trigger.ToString(), elapsedMs: ActiveElapsedMs, detail: "EarlyReturn=DeviceUnauthorized");
                     SetAutoStartFeedback(null, msg);
                     EmitUserNotification("WiredScreen", msg, isWarning: true);
                     return;
@@ -555,6 +609,8 @@ public sealed partial class MainViewModel
 
                 if (!isManual && !IsDeviceTrusted(dev.Serial))
                 {
+                    PresentationFlowLogger.Log("AUTOSTART_BLOCKED", reqId, _autoStartCoordinator.CurrentSessionGeneration,
+                        trigger: trigger.ToString(), elapsedMs: ActiveElapsedMs, detail: "EarlyReturn=UntrustedDevice");
                     AppendLog("[Presentation] Phát hiện thiết bị chưa tin cậy — chờ người dùng xác nhận.");
                     EmitUserNotification("WiredScreen", $"Phát hiện {dev.Model}. Hãy xác nhận tin cậy để tự động trình chiếu.");
                     return;
@@ -562,26 +618,36 @@ public sealed partial class MainViewModel
 
                 if (!isManual && devCount > 1)
                 {
+                    PresentationFlowLogger.Log("AUTOSTART_BLOCKED", reqId, _autoStartCoordinator.CurrentSessionGeneration,
+                        trigger: trigger.ToString(), elapsedMs: ActiveElapsedMs, detail: $"EarlyReturn=MultipleDevices({devCount})");
                     AppendLog("[Presentation] Phát hiện nhiều thiết bị USB — không tự động chọn.");
                     return;
                 }
 
-                _autoStartCoordinator.BeginNewSession();
+                // Record active device hash BEFORE ConnectAsync so concurrent HandleUsbTopologyEventAsync
+                // never mistakes the same device for a newly plugged-in cable and calls BeginNewSession().
+                string devHash = ComputeDeviceHash(dev.Serial);
+                _lastSeenDeviceHash = devHash;
+
+                long sessGen = _autoStartCoordinator.BeginNewSession();
                 _autoStartCoordinator.RequestPending(oneClick: isManual, DateTimeOffset.UtcNow);
-                ArmAutoStartTimeoutWatcher(_autoStartCoordinator.CurrentSessionGeneration);
+                PresentationFlowLogger.Log("AUTOSTART_PENDING_CREATED", reqId, sessGen,
+                    trigger: trigger.ToString(), elapsedMs: ActiveElapsedMs, detail: $"OneClick={isManual}");
+                ArmAutoStartTimeoutWatcher(sessGen);
                 SetAutoStartFeedback("Đang kết nối máy tính bảng…", null);
 
                 await RunOnUiAsync(async () =>
                 {
                     if (CanConnect()) await ConnectAsync();
+                    else PresentationFlowLogger.Log("PRESENTATION_GUARD_EVALUATED", reqId, sessGen,
+                        trigger: trigger.ToString(), elapsedMs: ActiveElapsedMs, detail: $"CanConnect=False | {FormatFlowStateSnapshot()}");
                 });
 
                 if (AutoLaunchAndroidClient && !_transport.IsClientAuthenticated)
                 {
-                    string hash = ComputeDeviceHash(dev.Serial);
-                    if (!string.Equals(_autoLaunchedDeviceHash, hash, StringComparison.OrdinalIgnoreCase))
+                    if (!string.Equals(_autoLaunchedDeviceHash, devHash, StringComparison.OrdinalIgnoreCase))
                     {
-                        _autoLaunchedDeviceHash = hash;
+                        _autoLaunchedDeviceHash = devHash;
                         bool woke = await _adbClient.WakeClientForAutoConnectAsync(dev.Serial).ConfigureAwait(false);
                         AppendLog(woke
                             ? "[Presentation] Đã gửi yêu cầu mở ứng dụng Android trên máy tính bảng."
@@ -591,23 +657,26 @@ public sealed partial class MainViewModel
             }
             else if (_transport.IsClientAuthenticated && !_streamingCoordinator.IsStreaming)
             {
+                long sessGen = _autoStartCoordinator.CurrentSessionGeneration;
                 if (isManual)
                 {
-                    // Allow immediate restart after manual stop without reconnecting USB.
-                    _autoStartCoordinator.BeginNewSession();
+                    sessGen = _autoStartCoordinator.BeginNewSession();
                     _autoStartCoordinator.RequestPending(oneClick: true, DateTimeOffset.UtcNow);
                 }
                 else
                 {
                     _autoStartCoordinator.RequestPending(oneClick: false, DateTimeOffset.UtcNow);
                 }
-                ArmAutoStartTimeoutWatcher(_autoStartCoordinator.CurrentSessionGeneration);
+                PresentationFlowLogger.Log("AUTOSTART_PENDING_CREATED", reqId, sessGen,
+                    trigger: trigger.ToString(), elapsedMs: ActiveElapsedMs, detail: $"AlreadyConnected=True OneClick={isManual}");
+                ArmAutoStartTimeoutWatcher(sessGen);
             }
 
             EvaluatePendingAutoStart(trigger.ToString());
         }
         catch (Exception ex)
         {
+            PresentationFlowLogger.LogException("PRESENTATION_FAILED", ex, reqId, _autoStartCoordinator.CurrentSessionGeneration);
             SetAutoStartFeedback(null, $"Không thể bắt đầu trình chiếu: {ex.Message}");
             AppendLog($"[Presentation:{trigger}] Lỗi: {ex.Message}");
         }
@@ -654,7 +723,21 @@ public sealed partial class MainViewModel
             {
                 _lastSeenDeviceHash = hash;
                 _manualStopSuppressAutoStart = false;
-                _autoStartCoordinator.BeginNewSession();
+                // TASK 10.3 P0 FIX: NEVER call BeginNewSession() if a manual/pending presentation request
+                // is already active (or transport is already running) — otherwise a concurrent adb track-devices
+                // event wipes _oneClickRequested/_pendingRequested right after Click #1!
+                if (!_autoStartCoordinator.IsPending && !_autoStartCoordinator.IsStartInFlight &&
+                    Volatile.Read(ref _presentationInFlight) == 0 && !isRunning)
+                {
+                    _autoStartCoordinator.BeginNewSession();
+                    PresentationFlowLogger.Log("PRESENTATION_GUARD_EVALUATED", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration,
+                        trigger: "UsbDeviceHashChanged", detail: "BeginNewSession=Executed (no active request)");
+                }
+                else
+                {
+                    PresentationFlowLogger.Log("PRESENTATION_GUARD_EVALUATED", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration,
+                        trigger: "UsbDeviceHashChanged", detail: $"BeginNewSession=Skipped (preserving active request) | {FormatFlowStateSnapshot()}");
+                }
             }
 
             if (!dev.IsAuthorized)

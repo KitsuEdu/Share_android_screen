@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using WiredScreen.Core.Models;
+using WiredScreen.Core.Services;
 using WiredScreen.Display.Smart;
 
 namespace WiredScreen.App.ViewModels;
@@ -397,6 +398,11 @@ public sealed partial class MainViewModel
 
     private async Task ExecutePrimaryActionAsync()
     {
+        int click = Interlocked.Increment(ref _clickSequence);
+        PresentationFlowLogger.Log("PRIMARY_ACTION_INVOKED", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration,
+            trigger: "ManualButton", clickSequence: click, prevState: _uiState.ToString(),
+            detail: $"Label='{PrimaryActionLabel}' | {FormatFlowStateSnapshot()}");
+
         switch (_uiState)
         {
             case AppUiState.DeviceDetected:

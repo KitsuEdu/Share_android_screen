@@ -1,5 +1,20 @@
 # CHANGELOG — WiredScreen
 
+## [0.10.3] — 2026-12-19 (Task 10.3 — P0 Fix: One-Click Presentation)
+
+### Đã sửa (Fixed)
+- **P0 — Một lần nhấn `"Bắt đầu trình chiếu"` không còn bị dừng ở `Đã kết nối qua USB`**:
+  - Sửa lỗi `AdbReverseLoopbackTransport.StartSessionAsync()` gọi `DisconnectAsync("Restarting session")` phát ra `ConnectionState.Disconnected` làm `MainViewModel.ApplyTransportState` gọi `ClearAutoStartOnDisconnect()` xóa mất `Pending=True, OneClick=True` của Click #1 sau `9 ms`. Thêm cờ `_isStartingSession` trong `ConnectAsync()`.
+  - Bảo vệ `HandleUsbTopologyEventAsync` không gọi `BeginNewSession()` khi đã có yêu cầu trình chiếu đang hoạt động và lưu `_lastSeenDeviceHash` trước `ConnectAsync()`.
+
+### Đã thêm (Added)
+- `PresentationFlowLogger` ghi `%LOCALAPPDATA%\WiredScreen\diagnostics\presentation-flow.log` (giới hạn `512 KB`, không ghi dữ liệu nhạy cảm hay log từng frame).
+
+### Đã kiểm thử (Tests)
+- Windows `Debug` & `Release`: `0 Warning, 0 Error` (`v0.10.3`).
+- xUnit `Release` (toàn bộ, không skip): **`122/122 PASS` (`0 Failed, 0 Skipped, 21 s`)**.
+- **UI Automation thật (5 chu kỳ cold-launch liên tiếp, `AutoPresentOnUsb=false`)**: **5/5 PASS** với `Clicks=1 Reqs=1 Starts=1 Stream=True Sent=True Dec=True Stage16=True Input=True` (`2946–6394 ms`).
+
 ## [0.10.2] — 2026-12-19 (Task 10.2 — Unified Connection & Streaming Experience)
 
 ### Đã thay đổi (Changed)
