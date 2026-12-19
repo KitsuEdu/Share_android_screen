@@ -4,6 +4,23 @@ Mọi thay đổi đáng chú ý của dự án **WiredScreen** được ghi nh�
 
 ---
 
+## [0.8.0] — 2026-12-19 (Task 08 — Smart Display & Dummy Plug Management)
+
+### Đã thêm (Added)
+- **Hệ thống Quản lý Màn hình Thông minh (`WiredScreen.Display.Smart`)**:
+  - `IDisplayConfigurationBackend` + `WindowsDisplayConfigurationBackend`: Sử dụng API chính thức Windows CCD (`QueryDisplayConfig(QDC_ALL_PATHS)`, `DisplayConfigGetDeviceInfo`, `EnumDisplaySettingsEx`, `GetDpiForMonitor`) đọc cả màn hình `Active` lẫn `Inactive Connected` (kèm EDID, connector, vị trí âm, DPI, danh sách modes).
+  - `DisplayIdentityService` + hộp thoại `SmartDisplayBindingWindow`: Cho phép người dùng liên kết đúng DisplayPort/HDMI Dummy Plug (chặn liên kết Primary Monitor), phân loại đa mức tin cậy (`ExactMatch / HighConfidence / Ambiguous / NotFound`), chống chọn bừa khi trùng EDID/path và hỗ trợ đổi cổng GPU.
+  - `DeviceProfileStore`: Ghi nhớ cấu hình riêng từng tablet theo `Model + SHA-256 serial hash` (mẫu mặc định riêng cho Galaxy Tab S9 FE & Galaxy Tab A9, không ghi đè tùy chỉnh người dùng, hỗ trợ chọn mode gần nhất khi Dummy Plug không hỗ trợ).
+  - `SmartSnapshotAndRecoveryService`: Lưu atomic 3 slot snapshot (`PreSession`, `PreferredWorkspace`, `NormalWorkspace`) kèm mã băm SHA-256, `MachineFingerprint` và `CrashRecoveryMarker` xác minh `PID + StartTimeUtcTicks`.
+  - `SmartDisplayLifecycleManager`: State machine an toàn hỗ trợ `Dry Run (SDC_VALIDATE)`, Diff Preview, `SDC_APPLY` tạm thời trong phiên (không `SDC_SAVE_TO_DATABASE`), xác minh hậu kích hoạt + tự động rollback, chính sách dừng (`RestorePreSession` / `DisableDummyPlug` / `KeepAlwaysActive`) và Grace Period `15s` khi mất kết nối USB.
+- **Tài liệu mới**: `docs/DISPLAY_MANAGEMENT.md`, `docs/DISPLAY_RECOVERY.md`, `docs/DEVICE_PROFILES.md`.
+- **Kiểm thử tự động**: Thêm `Task08SmartDisplayTests` bao phủ toàn bộ 30 kịch bản (`91/91` xUnit PASS).
+
+### Đã thay đổi (Changed)
+- **Dọn gọn UI (Phase 09)**: Ẩn hoàn toàn khu vực kiểm tra legacy Virtual Display Driver `26.12.3` khỏi giao diện chính và ngừng chạy xác minh driver khi khởi động; thay bằng bảng **QUẢN LÝ MÀN HÌNH** (mặc định **Quản lý tự động = OFF**).
+
+---
+
 ## [0.7.0] — 2026-12-19 (Task 07 — Image Quality & Text Clarity Optimization: Native Tablet 1:1, Clamped Bicubic, H.264 High Profile BT.709 & Resolution Diagnostics)
 
 ### Đã thêm (Added)

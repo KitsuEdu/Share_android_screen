@@ -1,8 +1,8 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
 **Cập nhật lần cuối**: `2026-12-19`  
-**Phiên bản hiện tại**: `v0.7.0` (Xây dựng trên mốc người dùng đã nghiệm thu `v0.6.3` @ commit `584d428`, tag an toàn `v0.6.3-pre-task07-checkpoint`)  
-**Task vừa hoàn thành**: **TASK 07 — Image Quality & Text Clarity Optimization (`v0.7.0`)** (**HOÀN TẤT KỸ THUẬT — `62/62` xUNIT PASS + WINDOWS/ANDROID BUILD `0 ERROR` + H.264 `High@L5.1` BT.709 + PIXEL-PERFECT `2304x1440` `60.0 FPS` & `2560x1600` `60.9 FPS` LIVE BENCHMARK + TOUCH REGRESSION `0.0 px` ERROR — CHỜ NGƯỜI DÙNG TRỰC TIẾP SO SÁNH ĐỘ NÉT**)
+**Phiên bản hiện tại**: `v0.8.0` (Xây dựng trên mốc `v0.7.0` @ commit `e3964d7`, tag an toàn `v0.7.0-pre-task08-checkpoint`)  
+**Task vừa hoàn thành**: **TASK 08 — Smart Display & Dummy Plug Management (`v0.8.0`)** (**HOÀN TẤT TRIỂN KHAI & DRY RUN — `91/91` xUNIT PASS + WINDOWS DEBUG/RELEASE `0 ERROR` + READ-ONLY `SDC_VALIDATE` PASSED TRÊN 3 MÀN HÌNH THẬT — CHỜ NGƯỜI DÙNG LIÊN KẾT DUMMY PLUG & NGHIỆM THU**)
 
 ---
 
@@ -74,11 +74,18 @@
     - Tạo cửa sổ kiểm thử chủ động (Segoe UI tiếng Việt `8..20px`, đường `1px` ngang/dọc, bàn cờ `1x1` & `2x2` pixel, UI mô phỏng Figma, cuộn văn bản).
     - Đo thực tế qua USB tới Galaxy Tab S9 FE (`SM-X510`) trên RTX 4060: **C (`2304x1440@60, 30 Mbps, 1:1`) đạt `60.0 FPS` Rendered (`Encode 8.69 ms`)**, **D (`2560x1600@60, 35 Mbps`) đạt `60.9 FPS`**, **`2560x1600 -> 2304x1440` Bicubic `25 Mbps` đạt `60.8 FPS`**, `Adaptive FPS` trên Dummy Plug tĩnh đạt `0.3–0.5% CPU` (`FirstAck = 434–665 ms`), và hồi quy `Direct Touch` sau đổi độ phân giải đạt **`Win32Err = 0`, trúng tâm tuyệt đối `(250.0, 180.0)`**.
 
+- [x] **Task 08 (`v0.8.0`) — Quản lý Màn hình Thông minh, Liên kết Dummy Plug & Vòng đời An toàn**:
+  - **Display Discovery (`WindowsDisplayConfigurationBackend`)**: Dùng API chính thức Windows CCD (`QueryDisplayConfig(QDC_ALL_PATHS)`, `DisplayConfigGetDeviceInfo`, `EnumDisplaySettingsEx`, `GetDpiForMonitor`) đọc cả màn hình `Active` lẫn `Inactive Connected` kèm connector, EDID, DPI và toàn bộ modes.
+  - **Dummy Plug Binding (`DisplayIdentityService` + `SmartDisplayBindingWindow`)**: Cho phép người dùng chủ động xác nhận liên kết (chặn liên kết Primary Monitor), phân loại đa mức tin cậy (`ExactMatch / HighConfidence / Ambiguous / NotFound`), chống chọn bừa khi trùng EDID/path và hỗ trợ đổi cổng GPU.
+  - **Device Profile Store (`DeviceProfileStore`)**: Lưu riêng hồ sơ theo từng tablet (`Model + SHA-256 serial hash`), không ghi đè cấu hình đã tùy chỉnh, đề xuất mode gần nhất khi Dummy Plug không hỗ trợ đúng mode và giữ nguyên Host-authoritative security.
+  - **Safe Topology Activation, Snapshot & Crash Recovery (`SmartSnapshotAndRecoveryService` + `SmartDisplayLifecycleManager`)**: Ghi snapshot atomic 3 slot (`PreSession`, `PreferredWorkspace`, `NormalWorkspace`) kèm SHA-256 checksum; kiểm tra `SDC_VALIDATE` trước khi Apply (cờ tạm thời trong phiên, không `SDC_SAVE_TO_DATABASE`); xác minh & rollback tự động; Grace Period `15s` khi rút USB; Crash Recovery Marker kiểm tra `PID + StartTimeUtcTicks`.
+  - **UI Cleanup (Phase 09)**: Ẩn hoàn toàn khu vực kiểm tra legacy Virtual Display Driver 26.12.3 khỏi giao diện chính và ngừng chạy VDD verification khi khởi động; thay bằng bảng **QUẢN LÝ MÀN HÌNH** (`Liên kết màn hình`, `Hủy liên kết`, `Lưu cấu hình`, `Xem trước thay đổi`, `Quản lý tự động`, `Khôi phục màn hình`, `Mở Display Settings`).
+
 ---
 
 ## 2. Trạng thái Nghiệm thu & Hạng mục Chờ Kiểm chứng Tiếp theo
 
-- **Nghiệm thu Trực quan Độ nét Hình ảnh & Văn bản của Người dùng cho Task 07 (`v0.7.0`)** (đặc biệt khi đặt Dummy Plug ở `2304x1440` hoặc `2560x1600 @ Scale 200%` với chế độ `Native Tablet`): **`PENDING USER VERIFICATION`**.
+- **Liên kết Dummy Plug & Nghiệm thu Bật/Tắt Tự động Thực tế cho Task 08 (`v0.8.0`)**: **`PENDING USER VERIFICATION`** (chế độ `Quản lý tự động` mặc định `OFF`, chưa tự Apply lên phần cứng thật).
 - **Samsung Galaxy Tab A9 (`1340 x 800 @ 60 Hz`, USB 2.0)**: **`NOT YET VERIFIED / PENDING HARDWARE`** (hiện đang cắm Galaxy Tab S9 FE `SM-X510`).
 - **Tối ưu `GPU Zero-Readback` (`ID3D11VideoProcessor` chia sẻ trực tiếp với Async Hardware MFT)**: **`PENDING FIX`** (đang tắt an toàn qua feature flag `EnableExperimentalGpuZeroReadback = false`).
 - **Đo Độ trễ Kính-tới-Kính Tuyệt đối (End-to-End Glass-to-Glass Camera Test)**: **`NOT MEASURED`**.

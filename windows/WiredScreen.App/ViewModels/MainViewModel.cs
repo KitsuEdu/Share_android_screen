@@ -14,6 +14,7 @@ using WiredScreen.Core.Models;
 using WiredScreen.Core.Protocol;
 using WiredScreen.Core.Services;
 using WiredScreen.Display;
+using WiredScreen.Display.Smart;
 using WiredScreen.Encoder;
 using WiredScreen.Encoder.Streaming;
 using WiredScreen.Input;
@@ -25,6 +26,8 @@ namespace WiredScreen.App.ViewModels;
 public sealed record FpsOption(string DisplayName, int Fps);
 public sealed record BitrateOption(string DisplayName, int BitrateBps);
 public sealed record InputModeOption(string DisplayName, RemoteInputMode Mode);
+public sealed record DisplayStopPolicyOption(string DisplayName, DisplayStopPolicy Policy);
+public sealed record DisplayPositionOption(string DisplayName, DisplayPositionPreset Preset);
 
 public sealed class RelayCommand : ICommand
 {
@@ -79,9 +82,23 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private readonly AdbReverseLoopbackTransport _transport;
     private readonly IPerformanceMonitor _perfMonitor;
     private readonly DisplaySourceCatalog _displayCatalog;
+    private readonly IDisplayConfigurationBackend _displayBackend;
+    private readonly DisplayIdentityService _displayIdentityService;
+    private readonly DeviceProfileStore _deviceProfileStore;
+    private readonly SmartSnapshotAndRecoveryService _smartSnapshotService;
+    private readonly SmartDisplayLifecycleManager _displayLifecycle;
     private readonly VideoStreamingCoordinator _streamingCoordinator;
     private readonly InputController _inputController;
     private readonly Queue<string> _logRing = new(MaxLogLines);
+
+    private TabletProfile? _activeTabletProfile;
+    private DisplayStopPolicyOption _selectedDisplayStopPolicy;
+    private DisplayPositionOption _selectedDisplayPosition;
+    private bool _isAutoManageDisplayEnabled;
+    private bool _suppressSmartDisplayFeedback;
+    private string _smartDisplayBadgeText = "Chưa liên kết";
+    private string _smartDisplayDetailsText = "Nhấn 'Liên kết màn hình' để chọn đúng DisplayPort Dummy Plug.";
+    private string _tabletProfileSummaryText = "Hồ sơ thiết bị: Chưa kết nối tablet";
 
     private SyntheticTestWindow? _testWindow;
     private ImageQualityTestWindow? _imageQualityTestWindow;
@@ -217,6 +234,24 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         new("Bàn di chuột", RemoteInputMode.Trackpad)
     ];
 
+    public ObservableCollection<DisplayStopPolicyOption> DisplayStopPolicyOptions { get; } =
+    [
+        new("Khôi phục trước phiên (Mặc định)", DisplayStopPolicy.RestorePreSession),
+        new("Tắt riêng Dummy Plug", DisplayStopPolicy.DisableDummyPlug),
+        new("Giữ màn hình luôn hoạt động", DisplayStopPolicy.KeepAlwaysActive)
+    ];
+
+    public ObservableCollection<DisplayPositionOption> DisplayPositionOptions { get; } =
+    [
+        new("Ghi nhớ vị trí hiện tại", DisplayPositionPreset.RememberCurrent),
+        new("Phía dưới (Căn giữa)", DisplayPositionPreset.CenteredBelowReference),
+        new("Phía dưới", DisplayPositionPreset.BelowReference),
+        new("Bên phải", DisplayPositionPreset.RightOfReference),
+        new("Bên trái", DisplayPositionPreset.LeftOfReference),
+        new("Phía trên (Căn giữa)", DisplayPositionPreset.CenteredAboveReference),
+        new("Phía trên", DisplayPositionPreset.AboveReference)
+    ];
+
     public RelayCommand SelectViewOnlyModeCommand { get; }
     public RelayCommand SelectDirectTouchModeCommand { get; }
     public RelayCommand SelectTrackpadModeCommand { get; }
@@ -231,6 +266,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     public RelayCommand StopStreamingCommand { get; }
     public RelayCommand DiagnosticsCommand { get; }
     public RelayCommand PingTestCommand { get; }
+    public RelayCommand BindDisplayCommand { get; }
+    public RelayCommand UnbindDisplayCommand { get; }
+    public RelayCommand SavePreferredWorkspaceCommand { get; }
+    public RelayCommand PreviewDisplayChangesCommand { get; }
+    public RelayCommand RecoverDisplayCommand { get; }
+    public RelayCommand OpenWindowsDisplaySettingsCommand { get; }
     public RelayCommand VerifyVddPackageCommand { get; }
     public RelayCommand SaveDisplaySnapshotCommand { get; }
     public RelayCommand DryRunDisplayRecoveryCommand { get; }
@@ -248,6 +289,14 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         _transport = new AdbReverseLoopbackTransport(_adbClient);
         _perfMonitor = new PerformanceMonitor();
         _displayCatalog = new DisplaySourceCatalog();
+        _displayBackend = new WindowsDisplayConfigurationBackend();
+        _displayIdentityService = new DisplayIdentityService();
+        _deviceProfileStore = new DeviceProfileStore();
+        _smartSnapshotService = new SmartSnapshotAndRecoveryService();
+        _displayLifecycle = new SmartDisplayLifecycleManager(_displayBackend, _displayIdentityService, _smartSnapshotService);
+        _displayLifecycle.LogEmitted += (_, msg) => AppendLog(msg);
+        _selectedDisplayStopPolicy = DisplayStopPolicyOptions[0];
+        _selectedDisplayPosition = DisplayPositionOptions[0];
         _streamingCoordinator = new VideoStreamingCoordinator(_transport, _perfMonitor);
         _inputController = new InputController(_transport);
 
@@ -277,6 +326,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                 TabletNameText = $"{remoteInfo.Manufacturer} {remoteInfo.DeviceName}".Trim();
                 TabletResolutionText = $"{remoteInfo.ScreenWidth} x {remoteInfo.ScreenHeight} @ {remoteInfo.RefreshRateHz:0.#} Hz ({remoteInfo.DensityDpi} dpi)";
                 AutoSelectRecommendedProfileIfNotManual(remoteInfo.DeviceName, remoteInfo.ScreenWidth, remoteInfo.ScreenHeight);
+                LoadOrCreateTabletProfileForDevice(remoteInfo.DeviceName, SelectedDevice?.Serial, remoteInfo.ScreenWidth, remoteInfo.ScreenHeight, remoteInfo.RefreshRateHz);
                 RefreshImageQualityDiagnosticsText();
             });
         };
@@ -384,6 +434,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         StopStreamingCommand = new RelayCommand(StopStreamingUserAsync, () => _streamingCoordinator.IsStreaming && !IsBusy);
         DiagnosticsCommand = new RelayCommand(RunDiagnosticsAndBenchmarkAsync, () => !IsBusy && !_streamingCoordinator.IsStreaming);
         PingTestCommand = new RelayCommand(RunQuickPingAsync, () => _transport.IsClientAuthenticated && !IsBusy);
+        BindDisplayCommand = new RelayCommand(BindDisplayAsync, () => !IsBusy);
+        UnbindDisplayCommand = new RelayCommand(UnbindDisplayAsync, () => !IsBusy && _displayIdentityService.LoadBinding() is not null);
+        SavePreferredWorkspaceCommand = new RelayCommand(SavePreferredWorkspaceAsync, () => !IsBusy);
+        PreviewDisplayChangesCommand = new RelayCommand(PreviewDisplayChangesAsync, () => !IsBusy);
+        RecoverDisplayCommand = new RelayCommand(RecoverDisplayAsync, () => !IsBusy);
+        OpenWindowsDisplaySettingsCommand = new RelayCommand(OpenWindowsDisplaySettingsAsync, () => !IsBusy);
         VerifyVddPackageCommand = new RelayCommand(RunVddVerificationAsync, () => !IsBusy);
         SaveDisplaySnapshotCommand = new RelayCommand(SaveBaselineDisplaySnapshotAsync, () => !IsBusy);
         DryRunDisplayRecoveryCommand = new RelayCommand(RunDryRunDisplayRecoveryAsync, () => !IsBusy);
@@ -412,7 +468,14 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     {
         RunOnUi(async () =>
         {
-            AppendLog("Phát hiện thay đổi cấu hình màn hình Windows (WM_DISPLAYCHANGE). Đang làm mới biên màn hình và đồng bộ tọa độ...");
+            if (_displayLifecycle.IsLikelySelfTriggeredDisplayChange())
+            {
+                AppendLog("Nhận WM_DISPLAYCHANGE do chính WiredScreen vừa cập nhật Dummy Plug — đang đồng bộ lại nguồn DXGI và tọa độ...");
+            }
+            else
+            {
+                AppendLog("Phát hiện thay đổi cấu hình màn hình Windows từ bên ngoài (WM_DISPLAYCHANGE). Đang làm mới biên màn hình và đồng bộ tọa độ...");
+            }
             RefreshDisplaySources();
 
             if (_streamingCoordinator.IsStreaming &&
@@ -773,6 +836,104 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     public string VirtualDriverStatusText { get => _virtualDriverStatusText; private set { _virtualDriverStatusText = value; OnPropertyChanged(); } }
     public string Level5ReadinessBadgeText { get => _level5ReadinessBadgeText; private set { _level5ReadinessBadgeText = value; OnPropertyChanged(); } }
     public string Level5DetailsText { get => _level5DetailsText; private set { _level5DetailsText = value; OnPropertyChanged(); } }
+    public string SmartDisplayBadgeText { get => _smartDisplayBadgeText; private set { _smartDisplayBadgeText = value; OnPropertyChanged(); } }
+    public string SmartDisplayDetailsText { get => _smartDisplayDetailsText; private set { _smartDisplayDetailsText = value; OnPropertyChanged(); } }
+    public string TabletProfileSummaryText { get => _tabletProfileSummaryText; private set { _tabletProfileSummaryText = value; OnPropertyChanged(); } }
+
+    public bool IsAutoManageDisplayEnabled
+    {
+        get => _isAutoManageDisplayEnabled;
+        set
+        {
+            if (_isAutoManageDisplayEnabled == value) return;
+            if (_suppressSmartDisplayFeedback)
+            {
+                _isAutoManageDisplayEnabled = value;
+                OnPropertyChanged();
+                return;
+            }
+
+            if (value)
+            {
+                DisplayIdentityBinding? binding = _displayIdentityService.LoadBinding();
+                if (binding is null)
+                {
+                    AppendLog("[Quản lý màn hình] Chưa thể bật 'Quản lý tự động': hãy nhấn 'Liên kết màn hình' để xác nhận đúng Dummy Plug trước.");
+                    OnPropertyChanged();
+                    return;
+                }
+
+                SmartDisplaySnapshot? snap = _smartSnapshotService.LoadSnapshot(DisplaySnapshotKind.PreSession)
+                    ?? _smartSnapshotService.LoadSnapshot(DisplaySnapshotKind.NormalWorkspace);
+                if (snap is null || !_smartSnapshotService.ValidateSnapshot(snap, out _))
+                {
+                    var freshSnap = _displayBackend.CaptureSnapshot(DisplaySnapshotKind.NormalWorkspace, _smartSnapshotService.MachineFingerprint);
+                    if (!_smartSnapshotService.TrySaveSnapshotAtomic(freshSnap, out _, out string snapMsg))
+                    {
+                        AppendLog($"[Quản lý màn hình] Chưa thể bật 'Quản lý tự động': {snapMsg}");
+                        OnPropertyChanged();
+                        return;
+                    }
+                    AppendLog($"[Quản lý màn hình] {snapMsg}");
+                }
+
+                DisplayActivationPlan val = _displayLifecycle.BuildActivationPlan(enableTarget: true, _activeTabletProfile, _selectedDisplayPosition.Preset);
+                if (!val.ValidationPassed)
+                {
+                    AppendLog($"[Quản lý màn hình] Validation thất bại — chưa thể bật 'Quản lý tự động': {val.Summary}");
+                    OnPropertyChanged();
+                    return;
+                }
+            }
+
+            _isAutoManageDisplayEnabled = value;
+            OnPropertyChanged();
+            PersistActiveTabletProfileDisplayPrefs();
+            AppendLog(value
+                ? "[Quản lý màn hình] Đã BẬT 'Quản lý tự động' cho Dummy Plug đã liên kết (chỉ áp dụng khi Start/Stop Streaming)."
+                : "[Quản lý màn hình] Đã TẮT 'Quản lý tự động' — WiredScreen sẽ giữ nguyên cấu hình màn hình Windows.");
+        }
+    }
+
+    public DisplayStopPolicyOption SelectedDisplayStopPolicy
+    {
+        get => _selectedDisplayStopPolicy;
+        set
+        {
+            if (Equals(_selectedDisplayStopPolicy, value) || value is null) return;
+            if (!_suppressSmartDisplayFeedback && value.Policy == DisplayStopPolicy.DisableDummyPlug)
+            {
+                var confirm = MessageBox.Show(
+                    "Chính sách 'Tắt riêng Dummy Plug' sẽ ngắt màn hình Dummy Plug khỏi desktop Windows sau mỗi lần dừng phát hình (kể cả nếu nó đang bật trước khi mở app).\n\n" +
+                    "Màn hình chính và màn hình phụ vật lý còn lại tuyệt đối KHÔNG bị ảnh hưởng.\n\nBạn có xác nhận dùng chính sách này?",
+                    "Xác nhận chính sách tắt Dummy Plug",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning);
+                if (confirm != MessageBoxResult.Yes)
+                {
+                    OnPropertyChanged();
+                    return;
+                }
+            }
+
+            _selectedDisplayStopPolicy = value;
+            OnPropertyChanged();
+            PersistActiveTabletProfileDisplayPrefs(disableConfirmed: value.Policy == DisplayStopPolicy.DisableDummyPlug);
+        }
+    }
+
+    public DisplayPositionOption SelectedDisplayPosition
+    {
+        get => _selectedDisplayPosition;
+        set
+        {
+            if (Equals(_selectedDisplayPosition, value) || value is null) return;
+            _selectedDisplayPosition = value;
+            OnPropertyChanged();
+            PersistActiveTabletProfileDisplayPrefs();
+        }
+    }
+
     public string LogText { get => _logText; private set { _logText = value; OnPropertyChanged(); } }
 
     public async Task InitializeAsync(bool autoConnectUsb = false)
@@ -783,8 +944,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         string buildStamp = File.Exists(exePath)
             ? File.GetLastWriteTime(exePath).ToString("yyyy-MM-dd HH:mm:ss")
             : "N/A";
-        string asmVer = typeof(MainViewModel).Assembly.GetName().Version?.ToString() ?? "0.7.0.0";
-        AppendLog($"Khởi động WiredScreen Host v0.7.0 (Asm={asmVer}, Built={buildStamp}, PID={Environment.ProcessId}, Exe='{Path.GetFileName(exePath)}' tại '{Path.GetDirectoryName(exePath)}')...");
+        string asmVer = typeof(MainViewModel).Assembly.GetName().Version?.ToString() ?? "0.8.0.0";
+        AppendLog($"Khởi động WiredScreen Host v0.8.0 (Asm={asmVer}, Built={buildStamp}, PID={Environment.ProcessId}, Exe='{Path.GetFileName(exePath)}' tại '{Path.GetDirectoryName(exePath)}')...");
+
+        // Kiểm tra recovery marker còn sót từ phiên bị crash bất thường trước đó (Phase 08 — không tự ghi đè)
+        CrashRecoveryMarker? pendingMarker = _smartSnapshotService.LoadPendingCrashRecoveryMarker();
+        if (pendingMarker is not null && !SmartSnapshotAndRecoveryService.IsMarkerProcessStillAlive(pendingMarker))
+        {
+            AppendLog($"[CẢNH BÁO KHÔI PHỤC] Phát hiện phiên trước kết thúc bất thường khi đang quản lý màn hình ({pendingMarker.Reason}). Nhấn 'Khôi phục màn hình' để kiểm tra an toàn (Dry Run / Restore).");
+        }
 
         try
         {
@@ -880,17 +1048,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
             DisplaySources.Add(s);
         }
 
-        VirtualDriverStatus vdd = _displayCatalog.VirtualProvider.InspectDriverStatus();
-        VirtualDriverStatusText = vdd.VerificationStatus;
-        Level5ReadinessBadgeText = vdd.ReadinessStateDisplayText;
-        if (vdd.UnmetConditions is { Count: > 0 })
-        {
-            Level5DetailsText = $"Phiên bản khóa {vdd.PinnedVersion} | Xác minh gói: {vdd.PackageVerification} | Điều kiện chưa đạt ({vdd.UnmetConditions.Count}): {string.Join(" ; ", vdd.UnmetConditions)}";
-        }
-        else
-        {
-            Level5DetailsText = $"Phiên bản khóa {vdd.PinnedVersion} | Xác minh gói: {vdd.PackageVerification} | Đã đáp ứng đủ điều kiện tạo màn hình thứ 3 (1340x800@60Hz).";
-        }
+        // Task 08 (Phase 09): KHÔNG chạy kiểm tra legacy Virtual Display Driver 26.12.3 trên giao diện chính khi khởi động.
+        RefreshSmartDisplayStatus();
 
         // Đặt Màn hình chính Windows (Level 3 — xác định động qua hệ thống IsPrimary) làm nguồn chọn mặc định.
         // Tuyệt đối không tự động bắt đầu capture cho tới khi người dùng nhấn Start Streaming.
@@ -1077,6 +1236,34 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         try
         {
             DisplaySourceDescriptor chosenSource = SelectedDisplaySource;
+
+            // Task 08 (Phase 06): Nếu người dùng đã CHỦ ĐỘNG bật 'Quản lý tự động', kích hoạt Dummy Plug an toàn trước khi khởi tạo DXGI capture.
+            bool activatedDisplayThisCall = false;
+            if (_activeTabletProfile is { Lifecycle.AutoManageDisplay: true } autoProfile &&
+                chosenSource.Kind is DisplaySourceKind.PhysicalMonitor or DisplaySourceKind.VirtualDisplay)
+            {
+                DisplayTopologyOpResult actRes = await _displayLifecycle.ActivateForStreamingAsync(autoProfile);
+                AppendLog($"[Display Lifecycle] {actRes.StatusCode}: {actRes.Message}");
+                if (!actRes.Succeeded)
+                {
+                    CurrentState = ConnectionState.Error;
+                    StreamStatusText = $"Không thể kích hoạt màn hình mở rộng: {actRes.Message}";
+                    return;
+                }
+                activatedDisplayThisCall = _displayLifecycle.DidModifyTopologyInCurrentSession;
+                if (activatedDisplayThisCall)
+                {
+                    await Task.Delay(350);
+                    RefreshDisplaySources();
+                    var boundMatch = _displayLifecycle.ResolveBoundDisplay(out _);
+                    if (boundMatch.MatchedDisplay is { } activeDummy && !string.IsNullOrWhiteSpace(activeDummy.GdiDeviceName))
+                    {
+                        chosenSource = DisplaySources.FirstOrDefault(s =>
+                            string.Equals(s.DeviceName, activeDummy.GdiDeviceName, StringComparison.OrdinalIgnoreCase)) ?? chosenSource;
+                    }
+                }
+            }
+
             if (chosenSource.Kind == DisplaySourceKind.SyntheticTestWindow)
             {
                 nint hwnd = EnsureTestWindowVisible();
@@ -1182,6 +1369,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
         catch (Exception ex)
         {
+            if (_displayLifecycle.DidModifyTopologyInCurrentSession)
+            {
+                var rb = await _displayLifecycle.NotifyStreamingStartupFailedAsync();
+                AppendLog($"[Display Rollback] {rb.StatusCode}: {rb.Message}");
+            }
             CrashDiagnosticsService.RecordException("StartStreamingAsync", ex);
             CurrentState = ConnectionState.Error;
             StreamStatusText = $"Không thể bắt đầu phát hình: {ex.Message}";
@@ -1309,6 +1501,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         try
         {
             await _streamingCoordinator.StopStreamingAsync("Người dùng nhấn Dừng phát hình");
+            if (_activeTabletProfile is { Lifecycle.AutoManageDisplay: true } autoProfile)
+            {
+                var stopRes = await _displayLifecycle.HandleStopStreamingAsync(autoProfile.Lifecycle);
+                AppendLog($"[Display Lifecycle] {stopRes.StatusCode}: {stopRes.Message}");
+                RefreshSmartDisplayStatus();
+            }
         }
         finally
         {
@@ -1324,6 +1522,13 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
             if (_streamingCoordinator.IsStreaming)
             {
                 await _streamingCoordinator.StopStreamingAsync("Ngắt kết nối phiên USB");
+            }
+
+            if (_activeTabletProfile is { Lifecycle.AutoManageDisplay: true } autoProfile)
+            {
+                var stopRes = await _displayLifecycle.HandleStopStreamingAsync(autoProfile.Lifecycle);
+                AppendLog($"[Display Lifecycle] {stopRes.StatusCode}: {stopRes.Message}");
+                RefreshSmartDisplayStatus();
             }
 
             await _transport.DisconnectAsync("Người dùng ngắt kết nối từ Windows Host");
@@ -1404,6 +1609,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
         if (state == ConnectionState.Connected)
         {
+            _displayLifecycle.HandleUsbReconnected();
             UsbTransportStatusText = $"Đã kết nối bảo mật (127.0.0.1:{_transport.BoundLoopbackPort} | Reconnect: {_transport.ReconnectCount})";
         }
         else if (state == ConnectionState.WaitingForClient)
@@ -1416,6 +1622,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
         else if (state == ConnectionState.Reconnecting)
         {
+            if (_activeTabletProfile is not null)
+            {
+                _displayLifecycle.HandleUsbDisconnected(_activeTabletProfile.Lifecycle);
+            }
             UsbTransportStatusText = "Tạm mất kết nối TCP — Đang chờ Android tự động kết nối lại...";
         }
         else if (state == ConnectionState.Disconnected)
@@ -1550,6 +1760,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         StopStreamingCommand.RaiseCanExecuteChanged();
         DiagnosticsCommand.RaiseCanExecuteChanged();
         PingTestCommand.RaiseCanExecuteChanged();
+        BindDisplayCommand.RaiseCanExecuteChanged();
+        UnbindDisplayCommand.RaiseCanExecuteChanged();
+        SavePreferredWorkspaceCommand.RaiseCanExecuteChanged();
+        PreviewDisplayChangesCommand.RaiseCanExecuteChanged();
+        RecoverDisplayCommand.RaiseCanExecuteChanged();
+        OpenWindowsDisplaySettingsCommand.RaiseCanExecuteChanged();
         VerifyVddPackageCommand.RaiseCanExecuteChanged();
         SaveDisplaySnapshotCommand.RaiseCanExecuteChanged();
         DryRunDisplayRecoveryCommand.RaiseCanExecuteChanged();
@@ -1641,6 +1857,215 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null)
         => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
 
+    private void RefreshSmartDisplayStatus()
+    {
+        DisplayIdentityMatchResult match = _displayLifecycle.ResolveBoundDisplay(out IReadOnlyList<ManagedDisplayInfo> allDisplays);
+        int activeCount = allDisplays.Count(d => d.ConnectionState == DisplayConnectionState.Active);
+        int inactiveCount = allDisplays.Count(d => d.ConnectionState == DisplayConnectionState.InactiveConnected);
+
+        if (match.Confidence == DisplayMatchConfidence.ExactMatch && match.MatchedDisplay is { } exact)
+        {
+            SmartDisplayBadgeText = $"EXACT MATCH ({exact.ShortGdiName})";
+            SmartDisplayDetailsText = $"{exact.FriendlyName} | {exact.ConnectorTypeName} | {exact.EffectiveResolutionText} | Vị trí ({exact.PositionX},{exact.PositionY}) | {exact.StateLabelVi}";
+        }
+        else if (match.Confidence == DisplayMatchConfidence.HighConfidence && match.MatchedDisplay is { } high)
+        {
+            SmartDisplayBadgeText = $"HIGH CONFIDENCE ({high.ShortGdiName})";
+            SmartDisplayDetailsText = $"{high.FriendlyName} | {high.ConnectorTypeName} | {high.EffectiveResolutionText} | {match.Reason}";
+        }
+        else if (match.Confidence == DisplayMatchConfidence.Ambiguous)
+        {
+            SmartDisplayBadgeText = "AMBIGUOUS — Cần xác nhận";
+            SmartDisplayDetailsText = match.Reason;
+        }
+        else
+        {
+            SmartDisplayBadgeText = _displayIdentityService.LoadBinding() is null
+                ? "Chưa liên kết"
+                : "NOT FOUND";
+            SmartDisplayDetailsText = $"Phát hiện {activeCount} active, {inactiveCount} inactive connected. {match.Reason}";
+        }
+
+        RefreshCommandStates();
+    }
+
+    private void LoadOrCreateTabletProfileForDevice(string model, string? serial, int width, int height, double refreshHz)
+    {
+        TabletProfile profile = _deviceProfileStore.GetOrCreateProfile(model, serial, width, height, refreshHz);
+        _activeTabletProfile = profile;
+
+        _suppressSmartDisplayFeedback = true;
+        try
+        {
+            _isAutoManageDisplayEnabled = profile.Lifecycle.AutoManageDisplay;
+            OnPropertyChanged(nameof(IsAutoManageDisplayEnabled));
+            var stopOpt = DisplayStopPolicyOptions.FirstOrDefault(o => o.Policy == profile.Lifecycle.StopPolicy);
+            if (stopOpt is not null) { _selectedDisplayStopPolicy = stopOpt; OnPropertyChanged(nameof(SelectedDisplayStopPolicy)); }
+            var posOpt = DisplayPositionOptions.FirstOrDefault(o => o.Preset == profile.Display.PreferredPosition);
+            if (posOpt is not null) { _selectedDisplayPosition = posOpt; OnPropertyChanged(nameof(SelectedDisplayPosition)); }
+        }
+        finally
+        {
+            _suppressSmartDisplayFeedback = false;
+        }
+
+        TabletProfileSummaryText =
+            $"Hồ sơ: {profile.CustomName} (Gốc {profile.NativeWidth}x{profile.NativeHeight}@{profile.NativeRefreshRateHz:0.#}Hz | Ưu tiên {profile.Display.PreferredWindowsWidth}x{profile.Display.PreferredWindowsHeight}, {profile.Streaming.BitrateBps / 1_000_000.0:0.#} Mbps)";
+    }
+
+    private void PersistActiveTabletProfileDisplayPrefs(bool? disableConfirmed = null)
+    {
+        if (_activeTabletProfile is null) return;
+        var updated = _activeTabletProfile with
+        {
+            LinkedDisplayFingerprint = _displayIdentityService.LoadBinding()?.DisplayFingerprintSha256,
+            Display = _activeTabletProfile.Display with { PreferredPosition = _selectedDisplayPosition.Preset },
+            Lifecycle = _activeTabletProfile.Lifecycle with
+            {
+                AutoManageDisplay = _isAutoManageDisplayEnabled,
+                StopPolicy = _selectedDisplayStopPolicy.Policy,
+                DisablePolicyConfirmedByUser = disableConfirmed ?? _activeTabletProfile.Lifecycle.DisablePolicyConfirmedByUser
+            }
+        };
+        _activeTabletProfile = updated;
+        _deviceProfileStore.SaveCustomizedProfile(updated);
+    }
+
+    private Task BindDisplayAsync()
+    {
+        var dialog = new SmartDisplayBindingWindow(() => _displayBackend.QueryAllDisplays());
+        if (Application.Current?.MainWindow is { IsVisible: true } owner)
+        {
+            dialog.Owner = owner;
+        }
+
+        if (dialog.ShowDialog() == true && dialog.SelectedDisplayForBinding is { } chosen)
+        {
+            DisplayIdentityBinding binding = _displayIdentityService.CreateAndSaveBinding(chosen, userConfirmed: true);
+            PersistActiveTabletProfileDisplayPrefs();
+            RefreshSmartDisplayStatus();
+            AppendLog($"[Quản lý màn hình] Đã liên kết thành công '{binding.FriendlyName}' ({binding.ConnectorTypeName}, Fingerprint={DisplayIdentityService.ComputeShortFingerprint(binding.DisplayFingerprintSha256)}).");
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private Task UnbindDisplayAsync()
+    {
+        _displayIdentityService.Unbind();
+        _suppressSmartDisplayFeedback = true;
+        try
+        {
+            _isAutoManageDisplayEnabled = false;
+            OnPropertyChanged(nameof(IsAutoManageDisplayEnabled));
+        }
+        finally
+        {
+            _suppressSmartDisplayFeedback = false;
+        }
+        PersistActiveTabletProfileDisplayPrefs();
+        RefreshSmartDisplayStatus();
+        AppendLog("[Quản lý màn hình] Đã hủy liên kết Dummy Plug và tắt chế độ Quản lý tự động.");
+        return Task.CompletedTask;
+    }
+
+    private Task SavePreferredWorkspaceAsync()
+    {
+        SmartDisplaySnapshot snap = _displayBackend.CaptureSnapshot(DisplaySnapshotKind.PreferredWorkspace, _smartSnapshotService.MachineFingerprint);
+        if (_smartSnapshotService.TrySaveSnapshotAtomic(snap, out string path, out string msg))
+        {
+            AppendLog($"[Quản lý màn hình] {msg} ({Path.GetFileName(path)})");
+        }
+        else
+        {
+            AppendLog($"[Quản lý màn hình] Lỗi lưu cấu hình: {msg}");
+        }
+        return Task.CompletedTask;
+    }
+
+    private Task PreviewDisplayChangesAsync()
+    {
+        DisplayActivationPlan plan = _displayLifecycle.BuildActivationPlan(enableTarget: true, _activeTabletProfile, _selectedDisplayPosition.Preset);
+        var sb = new StringBuilder();
+        sb.AppendLine($"=== XEM TRƯỚC THAY ĐỔI MÀN HÌNH (DRY RUN — SDC_VALIDATE) ===");
+        foreach (DisplayDiffEntry d in plan.Diffs)
+        {
+            sb.AppendLine($"• {d.DisplayLabel}: {d.BeforeSummary} -> {d.AfterSummary}");
+        }
+        sb.AppendLine($"Primary monitor: Không thay đổi");
+        sb.AppendLine(plan.Summary);
+        foreach (string w in plan.Warnings) sb.AppendLine($"[Cảnh báo] {w}");
+        foreach (string e in plan.Errors) sb.AppendLine($"[Lỗi] {e}");
+
+        AppendLog(sb.ToString().TrimEnd());
+        MessageBox.Show(sb.ToString(), "Xem trước thay đổi màn hình (Dry Run)", MessageBoxButton.OK,
+            plan.ValidationPassed ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        return Task.CompletedTask;
+    }
+
+    private Task RecoverDisplayAsync()
+    {
+        CrashRecoveryMarker? marker = _smartSnapshotService.LoadPendingCrashRecoveryMarker();
+        SmartDisplaySnapshot? snap = _smartSnapshotService.LoadSnapshot(DisplaySnapshotKind.PreSession)
+            ?? _smartSnapshotService.LoadSnapshot(DisplaySnapshotKind.NormalWorkspace);
+
+        string valMsg = string.Empty;
+        if (snap is null || !_smartSnapshotService.ValidateSnapshot(snap, out valMsg))
+        {
+            string err = snap is null ? "Chưa có bản snapshot hợp lệ nào được lưu trên máy này." : valMsg;
+            AppendLog($"[Recover Display] {err}");
+            MessageBox.Show(err, "Khôi phục màn hình (Inspect)", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return Task.CompletedTask;
+        }
+
+        IReadOnlyList<ManagedDisplayInfo> current = _displayBackend.QueryAllDisplays();
+        string? targetFp = _displayIdentityService.LoadBinding()?.DisplayFingerprintSha256;
+        var extChanges = SmartSnapshotAndRecoveryService.DetectExternalPhysicalChanges(snap, current, targetFp);
+        string statusInfo = $"Snapshot: {snap.Kind} ({snap.CapturedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss})\n" +
+                            $"Validation: {valMsg}\n" +
+                            $"Recovery Marker đang treo: {(marker is not null ? "CÓ" : "Không")}\n" +
+                            $"Thay đổi màn hình vật lý từ bên ngoài: {(extChanges.Count == 0 ? "Không có" : string.Join("\n- ", extChanges))}\n\n" +
+                            $"Nhấn 'Yes' để khôi phục RIÊNG màn hình Dummy Plug về trạng thái trong snapshot (không tác động màn hình vật lý), hoặc 'No' để chỉ kiểm tra (Dry Run).";
+
+        var ans = MessageBox.Show(statusInfo, "Recover Display — Kiểm tra & Khôi phục an toàn", MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (ans == MessageBoxResult.Yes)
+        {
+            if (extChanges.Count > 0)
+            {
+                AppendLog("[Recover Display] Chặn tự ghi đè vì phát hiện màn hình vật lý đã thay đổi từ bên ngoài.");
+                return Task.CompletedTask;
+            }
+            string? targetPath = _displayIdentityService.LoadBinding()?.MonitorDevicePath;
+            var res = _displayBackend.RestoreFromSnapshot(snap, targetPath);
+            AppendLog($"[Recover Display] Restore kết quả: Ok={res.Succeeded}, Code={res.ErrorCode}, Msg={res.Message}");
+            if (res.Succeeded)
+            {
+                _smartSnapshotService.ClearCrashRecoveryMarker();
+            }
+            RefreshSmartDisplayStatus();
+        }
+        else
+        {
+            AppendLog($"[Recover Display Dry Run] {valMsg} | Thay đổi vật lý ngoài: {extChanges.Count}");
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private Task OpenWindowsDisplaySettingsAsync()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo { FileName = "ms-settings:display", UseShellExecute = true });
+            AppendLog("Đã mở Windows Display Settings để người dùng chỉnh Scale/DPI theo từng màn hình an toàn.");
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Không thể mở Windows Display Settings: {ex.Message}");
+        }
+        return Task.CompletedTask;
+    }
+
     public async ValueTask DisposeAsync()
     {
         SystemEvents.DisplaySettingsChanged -= OnSystemDisplaySettingsChanged;
@@ -1654,6 +2079,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         }
 
         await _streamingCoordinator.DisposeAsync();
+        if (_activeTabletProfile is not null)
+        {
+            await _displayLifecycle.HandleAppExitAsync(_activeTabletProfile.Lifecycle);
+        }
+        _displayLifecycle.Dispose();
         _inputController.Dispose();
         await _transport.DisposeAsync();
     }

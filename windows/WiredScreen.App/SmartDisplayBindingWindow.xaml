@@ -1,0 +1,71 @@
+<Window x:Class="WiredScreen.App.SmartDisplayBindingWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Liên kết màn hình Dummy Plug với WiredScreen"
+        Width="860"
+        Height="520"
+        MinWidth="740"
+        MinHeight="420"
+        WindowStartupLocation="CenterOwner"
+        Background="#F5F6F8"
+        FontFamily="Segoe UI"
+        FontSize="12.5"
+        Foreground="#1E232A">
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,10">
+            <TextBlock Text="Chọn đúng DisplayPort / HDMI Dummy Plug muốn quản lý" FontSize="15" FontWeight="Bold" Foreground="#14181F"/>
+            <TextBlock Text="WiredScreen không tự suy luận Dummy Plug chỉ từ tên 'Generic PnP Monitor' và không cho phép liên kết màn hình chính (Primary Monitor)."
+                       Foreground="#5A6472" FontSize="11.5" Margin="0,2,0,0" TextWrapping="Wrap"/>
+        </StackPanel>
+
+        <DataGrid Grid.Row="1"
+                  x:Name="DisplaysGrid"
+                  AutoGenerateColumns="False"
+                  IsReadOnly="True"
+                  SelectionMode="Single"
+                  GridLinesVisibility="Horizontal"
+                  HeadersVisibility="Column"
+                  Background="#FFFFFF"
+                  BorderBrush="#C8CFD8"
+                  BorderThickness="1"
+                  RowHeight="30"
+                  SelectionChanged="DisplaysGrid_OnSelectionChanged">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Tên màn hình" Binding="{Binding FriendlyName}" Width="180"/>
+                <DataGridTextColumn Header="GDI" Binding="{Binding ShortGdiName}" Width="85"/>
+                <DataGridTextColumn Header="Cổng" Binding="{Binding ConnectorTypeName}" Width="95"/>
+                <DataGridTextColumn Header="Độ phân giải &amp; Hz" Binding="{Binding EffectiveResolutionText}" Width="145"/>
+                <DataGridTextColumn Header="Vị trí" Binding="{Binding PositionText}" Width="95"/>
+                <DataGridTextColumn Header="EDID" Binding="{Binding EdidSummary}" Width="95"/>
+                <DataGridTextColumn Header="Trạng thái" Binding="{Binding StateLabelVi}" Width="*"/>
+            </DataGrid.Columns>
+        </DataGrid>
+
+        <Border Grid.Row="2" Background="#FFFFFF" BorderBrush="#D7DCE3" BorderThickness="1" Padding="10,8" Margin="0,10,0,10">
+            <TextBlock x:Name="SelectionHintText"
+                       Text="Hãy chọn một màn hình phụ (Active hoặc Inactive Connected) trong danh sách trên."
+                       Foreground="#334155" FontSize="12" TextWrapping="Wrap"/>
+        </Border>
+
+        <Grid Grid.Row="3">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Button Grid.Column="0" Content="Làm mới danh sách" Padding="12,6" Click="OnRefreshClick"/>
+            <Button Grid.Column="2" Content="Hủy" Padding="14,6" Margin="0,0,8,0" Click="OnCancelClick"/>
+            <Button Grid.Column="3" x:Name="ConfirmBindButton" Content="Xác nhận liên kết màn hình này"
+                    Padding="14,6" Background="#1B4F9C" Foreground="#FFFFFF" FontWeight="SemiBold"
+                    IsEnabled="False" Click="OnConfirmBindClick"/>
+        </Grid>
+    </Grid>
+</Window>
