@@ -1,5 +1,24 @@
 # CHANGELOG — WiredScreen
 
+## [0.10.0] — 2026-12-19 (Task 10 — Smart Automation & System Tray)
+
+### Đã thêm (Added)
+- **System Tray (`SystemTrayService`)**: biểu tượng vector sắc nét High-DPI, menu ngữ cảnh động theo trạng thái thực tế, tự khôi phục sau Explorer restart (`TaskbarCreated`), thông báo giới hạn tần suất và tùy chọn `Tiếp tục chạy nền khi đóng cửa sổ`.
+- **Single Instance (`SingleInstanceManager`)**: khóa Mutex theo user + Named Pipe ACL nội bộ (không mở port mạng), tự kích hoạt cửa sổ cũ và thoát ngay instance phụ (`Environment.Exit(0)`).
+- **Khởi động cùng Windows (`WindowsStartupService`)**: đăng ký per-user `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\WiredScreen` hỗ trợ `--startup --minimized` (mặc định **TẮT**, không cần quyền Admin, không sửa HKLM).
+- **Theo dõi USB theo sự kiện (`UsbDeviceMonitorService`)**: dùng `adb track-devices` với debounce `250 ms` và backoff `2–30 s` (không polling liên tục, không `adb kill-server`).
+- **Smart Automation (`MainViewModel.Automation.cs`)**: `AutoConnectUsb`, `AutoLaunchAndroidClient` (một lần mỗi phiên cắm qua `WakeClientForAutoConnectAsync`), `AutoStartStreaming`, `ReconnectGracePeriodSeconds` (`5/10/15/30/60 s`), danh sách **Thiết bị đã tin cậy** lưu hash `SHA-256` (không lưu serial thô), tôn trọng thao tác `Dừng phát hình` / `Ngắt kết nối` thủ công. Mọi tùy chọn tự động đều mặc định **TẮT**.
+- Nâng `UserSettingsService` lên schema v2 (giữ tương thích ngược với cấu hình v1 hiện có).
+
+### Đã sửa (Fixed)
+- Sửa race condition trong `AdbReverseLoopbackTransport.HandleClientSessionAsync` (đặt `IsClientAuthenticated = false` và `FailAllPendingRequests` trước khi await background loops với timeout `2 s`), giúp test 20 chu kỳ Android Resume ổn định 100% (`107/107 PASS`, `0 Skipped`).
+- Cập nhật `MainViewModel.cs` đồng bộ menu khay hệ thống khi trạng thái kết nối, streaming, thiết bị hoặc profile thay đổi và dùng `ReconnectGracePeriodSeconds` thay vì cứng `15 s`.
+
+### Đã kiểm thử (Tests)
+- Windows `Debug` & `Release`: `0 Warning, 0 Error` (`v0.10.0`).
+- xUnit `Release` (toàn bộ, không loại trừ): **`107/107 PASS` (`0 Failed, 0 Skipped, 22 s`)**.
+- Live `Release` binary: `FIRST_CONTENT_RENDERED = 767.8 ms`, `IDLE_CPU_PCT = 0.00%`, `WS = 146–149 MB`, Single Instance xác nhận `INSTANCE_COUNT = 1`.
+
 ## [Unreleased] — Task 09J
 
 - Thêm `UserSettingsService` (`%LOCALAPPDATA%\WiredScreen\settings.json`, schema v1, ghi atomic + backup `.bak`, debounced autosave `350 ms`, flush khi đóng app, migration an toàn từ `.local/ui-settings.json`).

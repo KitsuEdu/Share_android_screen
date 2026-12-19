@@ -1,6 +1,8 @@
 ﻿using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using WiredScreen.App.ViewModels;
 using WiredScreen.Display.Smart;
 
@@ -9,8 +11,11 @@ namespace WiredScreen.App;
 public partial class MainWindow : Window
 {
     private readonly MainViewModel _viewModel;
+    private readonly SystemTrayService _tray;
+    private readonly uint _taskbarCreatedMsg;
     private bool _shutdownInProgress;
     private bool _allowCloseNow;
+    private bool _forceExitRequested;
 
     public MainWindow()
     {
@@ -21,9 +26,93 @@ public partial class MainWindow : Window
         StartupPerformanceLogger.Mark("VIEWMODEL_CTOR_DONE");
         DataContext = _viewModel;
         _viewModel.RestoreWindowBounds(this);
+
+        _taskbarCreatedMsg = RegisterWindowMessage("TaskbarCreated");
+        _tray = new SystemTrayService();
+        _tray.OpenRequested += () => Dispatcher.BeginInvoke(RestoreFromTray);
+        _tray.SettingsRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            RestoreFromTray();
+            _viewModel.OpenSettingsCommand.Execute(null);
+        });
+        _tray.ConnectRequested += () => Dispatcher.BeginInvoke(() => _viewModel.ConnectCommand.Execute(null));
+        _tray.DisconnectRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            _viewModel.MarkManualDisconnect();
+            _viewModel.DisconnectCommand.Execute(null);
+        });
+        _tray.StartStreamingRequested += () => Dispatcher.BeginInvoke(() => _viewModel.StartStreamingCommand.Execute(null));
+        _tray.StopStreamingRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            _viewModel.MarkManualStop();
+            _viewModel.StopStreamingCommand.Execute(null);
+        });
+        _tray.ToggleAutoConnectRequested += () => Dispatcher.BeginInvoke(() => _viewModel.AutoConnectUsb = !_viewModel.AutoConnectUsb);
+        _tray.ToggleAutoStartStreamingRequested += () => Dispatcher.BeginInvoke(() => _viewModel.AutoStartStreaming = !_viewModel.AutoStartStreaming);
+        _tray.ToggleLaunchAtStartupRequested += () => Dispatcher.BeginInvoke(() => _viewModel.LaunchAtStartup = !_viewModel.LaunchAtStartup);
+        _tray.ExitRequested += () => Dispatcher.BeginInvoke(ForceExitFromTray);
+
+        _viewModel.TrayStateChanged += (_, state) => Dispatcher.BeginInvoke(() => _tray.UpdateMenu(state));
+        _viewModel.NotificationRequested += (_, n) => Dispatcher.BeginInvoke(() =>
+        {
+            if (!IsVisible || WindowState == WindowState.Minimized || !IsActive)
+            {
+                _tray.ShowNotification(n.Title, n.Message, n.IsWarning);
+            }
+        });
+        _tray.UpdateMenu(_viewModel.BuildTrayMenuState());
+
         Loaded += MainWindow_OnLoaded;
         ContentRendered += MainWindow_OnContentRendered;
         Closing += MainWindow_OnClosing;
+        SourceInitialized += MainWindow_OnSourceInitialized;
+
+        // Avoid flashing window when launched with --startup --minimized
+        if (App.LaunchedMinimizedArg && _viewModel.StartMinimized)
+        {
+            ShowInTaskbar = false;
+            WindowState = WindowState.Minimized;
+            Loaded += (_, _) => Hide();
+        }
+    }
+
+    private void MainWindow_OnSourceInitialized(object? sender, EventArgs e)
+    {
+        if (PresentationSource.FromVisual(this) is HwndSource src)
+        {
+            src.AddHook(WndProc);
+        }
+    }
+
+    private nint WndProc(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
+    {
+        if (_taskbarCreatedMsg != 0 && (uint)msg == _taskbarCreatedMsg)
+        {
+            _tray.RecreateAfterExplorerRestart();
+        }
+        return nint.Zero;
+    }
+
+    public void RestoreFromTray()
+    {
+        ShowInTaskbar = true;
+        if (!IsVisible) Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+    }
+
+    public void ForceExitFromTray()
+    {
+        _forceExitRequested = true;
+        Close();
+    }
+
+    public void PrepareForOsSessionEnding()
+    {
+        _forceExitRequested = true;
+        _viewModel.StopUsbMonitor();
+        _viewModel.FlushUserSettings();
+        _tray.Dispose();
     }
 
     private bool _firstRenderedLogged;
@@ -42,7 +131,11 @@ public partial class MainWindow : Window
         // Fire-and-forget after first render so UI thread is immediately responsive (UI-First startup).
         _ = Dispatcher.BeginInvoke(
             System.Windows.Threading.DispatcherPriority.Background,
-            () => _ = _viewModel.InitializeAsync(autoConnectUsb));
+            () =>
+            {
+                _ = _viewModel.InitializeAsync(autoConnectUsb);
+                _viewModel.StartUsbMonitor();
+            });
     }
 
     private async void MainWindow_OnClosing(object? sender, CancelEventArgs e)
@@ -50,6 +143,19 @@ public partial class MainWindow : Window
         // Đã hoàn tất quy trình shutdown thống nhất -> cho phép đóng cửa sổ ngay
         if (_allowCloseNow)
         {
+            _tray.Dispose();
+            return;
+        }
+
+        // Task 10: Minimize to System Tray on close when enabled (unless user clicked "Thoát WiredScreen" or OS shutdown).
+        if (!_forceExitRequested && _viewModel.MinimizeToTrayOnClose)
+        {
+            e.Cancel = true;
+            if (WindowState == WindowState.Normal)
+                _viewModel.SaveWindowBounds(Left, Top, Width, Height);
+            _viewModel.FlushUserSettings();
+            ShowInTaskbar = false;
+            Hide();
             return;
         }
 
@@ -65,6 +171,7 @@ public partial class MainWindow : Window
         _shutdownInProgress = true;
         try
         {
+            _viewModel.StopUsbMonitor();
             if (WindowState == WindowState.Normal)
                 _viewModel.SaveWindowBounds(Left, Top, Width, Height);
             _viewModel.FlushUserSettings();
@@ -82,7 +189,7 @@ public partial class MainWindow : Window
             // Nếu cleanup thất bại -> không báo thành công giả, giữ recovery marker và cho người dùng chọn Retry hoặc thoát
             IsEnabled = true;
             Title = "WiredScreen — Lỗi ngắt màn hình mở rộng";
-            var choice = MessageBox.Show(
+            var choice = System.Windows.MessageBox.Show(
                 this,
                 $"Chưa thể ngắt/khôi phục màn hình mở rộng hoàn toàn:\n\n{message}\n\n" +
                 $"Recovery marker đã được giữ lại để khôi phục an toàn khi mở lại.\n\n" +
@@ -114,9 +221,12 @@ public partial class MainWindow : Window
 
     private void LogTextBox_OnTextChanged(object sender, TextChangedEventArgs e)
     {
-        if (sender is TextBox tb)
+        if (sender is System.Windows.Controls.TextBox tb)
         {
             tb.ScrollToEnd();
         }
     }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RegisterWindowMessage(string lpString);
 }

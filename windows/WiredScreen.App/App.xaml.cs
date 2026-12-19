@@ -5,13 +5,42 @@ using WiredScreen.Core.Services;
 namespace WiredScreen.App;
 
 /// <summary>
-/// Quản lý vòng đời ứng dụng và bắt toàn bộ ngoại lệ chưa xử lý (Crash Diagnostics cục bộ, không gửi ra ngoài mạng).
+/// Quản lý vòng đời ứng dụng, Single Instance per-user và bắt toàn bộ ngoại lệ chưa xử lý.
 /// </summary>
-public partial class App : Application
+public partial class App : System.Windows.Application
 {
+    private SingleInstanceManager? _singleInstance;
+    public static bool LaunchedWithStartupArg { get; private set; }
+    public static bool LaunchedMinimizedArg { get; private set; }
+
     protected override void OnStartup(StartupEventArgs e)
     {
         StartupPerformanceLogger.Mark("APP_ON_STARTUP");
+        LaunchedWithStartupArg = e.Args.Any(a => string.Equals(a, "--startup", StringComparison.OrdinalIgnoreCase));
+        LaunchedMinimizedArg = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
+
+        _singleInstance = new SingleInstanceManager();
+        if (!_singleInstance.IsPrimaryInstance)
+        {
+            _singleInstance.TrySignalExistingInstance();
+            _singleInstance.Dispose();
+            _singleInstance = null;
+            Environment.Exit(0);
+            return;
+        }
+
+        _singleInstance.ActivateRequested += () =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (MainWindow is MainWindow mw)
+                {
+                    mw.RestoreFromTray();
+                }
+            });
+        };
+        _singleInstance.StartListeningForActivation();
+
         CrashDiagnosticsService.RecordEvent("APP_STARTUP", "WiredScreen Host khởi chạy.");
         CrashDiagnosticsService.CheckAndRecoverPreviousCrashSentinel();
         StartupPerformanceLogger.Mark("CRASH_SENTINEL_CHECKED");
@@ -21,8 +50,18 @@ public partial class App : Application
         AppDomain.CurrentDomain.UnhandledException += OnAppDomainUnhandledException;
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
+        SessionEnding += OnSessionEnding;
 
         base.OnStartup(e);
+    }
+
+    private void OnSessionEnding(object sender, SessionEndingCancelEventArgs e)
+    {
+        // Never block Windows Shutdown / Sign out indefinitely.
+        if (MainWindow is MainWindow mw)
+        {
+            mw.PrepareForOsSessionEnding();
+        }
     }
 
     private static void OnAppDomainUnhandledException(object sender, UnhandledExceptionEventArgs e)
@@ -52,6 +91,8 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _singleInstance?.Dispose();
+        _singleInstance = null;
         CrashDiagnosticsService.ClearStreamInitSentinel("Application clean exit");
         CrashDiagnosticsService.RecordEvent("APP_EXIT", $"ExitCode={e.ApplicationExitCode}");
         base.OnExit(e);

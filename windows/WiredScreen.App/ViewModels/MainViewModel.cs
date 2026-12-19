@@ -319,6 +319,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         _selectedInputModeOption = InputModeOptions[1]; // DirectTouch default preference
         _isTabletInputAllowed = false; // Never grant PC control before authenticated connection!
         InitializeTask09JPersistence();
+        InitializeTask10Automation();
 
         _transport.LogEmitted += (_, msg) => AppendLog(msg);
         _transport.StateChanged += (_, st) => RunOnUi(() => ApplyTransportState(st));
@@ -403,6 +404,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 RefreshImageQualityDiagnosticsText();
                 RefreshDerivedUiProperties();
                 RefreshCommandStates();
+                NotifyTrayStateChanged();
             });
         };
         _streamingCoordinator.StatisticsUpdated += (_, hStats) =>
@@ -455,10 +457,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         OpenImageQualityTestWindowCommand = new RelayCommand(
             () => { OpenImageQualityTestWindow(); return Task.CompletedTask; },
             () => !IsBusy);
-        ConnectCommand = new RelayCommand(ConnectAsync, CanConnect);
-        DisconnectCommand = new RelayCommand(DisconnectSessionAsync, () => _transport.IsRunning && !IsBusy);
-        StartStreamingCommand = new RelayCommand(StartStreamingAsync, CanStartStreaming);
-        StopStreamingCommand = new RelayCommand(StopStreamingUserAsync, () => _streamingCoordinator.IsStreaming && !IsBusy);
+        ConnectCommand = new RelayCommand(() => { _manualDisconnectSuppressAutoConnect = false; return ConnectAsync(); }, CanConnect);
+        DisconnectCommand = new RelayCommand(() => { MarkManualDisconnect(); return DisconnectSessionAsync(); }, () => _transport.IsRunning && !IsBusy);
+        StartStreamingCommand = new RelayCommand(() => { _manualStopSuppressAutoStart = false; return StartStreamingAsync(); }, CanStartStreaming);
+        StopStreamingCommand = new RelayCommand(() => { MarkManualStop(); return StopStreamingUserAsync(); }, () => _streamingCoordinator.IsStreaming && !IsBusy);
         DiagnosticsCommand = new RelayCommand(RunDiagnosticsAndBenchmarkAsync, () => !IsBusy && !_streamingCoordinator.IsStreaming);
         PingTestCommand = new RelayCommand(RunQuickPingAsync, () => _transport.IsClientAuthenticated && !IsBusy);
         BindDisplayCommand = new RelayCommand(BindDisplayAsync, () => !IsBusy);
@@ -572,6 +574,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 OnPropertyChanged();
                 UpdateSelectedDeviceSummary();
                 RefreshCommandStates();
+                OnPropertyChanged(nameof(IsCurrentDeviceTrusted));
+                NotifyTrayStateChanged();
             }
         }
     }
@@ -592,6 +596,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 OnPropertyChanged(nameof(ProfileSummaryText));
                 SaveActiveTabletPrefs(t => t.ProfileId = value.Id);
                 AppendLog($"Đã chọn cấu hình: {value.DisplayName}");
+                NotifyTrayStateChanged();
             }
         }
     }
@@ -1879,6 +1884,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             else
             {
                 SetUiState(AppUiState.Ready);
+                if (AutoStartStreaming && !_manualStopSuppressAutoStart && _automationGate.CurrentCount > 0)
+                {
+                    _ = TryAutoStartStreamingAfterConnectAsync();
+                }
             }
         }
         else if (state == ConnectionState.WaitingForClient)
@@ -1931,6 +1940,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
 
         RefreshDerivedUiProperties();
         RefreshCommandStates();
+        NotifyTrayStateChanged();
     }
 
     private void UpdateSelectedDeviceSummary()
@@ -2436,12 +2446,14 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
 
     public DisplayLifecyclePolicy GetEffectiveDisplayLifecyclePolicy()
     {
+        int graceSeconds = ReconnectGracePeriodSeconds;
         if (_activeTabletProfile is not null)
         {
             return _activeTabletProfile.Lifecycle with
             {
                 AutoManageDisplay = _isAutoManageDisplayEnabled,
                 StopPolicy = _selectedDisplayStopPolicy.Policy,
+                DisconnectGracePeriodSeconds = graceSeconds,
                 DisablePolicyConfirmedByUser = _selectedDisplayStopPolicy.Policy == DisplayStopPolicy.DisableDummyPlug
                     ? (_activeTabletProfile.Lifecycle.DisablePolicyConfirmedByUser || _isAutoManageDisplayEnabled)
                     : _activeTabletProfile.Lifecycle.DisablePolicyConfirmedByUser
@@ -2451,7 +2463,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         return new DisplayLifecyclePolicy(
             AutoManageDisplay: _isAutoManageDisplayEnabled,
             StopPolicy: _selectedDisplayStopPolicy.Policy,
-            DisconnectGracePeriodSeconds: 15,
+            DisconnectGracePeriodSeconds: graceSeconds,
             DisablePolicyConfirmedByUser: _selectedDisplayStopPolicy.Policy == DisplayStopPolicy.DisableDummyPlug);
     }
 
@@ -2471,6 +2483,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 return (true, "Đã hoàn tất shutdown trước đó.");
             }
             _startupCts?.Cancel();
+            StopUsbMonitor();
             FlushUserSettings();
 
             _isShuttingDown = true;

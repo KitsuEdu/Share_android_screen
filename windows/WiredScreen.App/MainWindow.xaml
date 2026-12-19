@@ -514,7 +514,29 @@
                                     </StackPanel>
                                 </Border>
                                 <TextBlock Text="Chọn chế độ sáng, tối hoặc tự động theo cài đặt Windows."
-                                           FontSize="12" Foreground="{DynamicResource TertiaryTextBrush}" Margin="0,8,0,0" TextWrapping="Wrap"/>
+                                           FontSize="12" Foreground="{DynamicResource TertiaryTextBrush}" Margin="0,8,0,20" TextWrapping="Wrap"/>
+
+                                <TextBlock Text="Khởi động và chạy nền" Style="{StaticResource SectionHeadingStyle}" FontSize="15" Margin="0,0,0,10"/>
+
+                                <CheckBox Content="Khởi động cùng Windows" Style="{StaticResource FluentToggleSwitchStyle}"
+                                          IsChecked="{Binding LaunchAtStartup, Mode=TwoWay}" Margin="0,0,0,3"/>
+                                <TextBlock Text="Tự khởi động WiredScreen khi đăng nhập." FontSize="12"
+                                           Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,0,0,14"/>
+
+                                <CheckBox Content="Khởi động thu nhỏ" Style="{StaticResource FluentToggleSwitchStyle}"
+                                          IsChecked="{Binding StartMinimized, Mode=TwoWay}" Margin="0,0,0,3"/>
+                                <TextBlock Text="Chạy trong khay hệ thống mà không mở cửa sổ." FontSize="12"
+                                           Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,0,0,14"/>
+
+                                <CheckBox Content="Tiếp tục chạy nền" Style="{StaticResource FluentToggleSwitchStyle}"
+                                          IsChecked="{Binding MinimizeToTrayOnClose, Mode=TwoWay}" Margin="0,0,0,3"/>
+                                <TextBlock Text="Đóng cửa sổ mà vẫn duy trì kết nối và phát hình." FontSize="12"
+                                           Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,0,0,14"/>
+
+                                <CheckBox Content="Hiển thị thông báo" Style="{StaticResource FluentToggleSwitchStyle}"
+                                          IsChecked="{Binding NotificationsEnabled, Mode=TwoWay}" Margin="0,0,0,3"/>
+                                <TextBlock Text="Thông báo khi kết nối hoặc xảy ra sự cố." FontSize="12"
+                                           Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap"/>
                             </StackPanel>
 
                             <!-- DISPLAY (Task 09J refined layout, clean dropdown, ToggleSwitch) -->
@@ -676,7 +698,46 @@
                                 </WrapPanel>
 
                                 <TextBlock Text="{Binding PingRttText}" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,2,0,2"/>
-                                <TextBlock Text="{Binding BenchmarkSummaryText}" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap"/>
+                                <TextBlock Text="{Binding BenchmarkSummaryText}" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,0,0,18"/>
+
+                                <TextBlock Text="Kết nối tự động" Style="{StaticResource SectionHeadingStyle}" FontSize="15" Margin="0,0,0,10"/>
+
+                                <CheckBox Content="Tự động kết nối USB" Style="{StaticResource FluentToggleSwitchStyle}"
+                                          IsChecked="{Binding AutoConnectUsb, Mode=TwoWay}" Margin="0,0,0,3"/>
+                                <TextBlock Text="Kết nối khi phát hiện máy tính bảng đã tin cậy." FontSize="12"
+                                           Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,0,0,14"/>
+
+                                <CheckBox Content="Tự mở ứng dụng trên máy tính bảng" Style="{StaticResource FluentToggleSwitchStyle}"
+                                          IsChecked="{Binding AutoLaunchAndroidClient, Mode=TwoWay}" Margin="0,0,0,3"/>
+                                <TextBlock Text="Mở WiredScreen trên máy tính bảng khi cắm cáp USB." FontSize="12"
+                                           Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,0,0,14"/>
+
+                                <CheckBox Content="Tự động phát hình" Style="{StaticResource FluentToggleSwitchStyle}"
+                                          IsChecked="{Binding AutoStartStreaming, Mode=TwoWay}" Margin="0,0,0,3"/>
+                                <TextBlock Text="Bắt đầu trình chiếu sau khi kết nối thành công." FontSize="12"
+                                           Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,0,0,14"/>
+
+                                <TextBlock Text="Thời gian chờ kết nối lại (giây)" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,6"/>
+                                <ComboBox ItemsSource="{Binding GracePeriodOptions}" SelectedItem="{Binding ReconnectGracePeriodSeconds, Mode=TwoWay}"
+                                          VerticalContentAlignment="Center" Margin="0,0,0,18"/>
+
+                                <TextBlock Text="Thiết bị đã tin cậy" Style="{StaticResource SectionHeadingStyle}" FontSize="15" Margin="0,0,0,8"/>
+                                <ItemsControl ItemsSource="{Binding TrustedDevices}" Margin="0,0,0,8">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="{DynamicResource SurfaceSubtleBrush}" CornerRadius="6" Padding="10,7" Margin="0,0,0,6">
+                                                <TextBlock Text="{Binding DisplayName}" FontSize="12.5" FontWeight="Medium"
+                                                           Foreground="{DynamicResource PrimaryTextBrush}"/>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <WrapPanel>
+                                    <Button Content="Ghi nhớ thiết bị hiện tại" Command="{Binding TrustCurrentDeviceCommand}"
+                                            Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,4"/>
+                                    <Button Content="Quên thiết bị" Command="{Binding ForgetTrustedDeviceCommand}"
+                                            Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,0,4"/>
+                                </WrapPanel>
                             </StackPanel>
 
                             <!-- ADVANCED -->
@@ -695,7 +756,7 @@
                             <StackPanel Visibility="{Binding IsSettingsAbout, Converter={StaticResource BoolToVis}}">
                                 <TextBlock Text="Giới thiệu" Style="{StaticResource SectionHeadingStyle}"/>
                                 <TextBlock Text="WiredScreen" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryTextBrush}"/>
-                                <TextBlock Text="Phiên bản 0.9.0" FontSize="12.5" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,2,0,10"/>
+                                <TextBlock Text="{Binding AppVersionDisplay}" FontSize="12.5" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,2,0,10"/>
                                 <TextBlock Text="Ứng dụng mở rộng màn hình máy tính sang máy tính bảng Android qua cáp USB cục bộ (127.0.0.1:38451) kèm xác thực HMAC."
                                            FontSize="12.5" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,0,0,8"/>
                                 <TextBlock Text="Hoạt động hoàn toàn offline. Không thu thập telemetry và không tự động cập nhật."

@@ -1,5 +1,25 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
+## Task 10 — Smart Automation & System Tray (`v0.10.0`)
+
+- **Nhánh**: `release/task09h-stable-native-touch` (checkpoint trước Task 10: `checkpoint/task10-pre` @ `1b163b0`).
+- **Sửa lỗi test không ổn định (không skip/loại trừ)**:
+  - [AdbReverseLoopbackTransport.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.Transport/Usb/AdbReverseLoopbackTransport.cs): chuyển `IsClientAuthenticated = false` và `FailAllPendingRequests(...)` lên trước bước chờ các background loop (`WaitAsync(2s)`) trong khối `finally` của `HandleClientSessionAsync`.
+  - Kết quả: `InputController_PreservesStreamingAndAutoResyncsPermission_Across20AndroidBackgroundResumeCycles_AndHonorsBackgroundRevocation` chạy ổn định trong toàn bộ suite **`107/107 PASS` (`0 Failed, 0 Skipped`)**.
+- **Triển khai chính (`v0.10.0`)**:
+  - [SingleInstanceManager.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/SingleInstanceManager.cs) + [App.xaml.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/App.xaml.cs): Mutex per-user + Named Pipe ACL riêng user (không mở thêm port mạng), instance phụ báo kích hoạt cửa sổ chính và thoát ngay qua `Environment.Exit(0)`, xử lý `SessionEnding` không chặn Windows Shutdown.
+  - [SystemTrayService.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/SystemTrayService.cs) + [MainWindow.xaml.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/MainWindow.xaml.cs): biểu tượng khay hệ thống High-DPI tự vẽ, menu ngữ cảnh động theo trạng thái thực tế, khôi phục khi Explorer restart (`TaskbarCreated`), thông báo giới hạn tần suất (10s dedup), tùy chọn `MinimizeToTrayOnClose` tách bạch với `Thoát WiredScreen`.
+  - [WindowsStartupService.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/WindowsStartupService.cs): đăng ký `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\WiredScreen` (không cần Admin, không chạm HKLM, hỗ trợ đường dẫn có khoảng trắng + `--startup --minimized`, mặc định **TẮT**).
+  - [UsbDeviceMonitorService.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/UsbDeviceMonitorService.cs): theo dõi sự kiện cắm/rút USB qua `adb track-devices` (debounce `250 ms`, backoff `2–30 s`, không polling ngắn, không `adb kill-server`).
+  - [MainViewModel.Automation.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/ViewModels/MainViewModel.Automation.cs) + [UserSettingsService.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/UserSettingsService.cs) (schema v2): thiết bị tin cậy lưu hash `SHA-256` (không lưu serial thô), mặc định **TẮT** mọi tự động hóa (`AutoConnectUsb`, `AutoLaunchAndroidClient`, `AutoStartStreaming`, `LaunchAtStartup`, `MinimizeToTrayOnClose`), tôn trọng `Manual Stop`/`Manual Disconnect`, nối `ReconnectGracePeriodSeconds` (`5/10/15/30/60s`) vào `DisplayLifecyclePolicy`, không tự fallback về màn hình chính, hỗ trợ tự đánh thức Android Client một lần mỗi lần cắm qua `WakeClientForAutoConnectAsync`.
+  - [MainWindow.xaml](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/MainWindow.xaml): thêm mục **Khởi động và chạy nền** (`Settings > Chung`), **Kết nối tự động** & **Thiết bị đã tin cậy** (`Settings > Kết nối`), đồng bộ phiên bản About với `AppVersionDisplay`.
+- **Kiểm thử & Xác minh live**:
+  - Windows `Debug` build: **`0 Warning, 0 Error`**.
+  - Windows `Release` build: **`0 Warning, 0 Error`** (`0.10.0.0`).
+  - xUnit `Release` (toàn bộ, không loại trừ): **`107/107 PASS` (`0 Failed, 0 Skipped, 22s`)**.
+  - Live `Release` binary (`PID=27236`): `FIRST_CONTENT_RENDERED = 767.8 ms`, tổng init nền `1019.8 ms`, `IDLE_CPU_PCT = 0.00%` (3s, 12 core), `WS = 146–149 MB`, `Threads = 34`, `Handles = 785`, Single Instance (`P2` thoát `ExitCode=0`, `INSTANCE_COUNT=1`), `adb track-devices` duy nhất 1 tiến trình, `HKCU Run` không tự đăng ký (`False`), NativeHost Chrome không tồn tại (`False`).
+- **Chưa kiểm chứng thực tế trên thiết bị thật (`PENDING USER VERIFICATION`)**: Double-click/context menu System Tray, đóng cửa sổ ẩn xuống khay và `Thoát WiredScreen`, bật thử `Khởi động cùng Windows` + reboot, cắm/rút USB thực tế với Auto-Connect / Auto-Launch / Auto-Start / Grace Period 15s, Sleep/Wake, Explorer restart, đa tablet và soak idle 5 phút. Chưa chuyển Task 11.
+
 ## Task 09J.2 — Hotfix Kích hoạt Input khi Start Streaming & Thay Icon Điều khiển
 
 - **Root Cause FLOW A vs FLOW B đã chứng minh**:

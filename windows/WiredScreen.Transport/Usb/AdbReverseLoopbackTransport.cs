@@ -318,16 +318,16 @@ public sealed class AdbReverseLoopbackTransport : ITransport
         }
         finally
         {
+            // Task 10 FIX: Mark unauthenticated and fail pending requests FIRST before awaiting background loops,
+            // preventing races with Disconnect/Resume callers and HeartbeatLoopAsync waiting on Ping TCS.
+            IsClientAuthenticated = false;
+            FailAllPendingRequests("Kết nối TCP với thiết bị Android đã kết thúc.");
             await clientSessionCts.CancelAsync().ConfigureAwait(false);
             ClearVideoQueue();
             _videoChannel?.Writer.TryComplete();
 
-            try { await cursorSenderTask.ConfigureAwait(false); } catch { }
-            try { await videoSenderTask.ConfigureAwait(false); } catch { }
-            try { await heartbeatTask.ConfigureAwait(false); } catch { }
+            try { await Task.WhenAll(cursorSenderTask, videoSenderTask, heartbeatTask).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch { }
 
-            FailAllPendingRequests("Kết nối TCP với thiết bị Android đã kết thúc.");
-            IsClientAuthenticated = false;
             CloseActiveClientOnly();
             if (!ct.IsCancellationRequested)
             {

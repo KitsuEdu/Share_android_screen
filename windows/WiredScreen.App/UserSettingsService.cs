@@ -30,14 +30,32 @@ public sealed class TabletUserPreferences
     public RemoteInputMode PreferredInputMode { get; set; } = RemoteInputMode.DirectTouch;
 }
 
+public sealed class TrustedDeviceEntry
+{
+    public string DeviceHash { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public DateTimeOffset LastConnectedUtc { get; set; } = DateTimeOffset.UtcNow;
+}
+
 public sealed class AppUserSettings
 {
-    public int SchemaVersion { get; set; } = 1;
+    public int SchemaVersion { get; set; } = 2;
     public AppThemePreference Theme { get; set; } = AppThemePreference.System;
     public double? WindowLeft { get; set; }
     public double? WindowTop { get; set; }
     public double? WindowWidth { get; set; }
     public double? WindowHeight { get; set; }
+
+    // Task 10 Smart Automation & System Tray preferences (all OFF by default except StartMinimized when startup enabled + Notifications)
+    public bool LaunchAtStartup { get; set; }
+    public bool StartMinimized { get; set; } = true;
+    public bool MinimizeToTrayOnClose { get; set; }
+    public bool NotificationsEnabled { get; set; } = true;
+    public bool AutoConnectUsb { get; set; }
+    public bool AutoLaunchAndroidClient { get; set; }
+    public bool AutoStartStreaming { get; set; }
+    public int ReconnectGracePeriodSeconds { get; set; } = 15;
+    public List<TrustedDeviceEntry> TrustedDevices { get; set; } = [];
 
     // PC-scoped display & encoder preferences
     public bool AutoManageDisplay { get; set; }
@@ -65,7 +83,7 @@ public sealed class UserSettingsService : IDisposable
     private readonly object _gate = new();
     private readonly string _settingsPath;
     private readonly string _backupPath;
-    private readonly Timer _debounceTimer;
+    private readonly System.Threading.Timer _debounceTimer;
     private AppUserSettings _current;
     private bool _dirty;
     private long _version;
@@ -84,7 +102,7 @@ public sealed class UserSettingsService : IDisposable
             ? customSettingsPath
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WiredScreen", "settings.json");
         _backupPath = _settingsPath + ".bak";
-        _debounceTimer = new Timer(_ => FlushPending(), null, Timeout.Infinite, Timeout.Infinite);
+        _debounceTimer = new System.Threading.Timer(_ => FlushPending(), null, Timeout.Infinite, Timeout.Infinite);
         _current = LoadOrMigrate();
     }
 
@@ -204,9 +222,12 @@ public sealed class UserSettingsService : IDisposable
 
     private static void Sanitize(AppUserSettings s)
     {
-        if (s.SchemaVersion <= 0) s.SchemaVersion = 1;
+        if (s.SchemaVersion <= 0) s.SchemaVersion = 2;
+        if (s.SchemaVersion < 2) s.SchemaVersion = 2;
         s.DefaultTablet ??= new TabletUserPreferences();
         s.TabletProfiles ??= new Dictionary<string, TabletUserPreferences>(StringComparer.OrdinalIgnoreCase);
+        s.TrustedDevices ??= [];
+        if (s.ReconnectGracePeriodSeconds is not (5 or 10 or 15 or 30 or 60)) s.ReconnectGracePeriodSeconds = 15;
         if (string.IsNullOrWhiteSpace(s.PreferredEncoderId)) s.PreferredEncoderId = "AUTO";
         SanitizeTablet(s.DefaultTablet);
         foreach (var kv in s.TabletProfiles.Values) SanitizeTablet(kv);
