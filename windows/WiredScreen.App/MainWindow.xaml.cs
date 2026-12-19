@@ -49,7 +49,7 @@ public partial class MainWindow : Window
         try
         {
             IsEnabled = false;
-            Title = "WiredScreen Host v0.8.1 — Đang ngắt màn hình mở rộng...";
+            Title = "WiredScreen — Đang ngắt màn hình mở rộng...";
 
             var (ok, message) = await _viewModel.ShutdownAsync("WindowClose");
             if (ok)
@@ -61,7 +61,7 @@ public partial class MainWindow : Window
 
             // Nếu cleanup thất bại -> không báo thành công giả, giữ recovery marker và cho người dùng chọn Retry hoặc thoát
             IsEnabled = true;
-            Title = "WiredScreen Host v0.8.1 — Lỗi ngắt màn hình mở rộng";
+            Title = "WiredScreen — Lỗi ngắt màn hình mở rộng";
             var choice = MessageBox.Show(
                 this,
                 $"Chưa thể ngắt/khôi phục màn hình mở rộng hoàn toàn:\n\n{message}\n\n" +

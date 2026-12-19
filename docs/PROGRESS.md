@@ -1,12 +1,25 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
 **Cập nhật lần cuối**: `2026-12-19`  
-**Phiên bản hiện tại**: `v0.8.0` (Xây dựng trên mốc `v0.7.0` @ commit `e3964d7`, tag an toàn `v0.7.0-pre-task08-checkpoint`)  
-**Task vừa hoàn thành**: **TASK 08 — Smart Display & Dummy Plug Management (`v0.8.0`)** (**HOÀN TẤT TRIỂN KHAI & DRY RUN — `91/91` xUNIT PASS + WINDOWS DEBUG/RELEASE `0 ERROR` + READ-ONLY `SDC_VALIDATE` PASSED TRÊN 3 MÀN HÌNH THẬT — CHỜ NGƯỜI DÙNG LIÊN KẾT DUMMY PLUG & NGHIỆM THU**)
+**Phiên bản hiện tại**: `v0.9.0` (Xây dựng trên mốc `v0.8.1` @ commit `e4ebfe8`, tag an toàn `v0.8.1-pre-task09-checkpoint`)  
+**Task vừa hoàn thành**: **TASK 09 — UI/UX Redesign & Streaming State Management (`v0.9.0`)** (**HOÀN TẤT TRIỂN KHAI — `105/105` xUNIT PASS (`--blame-hang-timeout 15s`) + WINDOWS DEBUG/RELEASE `0 WARNING, 0 ERROR` + FLUENT LIGHT/DARK UI + GRACE-PERIOD EXPIRATION FIX — CHỜ NGHIỆM THU RÚT CÁP USB THỰC TẾ 15s**)
 
 ---
 
 ## 1. Các Hạng mục Đã Hoàn thành Thực tế
+
+- [x] **Task 09 (`v0.9.0`) — Sửa lỗi Stale Streaming State P0 & Thiết kế lại Giao diện Fluent Native**:
+  - **Root Cause P0 (`Stale Streaming State` sau timeout 15s)**: Trong `SmartDisplayLifecycleManager.HandleUsbDisconnected`, sau khi `Task.Delay(15s)` kết thúc, manager **chỉ** gọi `HandleStopStreamingAsync(policy)` để ngắt Dummy Plug `UGREEN`, **không** phát sự kiện hết hạn ngược về `MainViewModel` và **không** dừng `VideoStreamingCoordinator` / `InputController`. Hệ quả là trạng thái UI kẹt ở `Reconnecting`, nút `Dừng phát hình` vẫn bật, FPS/bitrate cũ vẫn hiển thị và phải chờ cắm lại cáp mới nháy cập nhật.
+  - **Centralized State Management (`AppUiState` & Generation Token)**:
+    - Thêm `SmartDisplayLifecycleManager`: `_graceGeneration`, `_graceRemainingSeconds`, `PeriodicTimer(1s)` phát `GraceCountdownUpdated` và `GracePeriodExpired`, `CancelGracePeriod()`, chống tạo trùng parallel grace timer và lọc callback từ timer cũ.
+    - Thêm `MainViewModel.UiState.cs`: 12 trạng thái `AppUiState` duy nhất (`Disconnected` -> `DeviceDetected` -> `Connecting` -> `Authenticating` -> `Ready` -> `Starting` -> `Streaming` -> `ReconnectingGracePeriod` -> `Stopping` -> `RestoringDisplay` -> `RecoveryRequired` -> `Error`), cùng `CancelGracePeriodAndEndSessionAsync(reason)` (dừng input & release contacts -> stop & await streaming coordinator -> xóa video queue -> chạy display stop policy -> reset live metrics về `"--"` và lưu `"Phiên gần nhất"` riêng biệt -> chuyển UI dứt khoát về `Disconnected` / `Ready` / `RecoveryRequired`).
+    - Bảo vệ callback đến muộn: `StatisticsUpdated` và `ClientStatsReceived` bỏ qua nếu `!_streamingCoordinator.IsStreaming`.
+  - **Thiết kế lại `MainWindow.xaml` (Windows 11 Fluent-inspired, Tiếng Việt, `520 x 640 DIP` resizable)**:
+    - Bộ theme dùng chung `LightTheme.xaml`, `DarkTheme.xaml`, `Controls.xaml` + `ThemeManager` hỗ trợ `System` / `Light` / `Dark` (lưu `.local/ui-settings.json`).
+    - **Home**: Header tối giản (logo vector + `WiredScreen` + nút Cài đặt), minh họa vector PC ↔ USB ↔ Tablet đổi màu theo trạng thái thực tế, tên thân thiện (`Samsung Galaxy Tab S9 FE`), **một nút Primary CTA duy nhất (`46 DIP`)** đổi nhãn theo `AppUiState`, 3 hàng Quick Settings (`Màn hình`, `Chất lượng hình ảnh`, `Điều khiển`), footer (`USB`, `Chẩn đoán`, `v0.9.0`).
+    - **Settings** (7 mục: `Chung`, `Màn hình`, `Hình ảnh`, `Điều khiển`, `Kết nối`, `Nâng cao`, `Giới thiệu`) & **Diagnostics** (tách toàn bộ telemetry kỹ thuật, live metrics hiển thị `"--"` khi không phát, `Sao chép báo cáo`, `Mở thư mục log`, `Kiểm tra độ nét`, `Xóa nhật ký`) — giữ **100%** chức năng từ Task 01–08B.
+  - **Đồng bộ Android (`v0.9.0`, `versionCode = 11`)**: Giữ nguyên clean fullscreen & menu 3 ngón.
+  - **Kiểm thử tự động**: Bổ sung `Task09StateManagementTests` (`6` bài test mới) — tổng **`105/105` xUnit PASS trong `8.62s`** (`--blame-hang-timeout 15s`), Windows Debug & Release **`0 Warning, 0 Error`**.
 
 - [x] **Task 01 (`v0.1.0`)**: Nền tảng Windows + Android, phát hiện GPU/Encoder và giao tiếp USB Loopback hai chiều (`150.71 Mbps`, `0` lỗi CRC-32).
 - [x] **Task 02 + 03 + 04A (`v0.2.0`)**: Quản lý nguồn hiển thị, kênh truyền video nhị phân `BoundedChannel` + Backpressure, mã hóa H.264 phần cứng (`AMDh264Encoder`) và giải mã phần cứng Android (`c2.exynos.h264.decoder` -> `Fullscreen SurfaceView`).

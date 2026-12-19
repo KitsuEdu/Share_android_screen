@@ -72,7 +72,7 @@ public sealed class RelayCommand : ICommand
     public void RaiseCanExecuteChanged() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);
 }
 
-public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
+public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 {
     private const int MaxLogLines = 300;
 
@@ -299,6 +299,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         _smartSnapshotService = new SmartSnapshotAndRecoveryService();
         _displayLifecycle = new SmartDisplayLifecycleManager(_displayBackend, _displayIdentityService, _smartSnapshotService);
         _displayLifecycle.LogEmitted += (_, msg) => AppendLog(msg);
+        _displayLifecycle.GraceCountdownUpdated += (_, args) => RunOnUi(() => OnGraceCountdownUpdated(args.Generation, args.RemainingSeconds));
+        _displayLifecycle.GracePeriodExpired += (_, gen) => _ = OnGracePeriodExpiredAsync(gen);
+        InitializeTask09UiStateAndCommands();
         _selectedDisplayStopPolicy = DisplayStopPolicyOptions[0];
         _selectedDisplayPosition = DisplayPositionOptions[0];
         _streamingCoordinator = new VideoStreamingCoordinator(_transport, _perfMonitor);
@@ -346,7 +349,13 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         {
             RunOnUi(() =>
             {
+                if (!_streamingCoordinator.IsStreaming)
+                {
+                    return; // Bỏ qua gói stats cũ đến muộn sau khi phiên phát đã kết thúc
+                }
                 _lastClientStats = cStats;
+                LiveAndroidFpsDisplay = $"{cStats.RenderedFps:0.0} FPS";
+                LiveDecodeLatencyDisplay = $"{cStats.AverageDecodeMs:0.00} ms";
                 string decKind = cStats.IsHardwareDecoder ? "HW" : "SW";
                 ClientPerfStatsText =
                     $"Android: Nhận {cStats.ReceivedFps:0.0} | Giải mã {cStats.DecodedFps:0.0} | Hiển thị {cStats.RenderedFps:0.0} FPS (P95 {cStats.FrameIntervalP95Ms:0.1} ms @ {cStats.DisplayRefreshHz:0.#}Hz) | " +
@@ -369,22 +378,29 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                 if (streaming && _streamingCoordinator.ActiveConfiguration is { } cfg)
                 {
                     CurrentState = ConnectionState.Streaming;
+                    SetUiState(AppUiState.Streaming);
                     string kind = cfg.IsHardwareEncoder ? "Phần cứng" : "Phần mềm";
                     StreamStatusText = $"Đang phát: {cfg.SourceName} -> {cfg.StreamWidth}x{cfg.StreamHeight} [{cfg.H264ProfileLevelSummary}] @ {cfg.Fps} FPS ({cfg.EncoderName} [{kind}])";
                 }
                 else
                 {
-                    _lastHostStats = null;
+                    SaveLastSessionSummaryAndClearLiveMetrics();
                     _ = _inputController.NotifyStreamStoppedAsync("Streaming state became inactive");
                     if (_transport.IsClientAuthenticated)
                     {
                         CurrentState = ConnectionState.Connected;
+                        SetUiState(AppUiState.Ready);
+                    }
+                    else if (UiState != AppUiState.ReconnectingGracePeriod && UiState != AppUiState.RecoveryRequired)
+                    {
+                        SetUiState(AppUiState.Disconnected);
                     }
 
-                    StreamStatusText = "Đã dừng phát hình (Kết nối USB vẫn sẵn sàng)";
+                    StreamStatusText = "Chưa phát hình";
                 }
 
                 RefreshImageQualityDiagnosticsText();
+                RefreshDerivedUiProperties();
                 RefreshCommandStates();
             });
         };
@@ -392,7 +408,13 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         {
             RunOnUi(() =>
             {
+                if (!_streamingCoordinator.IsStreaming)
+                {
+                    return; // Bỏ qua metrics đến muộn sau khi phiên phát đã kết thúc
+                }
                 _lastHostStats = hStats;
+                LiveHostFpsDisplay = $"{hStats.OutputFps:0.0} FPS";
+                LiveBitrateDisplay = $"{hStats.ActualBitrateMbps:0.00} Mbps";
                 string encTag = hStats.IsHardwareEncoder
                     ? (hStats.IsGpuPipelineActive ? "HW+GPU-ZeroReadback" : "HW")
                     : "SW";
@@ -652,10 +674,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                     }
                     else if (!_streamingCoordinator.IsStreaming)
                     {
-                        StreamStatusText = $"Đã chọn nguồn: {value.DisplayName} — Nhấn '2. Bắt đầu phát hình' để truyền sang Tablet";
+                        StreamStatusText = $"Đã chọn nguồn: {value.DisplayName}";
                     }
                 }
                 RefreshImageQualityDiagnosticsText();
+                RefreshDerivedUiProperties();
                 RefreshCommandStates();
             }
         }
@@ -671,6 +694,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
                 _selectedResolution = value;
                 OnPropertyChanged();
                 RefreshImageQualityDiagnosticsText();
+                RefreshDerivedUiProperties();
             }
         }
     }
@@ -678,7 +702,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
     public FpsOption SelectedFps
     {
         get => _selectedFps;
-        set { _selectedFps = value; OnPropertyChanged(); }
+        set { _selectedFps = value; OnPropertyChanged(); RefreshDerivedUiProperties(); }
     }
 
     public BitrateOption SelectedBitrate
@@ -806,6 +830,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         OnPropertyChanged(nameof(IsViewOnlySelected));
         OnPropertyChanged(nameof(IsDirectTouchSelected));
         OnPropertyChanged(nameof(IsTrackpadSelected));
+        OnPropertyChanged(nameof(QuickControlValue));
     }
 
     public string InputControllingDeviceText { get => _inputControllingDeviceText; private set { _inputControllingDeviceText = value; OnPropertyChanged(); } }
@@ -1758,29 +1783,66 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         if (state == ConnectionState.Connected)
         {
             _displayLifecycle.HandleUsbReconnected();
+            GraceCountdownSeconds = 0;
             UsbTransportStatusText = $"Đã kết nối bảo mật (127.0.0.1:{_transport.BoundLoopbackPort} | Reconnect: {_transport.ReconnectCount})";
+            if (_streamingCoordinator.IsStreaming)
+            {
+                SetUiState(AppUiState.Streaming);
+            }
+            else
+            {
+                SetUiState(AppUiState.Ready);
+            }
         }
         else if (state == ConnectionState.WaitingForClient)
         {
             UsbTransportStatusText = $"Tunnel sẵn sàng tại 127.0.0.1:{_transport.BoundLoopbackPort} — Đang tự động kết nối Android...";
+            SetUiState(AppUiState.Connecting);
         }
         else if (state == ConnectionState.Authenticating)
         {
             UsbTransportStatusText = $"Đang xác thực HMAC với Android tại 127.0.0.1:{_transport.BoundLoopbackPort}...";
+            SetUiState(AppUiState.Authenticating);
         }
         else if (state == ConnectionState.Reconnecting)
         {
-            if (_activeTabletProfile is not null)
+            bool wasStreaming = _streamingCoordinator.IsStreaming || UiState == AppUiState.Streaming;
+            if (wasStreaming || (_activeTabletProfile is { Lifecycle.AutoManageDisplay: true }))
             {
-                _displayLifecycle.HandleUsbDisconnected(_activeTabletProfile.Lifecycle);
+                DisplayLifecyclePolicy pol = GetEffectiveDisplayLifecyclePolicy();
+                _displayLifecycle.HandleUsbDisconnected(pol, isStreamingActive: wasStreaming);
+                _ = _inputController.EmergencyStopInputAsync("USB mất kết nối — tạm khóa điều khiển");
+                SetUiState(AppUiState.ReconnectingGracePeriod);
+                UsbTransportStatusText = $"Mất kết nối USB — đang chờ kết nối lại ({_displayLifecycle.GraceRemainingSeconds}s)...";
             }
-            UsbTransportStatusText = "Tạm mất kết nối TCP — Đang chờ Android tự động kết nối lại...";
+            else
+            {
+                SetUiState(AppUiState.Disconnected);
+                UsbTransportStatusText = "Đã mất kết nối USB";
+            }
         }
         else if (state == ConnectionState.Disconnected)
         {
+            if (UiState != AppUiState.RecoveryRequired)
+            {
+                SetUiState(AppUiState.Disconnected);
+            }
             UsbTransportStatusText = "Đã ngắt kết nối";
         }
+        else if (state == ConnectionState.DeviceDetected)
+        {
+            SetUiState(AppUiState.DeviceDetected);
+        }
+        else if (state == ConnectionState.WaitingForDevice)
+        {
+            SetUiState(AppUiState.Disconnected);
+        }
+        else if (state == ConnectionState.Error)
+        {
+            SetUiState(AppUiState.Error);
+        }
 
+        RefreshDerivedUiProperties();
         RefreshCommandStates();
     }
 

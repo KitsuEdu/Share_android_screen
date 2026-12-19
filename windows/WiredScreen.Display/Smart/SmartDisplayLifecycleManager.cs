@@ -18,6 +18,8 @@ public sealed class SmartDisplayLifecycleManager : IDisposable
     private readonly SemaphoreSlim _opLock = new(1, 1);
 
     private CancellationTokenSource? _gracePeriodCts;
+    private long _graceGeneration;
+    private int _graceRemainingSeconds;
     private SmartDisplaySnapshot? _activePreSessionSnapshot;
     private string? _activeTargetMonitorPath;
     private bool _wiredScreenChangedDisplayInSession;
@@ -25,9 +27,13 @@ public sealed class SmartDisplayLifecycleManager : IDisposable
 
     public DisplayLifecycleState State { get; private set; } = DisplayLifecycleState.Idle;
     public bool DidModifyTopologyInCurrentSession => _wiredScreenChangedDisplayInSession;
+    public int GraceRemainingSeconds => Volatile.Read(ref _graceRemainingSeconds);
+    public long CurrentGraceGeneration => Interlocked.Read(ref _graceGeneration);
 
     public event EventHandler<DisplayLifecycleState>? StateChanged;
     public event EventHandler<string>? LogEmitted;
+    public event EventHandler<(long Generation, int RemainingSeconds)>? GraceCountdownUpdated;
+    public event EventHandler<long>? GracePeriodExpired;
 
     public SmartDisplayLifecycleManager(
         IDisplayConfigurationBackend backend,
@@ -545,36 +551,65 @@ public sealed class SmartDisplayLifecycleManager : IDisposable
         }
     }
 
-    public void HandleUsbDisconnected(DisplayLifecyclePolicy policy)
+    public void HandleUsbDisconnected(DisplayLifecyclePolicy policy, bool isStreamingActive = true)
     {
-        if (!policy.AutoManageDisplay || policy.StopPolicy == DisplayStopPolicy.KeepAlwaysActive)
+        if (!isStreamingActive && (!policy.AutoManageDisplay || policy.StopPolicy == DisplayStopPolicy.KeepAlwaysActive))
         {
             return;
         }
 
-        int graceSec = Math.Clamp(policy.DisconnectGracePeriodSeconds, 3, 120);
+        // Chống tạo nhiều timer song song nếu đang trong grace period
+        if (_gracePeriodCts is not null && State == DisplayLifecycleState.WaitingUsbGracePeriod)
+        {
+            return;
+        }
+
+        int graceSec = Math.Clamp(policy.DisconnectGracePeriodSeconds, 1, 120);
         CancelPendingGracePeriodLocked();
 
+        long gen = Interlocked.Increment(ref _graceGeneration);
         var cts = new CancellationTokenSource();
         _gracePeriodCts = cts;
+        Volatile.Write(ref _graceRemainingSeconds, graceSec);
         SetState(DisplayLifecycleState.WaitingUsbGracePeriod);
-        LogEmitted?.Invoke(this, $"[Display Lifecycle] Mất kết nối USB — giữ nguyên Dummy Plug trong {graceSec} giây chờ reconnect...");
+        GraceCountdownUpdated?.Invoke(this, (gen, graceSec));
+        LogEmitted?.Invoke(this, $"[Display Lifecycle] Mất kết nối USB — chờ kết nối lại trong {graceSec} giây (gen={gen})...");
 
         _ = Task.Run(async () =>
         {
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(graceSec), cts.Token).ConfigureAwait(false);
-                if (!cts.IsCancellationRequested)
+                using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+                int remaining = graceSec;
+                while (remaining > 0 && await timer.WaitForNextTickAsync(cts.Token).ConfigureAwait(false))
                 {
-                    await HandleStopStreamingAsync(policy, CancellationToken.None).ConfigureAwait(false);
+                    if (Interlocked.Read(ref _graceGeneration) != gen || cts.IsCancellationRequested)
+                    {
+                        return;
+                    }
+
+                    remaining--;
+                    Volatile.Write(ref _graceRemainingSeconds, remaining);
+                    GraceCountdownUpdated?.Invoke(this, (gen, remaining));
+                }
+
+                if (Interlocked.Read(ref _graceGeneration) == gen && !cts.IsCancellationRequested)
+                {
+                    DisplayLifecycleFileLogger.Write("LIFECYCLE", $"GracePeriodExpired=True Generation={gen} GraceSec={graceSec}");
+                    GracePeriodExpired?.Invoke(this, gen);
                 }
             }
             catch (OperationCanceledException)
             {
-                // Đã reconnect kịp thời trong grace period -> hủy thao tác tắt màn hình!
+                // Đã reconnect kịp thời hoặc người dùng hủy chờ -> không tắt màn hình / không expire!
             }
         });
+    }
+
+    public void CancelGracePeriod()
+    {
+        CancelPendingGracePeriodLocked();
+        Volatile.Write(ref _graceRemainingSeconds, 0);
     }
 
     public void HandleUsbReconnected()
@@ -582,6 +617,7 @@ public sealed class SmartDisplayLifecycleManager : IDisposable
         if (_gracePeriodCts is not null)
         {
             CancelPendingGracePeriodLocked();
+            Volatile.Write(ref _graceRemainingSeconds, 0);
             if (State == DisplayLifecycleState.WaitingUsbGracePeriod)
             {
                 SetState(DisplayLifecycleState.Streaming);
@@ -774,6 +810,8 @@ public sealed class SmartDisplayLifecycleManager : IDisposable
 
     private void CancelPendingGracePeriodLocked()
     {
+        Interlocked.Increment(ref _graceGeneration);
+        Volatile.Write(ref _graceRemainingSeconds, 0);
         if (_gracePeriodCts is not null)
         {
             try { _gracePeriodCts.Cancel(); } catch { }

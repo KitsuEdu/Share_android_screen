@@ -13,6 +13,7 @@ public partial class App : Application
     {
         CrashDiagnosticsService.RecordEvent("APP_STARTUP", "WiredScreen Host khởi chạy.");
         CrashDiagnosticsService.CheckAndRecoverPreviousCrashSentinel();
+        ThemeManager.ApplyTheme(ThemeManager.LoadSavedPreference());
 
         AppDomain.CurrentDomain.UnhandledException += OnAppDomainUnhandledException;
         DispatcherUnhandledException += OnDispatcherUnhandledException;

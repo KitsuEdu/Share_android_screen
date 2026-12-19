@@ -4,6 +4,27 @@ Mọi thay đổi đáng chú ý của dự án **WiredScreen** được ghi nh�
 
 ---
 
+## [0.9.0] — 2026-12-19 (Task 09 — UI/UX Redesign & Streaming State Management)
+
+### Đã sửa (Fixed)
+- **P0 — Stale Streaming State sau khi rút cáp USB và hết 15 giây reconnect**:
+  - `SmartDisplayLifecycleManager` bổ sung `_graceGeneration`, `PeriodicTimer(1s)`, `GraceCountdownUpdated`, `GracePeriodExpired`, `CancelGracePeriod()`, chống tạo trùng grace timer và lọc sự kiện từ timer cũ.
+  - `MainViewModel.UiState.cs` bổ sung `CancelGracePeriodAndEndSessionAsync(reason)`: dừng input & release toàn bộ contact, stop & await capture/encoder/cursor workers, xóa video queue, thực thi chính sách màn hình (`DisableDummyPlug` / `RestorePreSession`), lưu thống kê `"Phiên gần nhất"`, reset toàn bộ live metrics về `"--"`, và chuyển trạng thái UI dứt khoát về `Disconnected` / `Ready` / `RecoveryRequired`.
+  - Bỏ qua các callback `StatisticsUpdated` và `ClientStatsReceived` đến muộn khi `!_streamingCoordinator.IsStreaming`.
+
+### Đã thay đổi (Changed)
+- **Thiết kế lại hoàn toàn giao diện Windows Host (`MainWindow.xaml`)** theo phong cách **Minimal Native Windows 11 Fluent-inspired** (`520 x 640 DIP`, resizable, tiếng Việt có dấu):
+  - Bộ `ResourceDictionary` dùng chung (`LightTheme.xaml`, `DarkTheme.xaml`, `Controls.xaml`) + `ThemeManager` (`System` / `Light` / `Dark`).
+  - Trang chủ tối giản với minh họa vector PC ↔ USB ↔ Tablet theo trạng thái thực tế, **1 nút hành động chính duy nhất (`46 DIP`)** đổi theo `AppUiState` (12 trạng thái), 3 hàng Quick Settings (`Màn hình`, `Chất lượng hình ảnh`, `Điều khiển`) và Footer (`USB`, `Chẩn đoán`, `v0.9.0`).
+  - Tách riêng trang **Cài đặt** (7 mục: `Chung`, `Màn hình`, `Hình ảnh`, `Điều khiển`, `Kết nối`, `Nâng cao`, `Giới thiệu`) và trang **Chẩn đoán kỹ thuật** (hiển thị `"--"` khi không phát, `Sao chép báo cáo`, `Mở thư mục log`, `Kiểm tra độ nét`) — giữ nguyên 100% tính năng Task 01–08B.
+- Đồng bộ phiên bản Windows Host & Android Client lên `v0.9.0` (`versionCode = 11`).
+
+### Đã kiểm thử (Tests)
+- Bổ sung `Task09StateManagementTests` (6 kịch bản vòng đời grace period, reconnect, cancel idempotent, duplicate disconnect, app exit during grace period, auto-manage off).
+- Tổng kết quả: **`105/105` xUnit PASS trong `8.62s`** (`--blame-hang-timeout 15s`), Windows Debug & Release **`0 Warning, 0 Error`**.
+
+---
+
 ## [0.8.0] — 2026-12-19 (Task 08 — Smart Display & Dummy Plug Management)
 
 ### Đã thêm (Added)
