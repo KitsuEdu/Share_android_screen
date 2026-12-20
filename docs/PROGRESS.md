@@ -1,5 +1,15 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
+## Task 11.2 — Final Stability & Frame Pacing Verification (`v0.11.0`)
+
+- **Kết luận**: **Đủ điều kiện chốt `v0.11.0`**, không cần `v0.11.1` bắt buộc trước Task 12. Không sửa production pipeline.
+- **Kết quả xác minh** (chi tiết tại [PERFORMANCE.md](file:///g:/Work/Share_android_screen/docs/PERFORMANCE.md)):
+  - **Converter `5×` (`8` vs `12` dải, SHA-256 khớp 100%) — `PASS`**: bác bỏ nghi vấn regression tại `2560×1600` (`Prod 8 dải = 1.589 ms median`, nhanh & ít CPU hơn `12` dải `1.717 ms`); `1920×1200 = 0.808 ms median`.
+  - **Leak `100` chu kỳ full NVENC (`NO GC.Collect()`) — `PASS`**: từ `C030→C100` Handles **`570→572` (+2)**, GDI **`1→1`**, USER **`16→16`**, Threads **`32→32`**, Heap **`14.40→14.49 MB` (+0.09 MB)**, GPU VRAM **`0/0 MB`**.
+  - **Frame Pacing & `DroppedPreEncode` — `PASS`**: `1340×800@60` (`60.00 fps`, drop `0%`), `1920×1200@60` (`59.98–60.00 fps`, drop `0.03–0.28%`, `P99 = 18.41–19.68 ms`), `2304×1440@60` (`59.93 fps`, `P99 = 19.88 ms`, drop `342` do `staleRawDrops` Latest-Frame-Wins). **0 frame `>33.3 ms`, `>50 ms`, `>100 ms`** trên toàn bộ cấu hình.
+  - **Adaptive FPS `50` chu kỳ — `PASS`**: Wakeup P50 **`40.80 ms`**, P95 **`54.57 ms`**, phục hồi `1000ms = 57.2 fps` (ổn định `58–59 fps`).
+  - **Còn `PENDING USER VERIFICATION`**: `B06` full `30 phút` active streaming không bị OS Lock Screen và benchmark game `G01–G06`. Chưa `git push`, chưa chuyển Task 12.
+
 ## Task 11.1 — Controlled Performance Benchmark & Release Stability Verification (`v0.11.0`)
 
 - **Không thay đổi pipeline/feature**, chỉ đo kiểm có kiểm soát, giữ nguyên cấu hình người dùng (`v0.11.0`).

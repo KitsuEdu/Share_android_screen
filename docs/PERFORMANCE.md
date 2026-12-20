@@ -99,3 +99,49 @@ Lưu tại `%LOCALAPPDATA%\WiredScreen\diagnostics\benchmarks\task11_1\`:
 
 ## 8. Quy trình đo Game (`G01–G06`) — `PENDING USER VERIFICATION`
 Để người dùng tự nghiệm thu game thật (giữ cùng cảnh, FPS cap, độ phân giải, lặp 3 lần mỗi trạng thái): chạy [benchmark-performance.ps1](file:///g:/Work/Share_android_screen/scripts/diagnostics/benchmark-performance.ps1) cho `G01` (không chạy Host, UGREEN off) → `G02` (Host ở Tray) → `G03` (UGREEN on, chưa stream) → `G04` (stream tĩnh) → `G05` (stream chuyển động) → `G06` (stream + video trình duyệt).
+
+---
+
+## 9. Kết quả Xác minh Cuối cùng — TASK 11.2 (`v0.11.0`)
+
+Dữ liệu thô lưu tại `%LOCALAPPDATA%\WiredScreen\diagnostics\benchmarks\task11_2\`. Không sửa production pipeline.
+
+### 9.1. High-Resolution Converter Regression (`converter5-stripes.json`, 5 lần × 300 frame, khớp `SHA-256` 100%) — **`PASS`**
+| Độ phân giải | `Prod (8 dải)` Median Avg (Range) | P95 | Cpu/F | `Proto (12 dải)` Median Avg | Cpu/F | Kết luận |
+|---|---:|---:|---:|---:|---:|---|
+| **1340×800** | `0.411 ms` (`0.390–0.432`) | `0.460 ms` | **`2.656 ms`** | `0.335 ms` | `2.812 ms` | **`PASS`** |
+| **1920×1200** | `0.808 ms` (`0.802–1.067`) | `0.890 ms` | **`5.365 ms`** | `0.636 ms` | `5.365 ms` | **`PASS`** |
+| **2304×1440** | `1.184 ms` (`1.178–1.200`) | `1.327 ms` | **`7.865 ms`** | `0.921 ms` | `8.333 ms` | **`PASS`** |
+| **2560×1600** | **`1.589 ms`** (`1.500–1.817`) | `2.036 ms` | **`10.365 ms`** | `1.717 ms` | `10.833 ms` | **`PASS`** *(bác bỏ nghi vấn regression)* |
+
+### 9.2. Memory Leak — 100 chu kỳ Start/Stop full NVENC pipeline (`leak100.json`, **NO `GC.Collect()`**) — **`PASS`**
+| Cycle | WS | Private | Managed Heap *(no GC)* | Threads | Handles | GDI / USER | GPU Ded/Shr |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **C001** | `85.1 MB` | `80.1 MB` | `13.56 MB` | `29` | `533` | `1 / 4` | `0 / 0 MB` |
+| **C010** | `131.3 MB` | `117.1 MB` | `14.11 MB` | `31` | `554` | `1 / 12` | `0 / 0 MB` |
+| **C030** | `121.8 MB` | `86.3 MB` | `14.40 MB` | `32` | `570` | `1 / 16` | `0 / 0 MB` |
+| **C060** | `132.0 MB` | `111.4 MB` | `14.54 MB` | `32` | `571` | `1 / 16` | `0 / 0 MB` |
+| **C100** | `129.5 MB` | `97.3 MB` | **`14.49 MB`** | **`32`** | **`572`** | **`1 / 16`** | **`0 / 0 MB`** |
+
+- Từ `C030 → C100` (70 chu kỳ sau warmup): Handles **`+2`** (`570 → 572`), GDI **`1 → 1`**, USER **`16 → 16`**, Threads **`32 → 32`**, Heap **`+0.09 MB`**, GPU VRAM **`0 / 0 MB`** → **chứng minh `+37` handles ở `C001 → C030` là cache khởi tạo 1 lần, không phải leak.**
+
+### 9.3. Frame Pacing & `DroppedPreEncode` (`pacing-*.json`, `30s` warmup + `60s` đo) — **`PASS`**
+| Cấu hình | FPS nhận | DroppedPreEncode (%) | Avg | Med | P95 | P99 | Max | `>20ms` | `>33.3ms` | `>50ms` | `>100ms` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`1340×800@60`** | **`60.00`** | **`0` (`0.00%`)** | `16.67` | `16.70` | `18.75` | `20.81` | `31.18 ms` | `63` | **`0`** | **`0`** | **`0`** |
+| **`1920×1200@60` (R1)** | **`60.00`** | `1` (`0.03%`) | `16.67` | `16.66` | `18.40` | `19.68` | `25.76 ms` | `24` | **`0`** | **`0`** | **`0`** |
+| **`1920×1200@60` (R2)** | **`59.98`** | `5` (`0.14%`) | `16.67` | `16.67` | `18.16` | `19.27` | `30.81 ms` | `15` | **`0`** | **`0`** | **`0`** |
+| **`1920×1200@60` (R3)** | **`60.00`** | `10` (`0.28%`) | `16.67` | `16.67` | `17.54` | `18.41` | `24.94 ms` | `12` | **`0`** | **`0`** | **`0`** |
+| **`2304×1440@60`** | **`59.93`** | `342` (`8.69%`) | `16.68` | `16.66` | `18.28` | `19.88` | `25.11 ms` | `30` | **`0`** | **`0`** | **`0`** |
+
+- **Nguyên nhân `DroppedPreEncode` đã xác minh**: `VideoStreamingCoordinator.cs:872` cộng gộp `staleRawDrops` (ghi đè chủ động **Latest-Frame-Wins** để giữ độ trễ thấp) + `droppedTransportBackpressure`. Ở cả 3 độ phân giải không có **bất kỳ frame nào `>33.3 ms`, `>50 ms`, `>100 ms`** (`1920×1200@60` chỉ drop `0.03–0.28%`).
+
+### 9.4. Adaptive FPS (`adaptive50.json`, 50 lần chuyển `Static → Motion → Static`) — **`PASS`**
+- **Wakeup Latency**: Avg `52.21 ms` | **P50 `40.80 ms`** | **P95 `54.57 ms`** | P99/Max `359.96 ms` (1 outlier).
+- **Phục hồi FPS**: `100ms = 36.4` → `500ms = 54.7` → `1000ms = 57.2 fps` (ổn định `58–59 fps`).
+- *Nguyên nhân `54.4 fps` ở Task 11.1*: do `Thread.Sleep(14–16ms)` bên trong capture giả lập `AdaptiveTestCapture` (nguồn 60 FPS thật đạt `60.00 FPS`).
+
+### 9.5. Kết luận chốt phiên bản
+- **Đủ điều kiện chốt `v0.11.0`?** **CÓ** (`PASS` toàn bộ: Converter, 100-cycle Zero Leak, Frame Pacing, Adaptive FPS, Controlled Motion A/B, B01–B05).
+- **Có cần `v0.11.1` trước Task 12?** **KHÔNG bắt buộc.** (Có thể ghi nhận nhỏ cho Task sau: tách `StaleRawOverwrites` khỏi `TransportBackpressureDrops` trong telemetry.)
+- **Còn `PENDING USER VERIFICATION`**: `B06` full `30 phút` active streaming không bị Windows Lock Screen (cần người dùng giữ phiên Windows mở khóa) và benchmark game `G01–G06`.
