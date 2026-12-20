@@ -46,12 +46,6 @@ public sealed class DisplayTopologySnapshotService
 
     public static string ResolveDefaultSnapshotDirectory()
     {
-        string? repoRoot = TryFindRepoRoot();
-        if (!string.IsNullOrWhiteSpace(repoRoot))
-        {
-            return Path.Combine(repoRoot, ".local", "display-snapshots");
-        }
-
         string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         return Path.Combine(localAppData, "WiredScreen", "display-snapshots");
     }

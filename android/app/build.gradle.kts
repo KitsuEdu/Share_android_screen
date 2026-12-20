@@ -43,8 +43,8 @@ android {
         applicationId = "com.wiredscreen.client"
         minSdk = 26
         targetSdk = 34
-        versionCode = 12
-        versionName = "1.0.0-rc1"
+        versionCode = 13
+        versionName = "1.0.0-rc2"
     }
 
     if (hasReleaseSigning) {
