@@ -82,10 +82,17 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
     private int _rotation = 1; // 1=Identity, 2=Rotate90, 3=Rotate180, 4=Rotate270
     private ulong _frameIndex;
     private bool _hasCapturedAtLeastOneFrame;
+    private bool _hasEverCapturedFrame;
     private bool _loggedFirstAcquireCall;
     private readonly Stopwatch _duplicationInitStopwatch = new();
     private bool _attemptedOneShotGdiFallback;
+    private const int DXGI_ERROR_ACCESS_DENIED = unchecked((int)0x80070005);
+    private const int MaxTransientAccessDeniedRetries = 120; // 120 * 500ms = 60s grace window for UAC / transient Secure Desktop
+
     private int _consecutiveAccessLostRecoveries;
+    private int _transientAccessDeniedRetries;
+    private long _nextReinitAllowedTick;
+    private bool _hasLoggedAccessDeniedBackoff;
     private bool _disposed;
 
     public string EngineName => IsUsingGpuResidentZeroReadback
@@ -495,10 +502,21 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
             if (hr != 0 || _duplication is null)
             {
                 CrashDiagnosticsService.RecordStage(5, "DxgiDuplicationInitFailed", $"Output={_outputIndex}", hr);
-                throw new InvalidOperationException($"DuplicateOutput thất bại (0x{hr:X8}). Màn hình có thể đang ở Secure Desktop (UAC/LockScreen) hoặc đạt giới hạn phiên DXGI.");
+                var ex = new InvalidOperationException($"DuplicateOutput thất bại (0x{hr:X8}). Màn hình có thể đang ở Secure Desktop (UAC/LockScreen) hoặc đạt giới hạn phiên DXGI.");
+                ex.Data["DxgiHr"] = hr;
+                throw ex;
             }
 
-            CrashDiagnosticsService.RecordStage(5, "DxgiDuplicationInitialized", $"Output={_outputIndex}, Size={logicalW}x{logicalH}, Rot={_rotation}", hr);
+            bool recoveredFromAccessDenied = _hasLoggedAccessDeniedBackoff;
+            _consecutiveAccessLostRecoveries = 0;
+            _transientAccessDeniedRetries = 0;
+            _nextReinitAllowedTick = 0;
+            _hasLoggedAccessDeniedBackoff = false;
+            CrashDiagnosticsService.RecordStage(
+                5,
+                recoveredFromAccessDenied ? "DxgiDuplicationRecoveredAfterAccessDenied" : "DxgiDuplicationInitialized",
+                $"Output={_outputIndex}, Size={logicalW}x{logicalH}, Rot={_rotation}",
+                hr);
 
             uint rawTexW = (_rotation is 2 or 4) ? (uint)logicalH : (uint)logicalW;
             uint rawTexH = (_rotation is 2 or 4) ? (uint)logicalW : (uint)logicalH;
@@ -623,6 +641,50 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
         EnsureOutputBuffers(orientedW, orientedH);
     }
 
+    private bool TryRecoverDuplicationForTransientAccessLoss()
+    {
+        if (!_hasEverCapturedFrame)
+        {
+            InitializeDuplication();
+            return true;
+        }
+
+        try
+        {
+            InitializeDuplication();
+            return true;
+        }
+        catch (InvalidOperationException ex) when (ex.Data["DxgiHr"] is int dxgiHr && dxgiHr == DXGI_ERROR_ACCESS_DENIED)
+        {
+            // Transient Secure Desktop (e.g. UAC prompt, installer dialog, Ctrl+Alt+Del, brief display mode switch):
+            // Never capture Secure Desktop frames; emit nothing and retry cleanly after 500ms backoff up to 60s.
+            _transientAccessDeniedRetries++;
+            _nextReinitAllowedTick = Stopwatch.GetTimestamp() + (Stopwatch.Frequency / 2);
+
+            if (!_hasLoggedAccessDeniedBackoff)
+            {
+                _hasLoggedAccessDeniedBackoff = true;
+                CrashDiagnosticsService.RecordStage(
+                    5,
+                    "DxgiAccessDeniedBackoffStart",
+                    $"Output={_outputIndex}, Reason=TransientSecureDesktopOrAccessDenied, RetryLimit={MaxTransientAccessDeniedRetries}",
+                    DXGI_ERROR_ACCESS_DENIED);
+            }
+
+            if (_transientAccessDeniedRetries >= MaxTransientAccessDeniedRetries)
+            {
+                CrashDiagnosticsService.RecordStage(
+                    5,
+                    "DxgiAccessDeniedBackoffExhausted",
+                    $"Output={_outputIndex}, Retries={_transientAccessDeniedRetries}",
+                    DXGI_ERROR_ACCESS_DENIED);
+                throw;
+            }
+
+            return false;
+        }
+    }
+
     public unsafe bool TryCaptureNextFrame(int timeoutMs, out CapturedBgraFrame? frame)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -630,7 +692,17 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
 
         if (_duplication is null || _d3dContext is null)
         {
-            InitializeDuplication();
+            long now = Stopwatch.GetTimestamp();
+            if (_nextReinitAllowedTick > 0 && now < _nextReinitAllowedTick)
+            {
+                Thread.Sleep(Math.Clamp(timeoutMs > 0 ? timeoutMs : 16, 4, 25));
+                return false;
+            }
+
+            if (!TryRecoverDuplicationForTransientAccessLoss())
+            {
+                return false;
+            }
         }
 
         var sw = Stopwatch.StartNew();
@@ -672,7 +744,7 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
                 throw new InvalidOperationException($"Mất quyền truy cập DXGI Desktop Duplication liên tiếp (0x{hr:X8}).");
             }
 
-            InitializeDuplication();
+            TryRecoverDuplicationForTransientAccessLoss();
             return false;
         }
 
@@ -733,7 +805,7 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
                     EnsureOutputBuffers((int)texDesc.Width, (int)texDesc.Height);
                     int slot = (_gpuRingWriteIndex++) & 3;
                     _d3dContext!.CopyResource(_gpuFrameRing[slot]!, gpuTexture);
-                    _hasCapturedAtLeastOneFrame = true;
+                    _hasCapturedAtLeastOneFrame = true; _hasEverCapturedFrame = true;
 
                     sw.Stop();
                     frame = BuildCapturedFrame(
@@ -777,7 +849,7 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
                         "FirstValidDxgiDesktopTexture",
                         $"Size={_width}x{_height}, LastPresentTime={frameInfo.LastPresentTime}, ElapsedInitMs={_duplicationInitStopwatch.ElapsedMilliseconds}");
                 }
-                _hasCapturedAtLeastOneFrame = true;
+                _hasCapturedAtLeastOneFrame = true; _hasEverCapturedFrame = true;
             }
 
             byte[] finalBuffer = IsIndependentCursorActive ? _desktopBuffer : ComposeOutputBufferWithCursor();
@@ -811,7 +883,7 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
             return false;
         }
 
-        _hasCapturedAtLeastOneFrame = true;
+        _hasCapturedAtLeastOneFrame = true; _hasEverCapturedFrame = true;
         byte[] gdiOut = IsIndependentCursorActive ? _desktopBuffer : ComposeOutputBufferWithCursor();
         captureCallSw.Stop();
         CrashDiagnosticsService.RecordStage(

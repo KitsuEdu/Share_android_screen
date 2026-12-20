@@ -146,6 +146,7 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
                  $"CaptureType={capture.GetType().Name}, SourceSize={capture.SourceWidth}x{capture.SourceHeight}, IndependentCursor={capture.SupportsIndependentCursor}, SharedD3DPtr=0x{capture.SharedD3D11DevicePtr:X}");
 
              ulong generation = ++_streamGeneration;
+            StreamTerminationLogger.ResetForNewSession();
              Interlocked.Exchange(ref _streamStartTimestampTicks, Stopwatch.GetTimestamp());
              Interlocked.Exchange(ref _awaitingAndroidFirstFrameAck, 1);
              _keyframeRequested = true;
@@ -322,6 +323,20 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
         await _lifecycleLock.WaitAsync().ConfigureAwait(false);
         try
         {
+            bool wasUserInitiated = reason.Contains("Người dùng", StringComparison.OrdinalIgnoreCase);
+            if (_streamCts is not null || ActiveConfiguration is not null)
+            {
+                StreamTerminationLogger.LogTermination(
+                    sessionId: _streamGeneration.ToString(),
+                    streamDuration: TimeSpan.Zero,
+                    stopReason: reason,
+                    triggerSource: wasUserInitiated ? "User" : "System",
+                    caller: "VideoStreamingCoordinator.StopStreamingAsync",
+                    wasUserInitiated: wasUserInitiated,
+                    usbAuthenticated: _transport.IsClientAuthenticated,
+                    displayId: ActiveConfiguration is null ? null : $"{ActiveConfiguration.StreamWidth}x{ActiveConfiguration.StreamHeight}@{ActiveConfiguration.Fps}");
+            }
+
             if (_streamCts is not null)
             {
                 await _streamCts.CancelAsync().ConfigureAwait(false);
@@ -565,6 +580,7 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
             }
             catch (Exception ex)
             {
+                StreamTerminationLogger.RecordFirstFailure("CaptureWorkerThread", ex.Message, ex, ex.Data["DxgiHr"] as int?);
                 CrashDiagnosticsService.RecordException("CaptureWorkerThread", ex);
                 fatalWorkerError = ex;
                 linkedCts.Cancel();
