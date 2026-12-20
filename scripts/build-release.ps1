@@ -1,6 +1,8 @@
 ﻿param(
     [Parameter(Mandatory = $false)]
-    [switch]$SkipAndroid = $false
+    [switch]$SkipAndroid = $false,
+    [Parameter(Mandatory = $false)]
+    [switch]$PromptSigningPassword = $false
 )
 
 $ErrorActionPreference = "Stop"
@@ -102,14 +104,31 @@ if ($iscc) {
 $androidStatus = "SKIPPED"
 $androidSigned = $false
 $androidCertSha256 = $null
+$androidDebuggable = $null
 $androidVersionCode = 12
 $androidVersionName = $version
 $gradleText = Get-Content (Join-Path $repoRoot "android\app\build.gradle.kts") -Raw
 if ($gradleText -match 'versionCode\s*=\s*(\d+)') { $androidVersionCode = [int]$Matches[1] }
 if ($gradleText -match 'versionName\s*=\s*"([^"]+)"') { $androidVersionName = $Matches[1] }
 
+$defaultKeystore = Join-Path $env:USERPROFILE "WiredScreen-Signing\wiredscreen-release.jks"
+$promptedBstr = [IntPtr]::Zero
+$createdTempEnv = $false
+
 if (-not $SkipAndroid) {
     Write-Host "[4/6] Building Android Release APK..."
+    if ($PromptSigningPassword -and (Test-Path $defaultKeystore) -and [string]::IsNullOrWhiteSpace($env:WIREDSCREEN_KEYSTORE_PASSWORD)) {
+        $secPw = Read-Host "Nhập mật khẩu release keystore ($defaultKeystore)" -AsSecureString
+        $promptedBstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secPw)
+        $plainPw = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($promptedBstr)
+        $env:WIREDSCREEN_KEYSTORE_PATH = $defaultKeystore
+        $env:WIREDSCREEN_KEY_ALIAS = "wiredscreen-release"
+        $env:WIREDSCREEN_KEYSTORE_PASSWORD = $plainPw
+        $env:WIREDSCREEN_KEY_PASSWORD = $plainPw
+        $plainPw = $null
+        $createdTempEnv = $true
+    }
+
     $javaCandidates = @(
         $env:JAVA_HOME,
         (Join-Path $repoRoot ".local\jdk17"),
@@ -125,17 +144,28 @@ if (-not $SkipAndroid) {
         if ($LASTEXITCODE -ne 0) { throw "Android assembleRelease thất bại." }
     } finally {
         Pop-Location
+        if ($createdTempEnv) {
+            Remove-Item Env:WIREDSCREEN_KEYSTORE_PASSWORD -ErrorAction SilentlyContinue
+            Remove-Item Env:WIREDSCREEN_KEY_PASSWORD -ErrorAction SilentlyContinue
+        }
+        if ($promptedBstr -ne [IntPtr]::Zero) {
+            [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($promptedBstr)
+        }
     }
 
     $signedApk = Join-Path $repoRoot "android\app\build\outputs\apk\release\app-release.apk"
     if (Test-Path $signedApk) {
         $sdkRoots = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, (Join-Path $env:LOCALAPPDATA "Android\Sdk")) | Where-Object { $_ } | Select-Object -Unique
         $apksigner = $null
+        $aapt2 = $null
         foreach ($r in $sdkRoots) {
             $btDir = Join-Path $r "build-tools"
             if (Test-Path $btDir) {
                 $apksigner = Get-ChildItem $btDir -Directory | Sort-Object Name -Descending | ForEach-Object {
                     Join-Path $_.FullName "apksigner.bat"
+                } | Where-Object { Test-Path $_ } | Select-Object -First 1
+                $aapt2 = Get-ChildItem $btDir -Directory | Sort-Object Name -Descending | ForEach-Object {
+                    Join-Path $_.FullName "aapt2.exe"
                 } | Where-Object { Test-Path $_ } | Select-Object -First 1
                 if ($apksigner) { break }
             }
@@ -149,6 +179,10 @@ if (-not $SkipAndroid) {
             if ($certLine) {
                 $androidCertSha256 = $certLine.Matches[0].Groups[1].Value
             }
+        }
+        if ($aapt2) {
+            $badging = & $aapt2 dump badging $signedApk 2>&1
+            $androidDebuggable = [bool]($badging | Select-String -Pattern "application-debuggable")
         }
         Copy-Item $signedApk (Join-Path $outDir "WiredScreen-Android-v$version.apk") -Force
         $androidSigned = $true
@@ -196,6 +230,7 @@ $manifest = [ordered]@{
         versionCode = $androidVersionCode
         versionName = $androidVersionName
         signed = $androidSigned
+        debuggable = $androidDebuggable
         signingCertificateSha256 = $androidCertSha256
         status = $androidStatus
     }

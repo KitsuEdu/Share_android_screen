@@ -1,19 +1,15 @@
 ﻿<#
 .SYNOPSIS
-    Creates a persistent WiredScreen Android release keystore OUTSIDE the repository.
-    Passwords are entered interactively using masked input, never echoed, never stored in Git.
+    Creates and verifies a persistent WiredScreen Android release keystore at
+    %USERPROFILE%\WiredScreen-Signing\wiredscreen-release.jks (outside repo & AppData).
+    Passwords are entered interactively using masked input, never echoed, never saved in Git.
 #>
 $ErrorActionPreference = "Stop"
 
-$signingDir = Join-Path $env:LOCALAPPDATA "WiredScreen\signing"
+$signingDir = Join-Path $env:USERPROFILE "WiredScreen-Signing"
 $keystorePath = Join-Path $signingDir "wiredscreen-release.jks"
 $alias = "wiredscreen-release"
-
-if (Test-Path $keystorePath) {
-    Write-Host "Release keystore đã tồn tại tại: $keystorePath"
-    Write-Host "Không tạo đè để bảo vệ danh tính ký số dài hạn của WiredScreen."
-    exit 0
-}
+$validityDays = 10958  # ~30 years
 
 $keytoolCmd = Get-Command keytool.exe -ErrorAction SilentlyContinue
 $keytool = if ($keytoolCmd) { $keytoolCmd.Source } else { $null }
@@ -29,14 +25,24 @@ if (-not $keytool) {
     throw "Không tìm thấy keytool.exe (JDK 17+)."
 }
 
+if (Test-Path $keystorePath) {
+    Write-Host "Release keystore đã tồn tại tại: $keystorePath"
+    Write-Host "KHÔNG tạo đè để bảo vệ danh tính ký số dài hạn của WiredScreen."
+    exit 0
+}
+
 New-Item -ItemType Directory -Path $signingDir -Force | Out-Null
 
-Write-Host "=== TẠO RELEASE KEYSTORE CHO WIREDSCREEN ANDROID ==="
-Write-Host "Vị trí lưu (ngoài repository): $keystorePath"
-Write-Host "Lưu ý: Mật khẩu sẽ được che khi nhập, không lưu vào Git và không in ra màn hình."
+Write-Host "========================================================="
+Write-Host " TẠO RELEASE KEYSTORE CHO WIREDSCREEN ANDROID (30 NĂM)"
+Write-Host "========================================================="
+Write-Host "Đường dẫn: $keystorePath"
+Write-Host "Alias:     $alias"
+Write-Host "Thuật toán: RSA 4096-bit | Thời hạn: $validityDays ngày (~30 năm)"
+Write-Host "Mật khẩu được che ký tự cục bộ, KHÔNG lưu plaintext và KHÔNG gửi đi đâu."
 Write-Host ""
 
-$pw1 = Read-Host "Nhập mật khẩu keystore (tối thiểu 8 ký tự)" -AsSecureString
+$pw1 = Read-Host "Nhập mật khẩu keystore (tối thiểu 12 ký tự khuyến nghị)" -AsSecureString
 $pw2 = Read-Host "Xác nhận lại mật khẩu keystore" -AsSecureString
 
 $bstr1 = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($pw1)
@@ -51,12 +57,13 @@ try {
         throw "Mật khẩu xác nhận không khớp."
     }
 
-    & $keytool -genkeypair -v `
+    & $keytool -genkeypair `
         -keystore $keystorePath `
         -alias $alias `
         -keyalg RSA `
         -keysize 4096 `
-        -validity 10000 `
+        -validity $validityDays `
+        -storetype JKS `
         -storepass $plain1 `
         -keypass $plain1 `
         -dname "CN=WiredScreen, O=WiredScreen Project, C=VN"
@@ -66,16 +73,15 @@ try {
     }
 
     Write-Host ""
-    Write-Host "=== ĐÃ TẠO RELEASE KEYSTORE THÀNH CÔNG ==="
-    Write-Host "Đường dẫn: $keystorePath"
-    Write-Host "Alias:     $alias"
-    Write-Host "SAO LƯU NGAY: Hãy copy tệp wiredscreen-release.jks và lưu mật khẩu vào trình quản lý mật khẩu riêng (offline/USB mã hóa)."
-    Write-Host "Nếu mất khóa này, bạn sẽ không thể cập nhật đè lên APK đã phát hành trước đó."
+    Write-Host "=== XÁC MINH KEYSTORE & CHỨNG CHỈ ==="
+    & $keytool -list -v -keystore $keystorePath -alias $alias -storepass $plain1 |
+        Select-String -Pattern "Alias name:|Valid from:|SHA256:|Signature algorithm name:"
+
     Write-Host ""
-    Write-Host "Để ký bản build Release, đặt biến môi trường trong phiên build cục bộ (không commit):"
-    Write-Host '  $env:WIREDSCREEN_KEYSTORE_PATH = "$env:LOCALAPPDATA\WiredScreen\signing\wiredscreen-release.jks"'
-    Write-Host '  $env:WIREDSCREEN_KEY_ALIAS = "wiredscreen-release"'
-    Write-Host '  (và WIREDSCREEN_KEYSTORE_PASSWORD / WIREDSCREEN_KEY_PASSWORD từ prompt bảo mật cục bộ)'
+    Write-Host "=== HOÀN TẤT — SAO LƯU NGAY ==="
+    Write-Host "Vị trí cần sao lưu: $keystorePath"
+    Write-Host "Hãy sao chép tệp này ra USB/ổ đĩa offline mã hóa và lưu mật khẩu vào trình quản lý mật khẩu."
+    Write-Host "Thư mục %USERPROFILE%\WiredScreen-Signing độc lập hoàn toàn với bộ cài/gỡ WiredScreen."
 } finally {
     if ($bstr1 -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr1) }
     if ($bstr2 -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr2) }

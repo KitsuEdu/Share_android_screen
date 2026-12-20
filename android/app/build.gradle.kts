@@ -7,11 +7,12 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// Optional external release signing configuration (outside repository, never committed).
-// Supports either environment variables or %LOCALAPPDATA%\WiredScreen\signing\signing.properties.
+// Optional external release signing configuration (outside repository & AppData, never committed).
+// Preferred: local process environment variables (no plaintext password saved on disk).
+// Fallback: optional %USERPROFILE%\WiredScreen-Signing\signing.properties.
 val signingProps = Properties()
-val externalSigningFile = System.getenv("LOCALAPPDATA")?.let {
-    file("$it/WiredScreen/signing/signing.properties")
+val externalSigningFile = System.getenv("USERPROFILE")?.let {
+    file("$it/WiredScreen-Signing/signing.properties")
 }
 if (externalSigningFile != null && externalSigningFile.exists()) {
     FileInputStream(externalSigningFile).use { signingProps.load(it) }
@@ -21,10 +22,13 @@ fun signingValue(envName: String, propName: String): String? =
     System.getenv(envName)?.takeIf { it.isNotBlank() }
         ?: signingProps.getProperty(propName)?.takeIf { it.isNotBlank() }
 
-val releaseStoreFilePath = signingValue("WIREDSCREEN_KEYSTORE_PATH", "storeFile")
+val defaultKeystorePath = System.getenv("USERPROFILE")?.let {
+    "$it/WiredScreen-Signing/wiredscreen-release.jks"
+}
+val releaseStoreFilePath = signingValue("WIREDSCREEN_KEYSTORE_PATH", "storeFile") ?: defaultKeystorePath
 val releaseStorePassword = signingValue("WIREDSCREEN_KEYSTORE_PASSWORD", "storePassword")
-val releaseKeyAlias = signingValue("WIREDSCREEN_KEY_ALIAS", "keyAlias")
-val releaseKeyPassword = signingValue("WIREDSCREEN_KEY_PASSWORD", "keyPassword")
+val releaseKeyAlias = signingValue("WIREDSCREEN_KEY_ALIAS", "keyAlias") ?: "wiredscreen-release"
+val releaseKeyPassword = signingValue("WIREDSCREEN_KEY_PASSWORD", "keyPassword") ?: releaseStorePassword
 val hasReleaseSigning = releaseStoreFilePath != null &&
     file(releaseStoreFilePath).exists() &&
     releaseStorePassword != null &&
