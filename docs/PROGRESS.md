@@ -1,5 +1,20 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
+## Task 11 — Performance Optimization, Resource Efficiency & Long-Term Stability (`v0.11.0`)
+
+- **Checkpoint trước khi sửa**: `checkpoint/task11-pre` @ `32c4d39` (đã gồm logo mới & Adaptive Icon Android).
+- **Công cụ & Báo cáo**:
+  - Thêm [benchmark-performance.ps1](file:///g:/Work/Share_android_screen/scripts/diagnostics/benchmark-performance.ps1) (đo CPU Avg/P95/Peak, System CPU, WS/Private, GPU 3D/Encode/Copy/Decode riêng theo PID, Threads/Handles/ADB, xuất CSV/JSON cục bộ).
+  - Tạo [PERFORMANCE.md](file:///g:/Work/Share_android_screen/docs/PERFORMANCE.md) ghi nhận số liệu thực tế trước/sau, những phần giữ nguyên, hướng dẫn đo game `G01–G06` và đề xuất cho phiên bản sau.
+- **Tối ưu có bằng chứng (bảo toàn 100% FPS/bitrate/độ phân giải/chất lượng)**:
+  - [BgraToNv12Converter.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.Encoder/BgraToNv12Converter.cs): tối ưu `ConvertDirect1To1` bằng coarse strip partitioning (tối đa 8 dải thay vì `600` task con/frame) + packed `uint` 32-bit loads, bit-exact BT.709 Studio Range.
+  - [MainViewModel.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/ViewModels/MainViewModel.cs) + [MainWindow.xaml.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/MainWindow.xaml.cs): thêm `SetUiWindowHidden(bool hidden)` bỏ qua format chuỗi chẩn đoán & `RefreshImageQualityDiagnosticsText()` khi ẩn xuống System Tray (vẫn lưu `_lastHostStats` / `_lastClientStats` để đồng bộ ngay khi mở lại).
+- **Kiểm thử & Xác minh**:
+  - Windows `Debug` & `Release` (`v0.11.0`): **`0 Warning, 0 Error`**.
+  - xUnit `Release` (toàn bộ, không skip): **`125/125 PASS` (`0 Failed, 0 Skipped, 25s`)**, gồm [Task11PerformanceTests.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.Tests/Task11PerformanceTests.cs) (bit-exact BT.709, 60-frame `1920×1200`, 20-cycle Start/Stop leak check).
+  - Live `Release` (`PID=18816`, `FileVersion=0.11.0.0`, build `2026-12-20 09:36:04`): `SINGLE_CLICK_STREAMING=True`, `B02_IDLE_V0110` (`Private=105.6 MB`, GPU `0%`), `POST_OPT_V0110_STREAMING` (`WS=273.7 MB`, `-6.3 MB` so với baseline `280.0 MB`).
+- **Chưa kiểm chứng (`NOT MEASURED` / `PENDING USER VERIFICATION`)**: B01 (5 phút System Tray), B11 (soak 30 phút), benchmark game thật `G01–G06`, kiểm chứng trên máy công ty AMD Ryzen 7 5700G. Chưa chuyển Task 12.
+
 ## Task 10.3 — P0 Fix: Một Lần Nhấn Duy Nhất Hoàn Thành Trình Chiếu (`v0.10.3`)
 
 - **Tái hiện lỗi thực tế trên `v0.10.2` (`PID=5924`, UI Automation)**:

@@ -70,6 +70,7 @@ public partial class MainWindow : Window
         {
             ShowInTaskbar = false;
             WindowState = WindowState.Minimized;
+            _viewModel.SetUiWindowHidden(true);
             Loaded += (_, _) => Hide();
         }
     }
@@ -96,6 +97,7 @@ public partial class MainWindow : Window
         ShowInTaskbar = true;
         if (!IsVisible) Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        _viewModel.SetUiWindowHidden(false);
         Activate();
     }
 
@@ -153,6 +155,7 @@ public partial class MainWindow : Window
                 _viewModel.SaveWindowBounds(Left, Top, Width, Height);
             _viewModel.FlushUserSettings();
             ShowInTaskbar = false;
+            _viewModel.SetUiWindowHidden(true);
             Hide();
             return;
         }

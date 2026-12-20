@@ -124,6 +124,16 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     private bool _suppressInputControlFeedback;
     private bool _userManuallySelectedProfile;
     private int _isStartingSession;
+    private volatile bool _isUiWindowHidden;
+
+    public void SetUiWindowHidden(bool hidden)
+    {
+        _isUiWindowHidden = hidden;
+        if (!hidden && _streamingCoordinator.IsStreaming)
+        {
+            RunOnUi(RefreshImageQualityDiagnosticsText);
+        }
+    }
     private bool _suppressProfileManualFlag;
     private bool _userManuallySelectedBitrate;
     private bool _suppressBitrateManualFlag;
@@ -363,6 +373,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                     PresentationFlowLogger.Log("FIRST_FRAME_DECODED", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration,
                         elapsedMs: ActiveElapsedMs, detail: $"DecFps={cStats.DecodedFps:0.0} RenderFps={cStats.RenderedFps:0.0} Decoder={cStats.DecoderName}");
                 }
+                if (_isUiWindowHidden) return;
                 LiveAndroidFpsDisplay = $"{cStats.RenderedFps:0.0} FPS";
                 LiveDecodeLatencyDisplay = $"{cStats.AverageDecodeMs:0.00} ms";
                 string decKind = cStats.IsHardwareDecoder ? "HW" : "SW";
@@ -429,6 +440,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                     PresentationFlowLogger.Log("FIRST_FRAME_SENT", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration,
                         elapsedMs: ActiveElapsedMs, detail: $"OutFps={hStats.OutputFps:0.0} TotalSent={hStats.TotalFramesSent} Bitrate={hStats.ActualBitrateMbps:0.00}Mbps");
                 }
+                if (_isUiWindowHidden) return;
                 LiveHostFpsDisplay = $"{hStats.OutputFps:0.0} FPS";
                 LiveBitrateDisplay = $"{hStats.ActualBitrateMbps:0.00} Mbps";
                 string encTag = hStats.IsHardwareEncoder

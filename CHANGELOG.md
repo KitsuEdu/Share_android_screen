@@ -1,5 +1,21 @@
 # CHANGELOG — WiredScreen
 
+## [0.11.0] — 2026-12-20 (Task 11 — Performance Optimization & Stability)
+
+### Đã tối ưu (Performance)
+- **`BgraToNv12Converter.ConvertDirect1To1`**: chia strip liên tục (tối đa 8 dải thay vì 600 slice/frame) kết hợp nạp pixel `uint` 32-bit, giữ bit-exact chuẩn BT.709 Studio Range.
+- **Chạy nền System Tray**: thêm `SetUiWindowHidden(bool hidden)` bỏ qua cập nhật/format chuỗi chẩn đoán UI khi cửa sổ đang ẩn xuống khay hệ thống, đồng bộ lại tức thì khi mở cửa sổ.
+
+### Đã thêm (Added)
+- Script benchmark nội bộ `scripts/diagnostics/benchmark-performance.ps1` (CPU/RAM/GPU per-engine/Threads/Handles/ADB, xuất CSV/JSON).
+- Báo cáo hiệu năng & quy trình benchmark game `G01–G06` tại `docs/PERFORMANCE.md`.
+- Bộ test `Task11PerformanceTests` (bit-exact BT.709, throughput `1920×1200`, 20 chu kỳ khởi tạo/hủy).
+
+### Đã kiểm thử (Tests)
+- Windows `Debug` & `Release`: `0 Warning, 0 Error` (`v0.11.0`).
+- xUnit `Release` (toàn bộ, không skip): **`125/125 PASS` (`0 Failed, 0 Skipped, 25 s`)**.
+- Live `Release` (`PID=18816`): `SINGLE_CLICK_STREAMING=True`, `B02_IDLE` Private `105.6 MB` / GPU `0%`, `STREAMING` WS `273.7 MB` (`-6.3 MB` so với baseline `v0.10.3`).
+
 ## [0.10.3] — 2026-12-19 (Task 10.3 — P0 Fix: One-Click Presentation)
 
 ### Đã sửa (Fixed)

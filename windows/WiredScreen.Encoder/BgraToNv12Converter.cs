@@ -201,42 +201,54 @@ public static class BgraToNv12Converter
             nint dstYAddr = (nint)pDstBase;
             nint dstUvAddr = (nint)(pDstBase + yPlaneBytes);
 
-            Parallel.For(0, activeH / 2, pairY =>
+            int pairRows = activeH / 2;
+            // Task 11: Coarse strip partitioning (max 8 strips instead of pairRows micro-tasks) + packed 32-bit BGRA loads.
+            // Produces 100% bit-exact BT.709 Studio Range output while slashing ThreadPool scheduling and load overhead.
+            int stripCount = pairRows >= 64 ? Math.Clamp(Environment.ProcessorCount, 1, 8) : 1;
+            int rowsPerStrip = (pairRows + stripCount - 1) / stripCount;
+
+            Parallel.For(0, stripCount, stripIdx =>
             {
-                int sy0 = pairY * 2;
-                int sy1 = sy0 + 1;
-                int dy0 = offsetY + sy0;
-                int dy1 = dy0 + 1;
-
-                byte* sRow0 = (byte*)srcAddr + (sy0 * srcRowPitch);
-                byte* sRow1 = (byte*)srcAddr + (sy1 * srcRowPitch);
-                byte* dY0 = (byte*)dstYAddr + (dy0 * codedWidth);
-                byte* dY1 = (byte*)dstYAddr + (dy1 * codedWidth);
-                byte* dUv = (byte*)dstUvAddr + ((dy0 / 2) * codedWidth);
-
-                for (int x = 0; x < activeW; x += 2)
+                int startPair = stripIdx * rowsPerStrip;
+                int endPair = Math.Min(pairRows, startPair + rowsPerStrip);
+                for (int pairY = startPair; pairY < endPair; pairY++)
                 {
-                    int sx0 = x * 4;
-                    int sx1 = sx0 + 4;
-                    int dx0 = offsetX + x;
+                    int sy0 = pairY * 2;
+                    int sy1 = sy0 + 1;
+                    int dy0 = offsetY + sy0;
+                    int dy1 = dy0 + 1;
 
-                    int b00 = sRow0[sx0], g00 = sRow0[sx0 + 1], r00 = sRow0[sx0 + 2];
-                    int b01 = sRow0[sx1], g01 = sRow0[sx1 + 1], r01 = sRow0[sx1 + 2];
-                    int b10 = sRow1[sx0], g10 = sRow1[sx0 + 1], r10 = sRow1[sx0 + 2];
-                    int b11 = sRow1[sx1], g11 = sRow1[sx1 + 1], r11 = sRow1[sx1 + 2];
+                    uint* sRow0 = (uint*)((byte*)srcAddr + (sy0 * srcRowPitch));
+                    uint* sRow1 = (uint*)((byte*)srcAddr + (sy1 * srcRowPitch));
+                    byte* dY0 = (byte*)dstYAddr + (dy0 * codedWidth) + offsetX;
+                    byte* dY1 = (byte*)dstYAddr + (dy1 * codedWidth) + offsetX;
+                    byte* dUv = (byte*)dstUvAddr + ((dy0 / 2) * codedWidth) + offsetX;
 
-                    dY0[dx0] = (byte)(((47 * r00 + 157 * g00 + 16 * b00 + 128) >> 8) + 16);
-                    dY0[dx0 + 1] = (byte)(((47 * r01 + 157 * g01 + 16 * b01 + 128) >> 8) + 16);
-                    dY1[dx0] = (byte)(((47 * r10 + 157 * g10 + 16 * b10 + 128) >> 8) + 16);
-                    dY1[dx0 + 1] = (byte)(((47 * r11 + 157 * g11 + 16 * b11 + 128) >> 8) + 16);
+                    for (int x = 0; x < activeW; x += 2)
+                    {
+                        uint p00 = sRow0[x];
+                        uint p01 = sRow0[x + 1];
+                        uint p10 = sRow1[x];
+                        uint p11 = sRow1[x + 1];
 
-                    int rAvg = (r00 + r01 + r10 + r11 + 2) >> 2;
-                    int gAvg = (g00 + g01 + g10 + g11 + 2) >> 2;
-                    int bAvg = (b00 + b01 + b10 + b11 + 2) >> 2;
+                        int b00 = (int)(p00 & 0xFF), g00 = (int)((p00 >> 8) & 0xFF), r00 = (int)((p00 >> 16) & 0xFF);
+                        int b01 = (int)(p01 & 0xFF), g01 = (int)((p01 >> 8) & 0xFF), r01 = (int)((p01 >> 16) & 0xFF);
+                        int b10 = (int)(p10 & 0xFF), g10 = (int)((p10 >> 8) & 0xFF), r10 = (int)((p10 >> 16) & 0xFF);
+                        int b11 = (int)(p11 & 0xFF), g11 = (int)((p11 >> 8) & 0xFF), r11 = (int)((p11 >> 16) & 0xFF);
 
-                    // Chuẩn BT.709 Studio Range cân bằng trắng chính xác (-26 - 86 + 112 = 0, 112 - 102 - 10 = 0)
-                    dUv[dx0] = (byte)(((-26 * rAvg - 86 * gAvg + 112 * bAvg + 128) >> 8) + 128);
-                    dUv[dx0 + 1] = (byte)(((112 * rAvg - 102 * gAvg - 10 * bAvg + 128) >> 8) + 128);
+                        dY0[x] = (byte)(((47 * r00 + 157 * g00 + 16 * b00 + 128) >> 8) + 16);
+                        dY0[x + 1] = (byte)(((47 * r01 + 157 * g01 + 16 * b01 + 128) >> 8) + 16);
+                        dY1[x] = (byte)(((47 * r10 + 157 * g10 + 16 * b10 + 128) >> 8) + 16);
+                        dY1[x + 1] = (byte)(((47 * r11 + 157 * g11 + 16 * b11 + 128) >> 8) + 16);
+
+                        int rAvg = (r00 + r01 + r10 + r11 + 2) >> 2;
+                        int gAvg = (g00 + g01 + g10 + g11 + 2) >> 2;
+                        int bAvg = (b00 + b01 + b10 + b11 + 2) >> 2;
+
+                        // Chuẩn BT.709 Studio Range cân bằng trắng chính xác (-26 - 86 + 112 = 0, 112 - 102 - 10 = 0)
+                        dUv[x] = (byte)(((-26 * rAvg - 86 * gAvg + 112 * bAvg + 128) >> 8) + 128);
+                        dUv[x + 1] = (byte)(((112 * rAvg - 102 * gAvg - 10 * bAvg + 128) >> 8) + 128);
+                    }
                 }
             });
         }
