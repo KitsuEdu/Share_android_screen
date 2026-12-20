@@ -1,5 +1,17 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
+## Task 11.1 — Controlled Performance Benchmark & Release Stability Verification (`v0.11.0`)
+
+- **Không thay đổi pipeline/feature**, chỉ đo kiểm có kiểm soát, giữ nguyên cấu hình người dùng (`v0.11.0`).
+- **Kết quả chính** (chi tiết tại [PERFORMANCE.md](file:///g:/Work/Share_android_screen/docs/PERFORMANCE.md)):
+  - **Converter A/B (`300 frame`, khớp SHA-256 100%)**: `1340×800` CPU/F **`-49.5%`**, `1920×1200` CPU/F **`-52.2%`**, `2560×1600` CPU/F `-12.9%` (Wall `+27.8%` do trần 8 dải < 12 luồng).
+  - **Motion A/B (`3× 30s warmup + 60s measure`, `1920×1200@60fps` NVENC)**: Median CPU Avg **`14.04% → 12.95% (-1.09% / -7.8%)`**, Med **`14.35% → 12.71% (-11.4%)`**, P95 **`16.85% → 15.58% (-7.5%)`**, FPS giữ `60.8`.
+  - **20 chu kỳ Start/Stop full pipeline (`NO GC.Collect()`)**: Managed Heap `14.02→14.82 MB`, Threads `29→30`, GPU VRAM `0/0 MB`, Handles `533→568` (`+35`, chậm dần `+3` ở C15→C20).
+  - **Adaptive FPS**: Static `1.67 fps` → Wakeup **`41.21 ms`** → Motion `54.4 fps`.
+  - **B01–B05 (đủ thời lượng 17 phút trên Release thật)**: B01 Tray Idle **`0.05%` CPU / `0%` GPU / `104.8 MB` Priv**, B02 Connected Idle **`0.12%` CPU**, B03 Static **`0.60%` CPU / `0.99%` GEnc**, B04 Motion **`7.55%` CPU / `304.7 MB` WS**, B05 Tray Stream **`7.66%` CPU / `304.8 MB` WS**.
+  - **B06 (`30 phút`, trung thực)**: `15m19s` streaming ổn định (`WS 268.1→272.9 MB`, `Thr 69→60`), sau đó Windows Lock Screen (`0x80070005`), Host **không crash** và tự dọn sạch tài nguyên về `0% CPU / 0% GPU / 22 threads / 981 handles / 166 MB Private`.
+- **Chưa hoàn tất**: B06 full `30 phút` active streaming không gián đoạn (do OS Lock Screen) và Game `G01–G06` (`PENDING USER VERIFICATION`). Đã dọn worktree tạm `.local/wt-v0103`, giữ nguyên `v0.11.0` (`PID=27036`), chưa `git push`, chưa chuyển Task 12.
+
 ## Task 11 — Performance Optimization, Resource Efficiency & Long-Term Stability (`v0.11.0`)
 
 - **Checkpoint trước khi sửa**: `checkpoint/task11-pre` @ `32c4d39` (đã gồm logo mới & Adaptive Icon Android).
