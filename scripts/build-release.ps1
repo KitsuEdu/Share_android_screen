@@ -79,23 +79,15 @@ try {
     $zipCheck.Dispose()
 }
 
-# 3. Inno Setup Installer (supports Inno Setup 6 or 7 via common paths, PATH, and Registry)
-Write-Host "[3/6] Checking Inno Setup..."
+# 3. Inno Setup Installer (if ISCC.exe is installed)
+Write-Host "[3/6] Checking Inno Setup 6..."
 $isccCandidates = @(
-    "C:\Program Files\Inno Setup 7\ISCC.exe",
-    "C:\Program Files (x86)\Inno Setup 7\ISCC.exe",
     "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
     "C:\Program Files\Inno Setup 6\ISCC.exe",
-    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 7\ISCC.exe"),
     (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
 )
 $isccFromPath = Get-Command ISCC.exe -ErrorAction SilentlyContinue
 if ($isccFromPath) { $isccCandidates += $isccFromPath.Source }
-$innoReg = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*','HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
-    Where-Object { $_.DisplayName -like '*Inno Setup*' -and $_.InstallLocation }
-foreach ($r in $innoReg) {
-    $isccCandidates += (Join-Path $r.InstallLocation 'ISCC.exe')
-}
 $iscc = $isccCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 
 $installerStatus = "BLOCKED_INNO_SETUP_NOT_INSTALLED"
@@ -105,7 +97,7 @@ if ($iscc) {
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup build thất bại." }
     $installerStatus = "ARTIFACT_CREATED"
 } else {
-    Write-Warning "BLOCKED: Chưa tìm thấy Inno Setup 6/7 (ISCC.exe). Tải chính thức: https://jrsoftware.org/isdl.php"
+    Write-Warning "BLOCKED: Chưa tìm thấy Inno Setup 6 (ISCC.exe). Tải chính thức: https://jrsoftware.org/isdl.php"
 }
 
 # 4. Android Release APK (NEVER place unsigned APK inside end-user dist folder!)
@@ -260,7 +252,3 @@ $sumLines | Set-Content -Path (Join-Path $outDir "SHA256SUMS.txt") -Encoding asc
 
 Write-Host "=== RELEASE PACKAGE READY: $outDir ==="
 Get-ChildItem $outDir -File | Select-Object Name, @{N='SizeMB';E={[math]::Round($_.Length/1MB,2)}} | Format-Table -AutoSize
-if ($androidSigned) {
-    Write-Host "ANDROID_CERT_SHA256=$androidCertSha256"
-    Write-Host "ANDROID_DEBUGGABLE=$androidDebuggable"
-}
