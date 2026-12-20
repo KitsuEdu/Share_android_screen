@@ -73,9 +73,21 @@ public sealed class AdbClient : IDeviceDiscovery
             {
                 return defaultSdkAdb;
             }
+
+            string privateAdb = Path.Combine(localAppData, "WiredScreen", "tools", "platform-tools", "adb.exe");
+            if (File.Exists(privateAdb))
+            {
+                return privateAdb;
+            }
         }
 
         return null;
+    }
+
+    public string? RefreshResolvedPath(string? preferredPath = null)
+    {
+        ResolvedAdbPath = ResolveAdbExecutable(preferredPath);
+        return ResolvedAdbPath;
     }
 
     public async Task<string> GetAdbVersionAsync(CancellationToken cancellationToken = default)

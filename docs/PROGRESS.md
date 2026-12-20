@@ -1,5 +1,22 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
+## Task 12.1 — Complete Windows Installer & Android Release Signing (`v1.0.0-rc1`)
+
+- **Trạng thái**: **IMPLEMENTED / PARTIALLY BLOCKED** (vẫn ở `v1.0.0-rc1`, chưa `v1.0.0` chính thức, chưa chuyển Task 13).
+- **Windows Installer (`ISCC.exe`)**: đã kiểm tra các thư mục chuẩn, Registry (`HKLM`/`HKCU`) và `PATH` — **`BLOCKED`** do máy hiện tại chưa cài Inno Setup 6 (`https://jrsoftware.org/isdl.php`). Không tự cài phần mềm hệ thống khi chưa được phép. Script [WiredScreen.iss](file:///g:/Work/Share_android_screen/packaging/windows/WiredScreen.iss) đã sẵn sàng (per-user `%LOCALAPPDATA%\Programs\WiredScreen`, không Admin, không VDD/Chrome/Firewall/Defender).
+- **Android Release Signing**:
+  - Đã cấu hình [build.gradle.kts](file:///g:/Work/Share_android_screen/android/app/build.gradle.kts) đọc cấu hình ký từ biến môi trường (`WIREDSCREEN_*`) hoặc `%LOCALAPPDATA%\WiredScreen\signing\signing.properties` (ngoài repo, không hardcode mật khẩu).
+  - Tạo script tương tác [setup-android-signing.ps1](file:///g:/Work/Share_android_screen/scripts/setup-android-signing.ps1) nhập mật khẩu che ký tự cục bộ (`Read-Host -AsSecureString`), từ chối ghi đè keystore cũ.
+  - **`BLOCKED_NO_RELEASE_KEYSTORE`**: chưa có release keystore tại `%LOCALAPPDATA%\WiredScreen\signing\wiredscreen-release.jks`. **Không đưa unsigned APK vào thư mục phát hành cuối cùng (`dist/WiredScreen-v1.0.0-rc1/`).**
+  - Xác minh tablet `SM-X510` đang cài `com.wiredscreen.client` `versionCode=11` (`versionName=0.9.0`, `DEBUGGABLE`, ký bằng debug keystore `7B:5F:C7:E7:...`). Khi chuyển sang release keystore mới (`versionCode=12`), người dùng cần gỡ/cài lại thủ công một lần (Android không cho cập nhật đè khác chứng chỉ ký).
+- **ADB Setup Experience**:
+  - Thêm [AdbPlatformToolsImporter.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.Transport/Adb/AdbPlatformToolsImporter.cs) (chống path traversal, giới hạn 100 MB archive / 250 MB giải nén / 200 entry, yêu cầu đủ `adb.exe` + `AdbWinApi.dll` + `AdbWinUsbApi.dll`, lưu riêng vào `%LOCALAPPDATA%\WiredScreen\tools\platform-tools`, không sửa PATH hệ thống, không ghi đè ADB dùng chung).
+  - Cập nhật [AdbClient.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.Transport/Adb/AdbClient.cs) tự nhận diện đường dẫn riêng này sau các đường dẫn hệ thống.
+  - Cập nhật bước 2 của [FirstRunOnboardingWindow.xaml](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/FirstRunOnboardingWindow.xaml): thêm nút **`"Tải công cụ kết nối"`** (mở trang chính thức Google) và **`"Chọn tệp đã tải"`** (nhập ZIP Platform Tools).
+- **Release Metadata**: [build-release.ps1](file:///g:/Work/Share_android_screen/scripts/build-release.ps1) truyền `-p:SourceRevisionId=<HEAD>` để khớp `ProductVersion` với commit thực tế, kiểm tra nội dung Portable ZIP, bỏ unsigned APK khỏi `dist/`, và sinh **`RELEASE-MANIFEST.json`** + `SHA256SUMS.txt`.
+- **Kiểm thử**: xUnit `Release` **`128/128 PASS` (`0 Failed, 0 Skipped, 25 s`)** (gồm 3 test mới `AdbPlatformToolsImporterTests`).
+- **Clean Machine Test**: **`CLEAN MACHINE TEST PENDING`** (máy hiện tại không có Windows Sandbox; không tự bật Sandbox/Hyper-V).
+
 ## Task 12 — Product Finalization, First-Run Experience & Release Packaging (`v1.0.0-rc1`)
 
 - **Trạng thái**: **Release Candidate đầu tiên (`v1.0.0-rc1`)** — không phải `v1.0.0` chính thức, chưa chuyển Task 13.

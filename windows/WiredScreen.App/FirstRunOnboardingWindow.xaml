@@ -48,7 +48,14 @@
                         <TextBlock x:Name="OsCheckText" Margin="0,0,0,6" FontSize="13"/>
                         <TextBlock x:Name="EncoderCheckText" Margin="0,0,0,6" FontSize="13"/>
                         <TextBlock x:Name="AdbCheckText" Margin="0,0,0,8" FontSize="13" TextWrapping="Wrap"/>
-                        <TextBlock Text="Nếu chưa có ADB, hãy tải gói chính thức Android SDK Platform Tools từ Google rồi đặt vào PATH hoặc thư mục SDK."
+                        <StackPanel x:Name="AdbSetupActionsPanel" Orientation="Horizontal" Margin="0,4,0,8" Visibility="Collapsed">
+                            <Button x:Name="DownloadAdbButton" Content="Tải công cụ kết nối" Click="DownloadAdbButton_Click"
+                                    Style="{StaticResource FluentSecondaryButtonStyle}" Padding="12,6" Margin="0,0,8,0"/>
+                            <Button x:Name="ImportAdbZipButton" Content="Chọn tệp đã tải" Click="ImportAdbZipButton_Click"
+                                    Style="{StaticResource FluentSecondaryButtonStyle}" Padding="12,6"/>
+                        </StackPanel>
+                        <TextBlock x:Name="AdbSetupHintText"
+                                   Text="WiredScreen không đóng gói sẵn ADB. Nếu máy chưa có, hãy tải gói Platform Tools chính thức của Google rồi chọn tệp ZIP đã tải — ứng dụng sẽ lưu riêng trong LocalAppData và không chỉnh PATH hệ thống."
                                    FontSize="12" Foreground="{DynamicResource TertiaryTextBrush}" TextWrapping="Wrap"/>
                     </StackPanel>
 

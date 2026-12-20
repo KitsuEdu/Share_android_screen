@@ -6,11 +6,14 @@
 $ErrorActionPreference = "Stop"
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $version = (Get-Content (Join-Path $repoRoot "VERSION.txt") -Raw).Trim()
+$gitCommit = (git -C $repoRoot rev-parse HEAD).Trim()
+$gitShort = $gitCommit.Substring(0, 7)
+$buildTimestampUtc = (Get-Date).ToUniversalTime().ToString("o")
 $outDir = Join-Path $repoRoot "dist\WiredScreen-v$version"
 $stagingDir = Join-Path $repoRoot "dist\staging\win-x64"
 
 Write-Host "====================================================="
-Write-Host " WIREDSCREEN RELEASE BUILD — v$version"
+Write-Host " WIREDSCREEN RELEASE BUILD — v$version ($gitShort)"
 Write-Host "====================================================="
 
 # Prefer repo-local .NET SDK if present, otherwise system PATH
@@ -31,47 +34,82 @@ New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
 New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 
 # 1. Self-contained Windows Release Publish (win-x64, no trimming, no single-file for WPF safety)
-Write-Host "[1/5] Publishing Windows Host self-contained (win-x64)..."
+Write-Host "[1/6] Publishing Windows Host self-contained (win-x64, SourceRevisionId=$gitShort)..."
 dotnet publish (Join-Path $repoRoot "windows\WiredScreen.App\WiredScreen.App.csproj") `
     -c Release `
     -r win-x64 `
     --self-contained true `
     -p:PublishSingleFile=false `
     -p:PublishTrimmed=false `
+    -p:SourceRevisionId=$gitCommit `
     -o $stagingDir `
     --nologo
 if ($LASTEXITCODE -ne 0) { throw "Windows publish thất bại." }
 
 # Ensure zero sensitive/dev artifacts leaked into staging
-$forbidden = @("*.pdb", "*.git*", "*settings.json", "*.display-snapshot.json", "*.jks", "*.keystore")
+$forbidden = @("*.pdb", "*.git*", "*settings.json", "*.display-snapshot.json", "*.jks", "*.keystore", "*.log")
 foreach ($pat in $forbidden) {
     Get-ChildItem $stagingDir -Filter $pat -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
-# 2. Portable ZIP
-Write-Host "[2/5] Creating Portable ZIP..."
+$exePath = Join-Path $stagingDir "WiredScreen.App.exe"
+$exeVerInfo = (Get-Item $exePath).VersionInfo
+$windowsFileVersion = $exeVerInfo.FileVersion
+$windowsProductVersion = $exeVerInfo.ProductVersion
+
+# 2. Portable ZIP + archive audit
+Write-Host "[2/6] Creating and auditing Portable ZIP..."
 $portableZip = Join-Path $outDir "WiredScreen-Portable-v$version-x64.zip"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory($stagingDir, $portableZip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 
+$zipCheck = [System.IO.Compression.ZipFile]::OpenRead($portableZip)
+try {
+    $badEntries = $zipCheck.Entries | Where-Object {
+        $_.Name -match '\.(pdb|jks|keystore|log)$' -or
+        $_.Name -like '*settings.json' -or
+        $_.Name -like '*.display-snapshot.json'
+    }
+    if ($badEntries) {
+        throw "Phát hiện file bị cấm trong Portable ZIP: $($badEntries.Name -join ', ')"
+    }
+} finally {
+    $zipCheck.Dispose()
+}
+
 # 3. Inno Setup Installer (if ISCC.exe is installed)
-Write-Host "[3/5] Checking Inno Setup 6..."
-$iscc = @(
+Write-Host "[3/6] Checking Inno Setup 6..."
+$isccCandidates = @(
     "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
     "C:\Program Files\Inno Setup 6\ISCC.exe",
     (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
-) | Where-Object { Test-Path $_ } | Select-Object -First 1
+)
+$isccFromPath = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+if ($isccFromPath) { $isccCandidates += $isccFromPath.Source }
+$iscc = $isccCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+
+$installerStatus = "BLOCKED_INNO_SETUP_NOT_INSTALLED"
 if ($iscc) {
     Write-Host "Building installer with $iscc..."
     & $iscc "/DMyAppVersion=$version" "/DPublishDir=$stagingDir" "/DOutputDir=$outDir" (Join-Path $repoRoot "packaging\windows\WiredScreen.iss")
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup build thất bại." }
+    $installerStatus = "ARTIFACT_CREATED"
 } else {
-    Write-Warning "BLOCKED: Chưa tìm thấy Inno Setup 6 (ISCC.exe). Đã giữ sẵn script packaging/windows/WiredScreen.iss."
+    Write-Warning "BLOCKED: Chưa tìm thấy Inno Setup 6 (ISCC.exe). Tải chính thức: https://jrsoftware.org/isdl.php"
 }
 
-# 4. Android Release APK
+# 4. Android Release APK (NEVER place unsigned APK inside end-user dist folder!)
+$androidStatus = "SKIPPED"
+$androidSigned = $false
+$androidCertSha256 = $null
+$androidVersionCode = 12
+$androidVersionName = $version
+$gradleText = Get-Content (Join-Path $repoRoot "android\app\build.gradle.kts") -Raw
+if ($gradleText -match 'versionCode\s*=\s*(\d+)') { $androidVersionCode = [int]$Matches[1] }
+if ($gradleText -match 'versionName\s*=\s*"([^"]+)"') { $androidVersionName = $Matches[1] }
+
 if (-not $SkipAndroid) {
-    Write-Host "[4/5] Building Android Release APK..."
+    Write-Host "[4/6] Building Android Release APK..."
     $javaCandidates = @(
         $env:JAVA_HOME,
         (Join-Path $repoRoot ".local\jdk17"),
@@ -89,28 +127,93 @@ if (-not $SkipAndroid) {
         Pop-Location
     }
 
-    $unsignedApk = Join-Path $repoRoot "android\app\build\outputs\apk\release\app-release-unsigned.apk"
     $signedApk = Join-Path $repoRoot "android\app\build\outputs\apk\release\app-release.apk"
     if (Test-Path $signedApk) {
+        $sdkRoots = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, (Join-Path $env:LOCALAPPDATA "Android\Sdk")) | Where-Object { $_ } | Select-Object -Unique
+        $apksigner = $null
+        foreach ($r in $sdkRoots) {
+            $btDir = Join-Path $r "build-tools"
+            if (Test-Path $btDir) {
+                $apksigner = Get-ChildItem $btDir -Directory | Sort-Object Name -Descending | ForEach-Object {
+                    Join-Path $_.FullName "apksigner.bat"
+                } | Where-Object { Test-Path $_ } | Select-Object -First 1
+                if ($apksigner) { break }
+            }
+        }
+        if ($apksigner) {
+            $verifyOut = & $apksigner verify --print-certs $signedApk 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                throw "apksigner verify thất bại cho $signedApk"
+            }
+            $certLine = $verifyOut | Select-String -Pattern "SHA-256 digest:\s*([0-9a-fA-F:]+)" | Select-Object -First 1
+            if ($certLine) {
+                $androidCertSha256 = $certLine.Matches[0].Groups[1].Value
+            }
+        }
         Copy-Item $signedApk (Join-Path $outDir "WiredScreen-Android-v$version.apk") -Force
-    } elseif (Test-Path $unsignedApk) {
-        Copy-Item $unsignedApk (Join-Path $outDir "WiredScreen-Android-v$version-unsigned.apk") -Force
-        Write-Warning "Android Release APK chưa có release keystore — đã xuất bản unsigned (WiredScreen-Android-v$version-unsigned.apk)."
+        $androidSigned = $true
+        $androidStatus = "SIGNED_ARTIFACT_CREATED"
+    } else {
+        $androidStatus = "BLOCKED_NO_RELEASE_KEYSTORE"
+        Write-Warning "Chưa cấu hình release keystore — KHÔNG đưa unsigned APK vào thư mục phát hành cuối cùng."
     }
 }
 
-# 5. Offline docs + THIRD-PARTY-NOTICES + CHANGELOG + SHA256SUMS
-Write-Host "[5/5] Copying docs & generating SHA256SUMS.txt..."
+# 5. Offline docs + THIRD-PARTY-NOTICES + CHANGELOG
+Write-Host "[5/6] Copying docs..."
 Copy-Item (Join-Path $repoRoot "packaging\Huong-dan-su-dung.html") (Join-Path $outDir "Huong-dan-su-dung.html") -Force
 Copy-Item (Join-Path $repoRoot "packaging\THIRD-PARTY-NOTICES.txt") (Join-Path $outDir "THIRD-PARTY-NOTICES.txt") -Force
 Copy-Item (Join-Path $repoRoot "CHANGELOG.md") (Join-Path $outDir "CHANGELOG.txt") -Force
+
+# 6. RELEASE-MANIFEST.json + SHA256SUMS.txt
+Write-Host "[6/6] Writing RELEASE-MANIFEST.json & SHA256SUMS.txt..."
+$artifactEntries = @()
+Get-ChildItem $outDir -File | Where-Object { $_.Name -notin @("SHA256SUMS.txt", "RELEASE-MANIFEST.json") } | Sort-Object Name | ForEach-Object {
+    $h = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $artifactEntries += [ordered]@{
+        name = $_.Name
+        sizeBytes = $_.Length
+        sha256 = $h
+    }
+}
+
+$manifest = [ordered]@{
+    product = "WiredScreen"
+    version = $version
+    sourceCommit = $gitCommit
+    buildTimestampUtc = $buildTimestampUtc
+    targetArchitecture = "win-x64"
+    windows = [ordered]@{
+        selfContained = $true
+        requiresDotNetRuntime = $false
+        fileVersion = $windowsFileVersion
+        productVersion = $windowsProductVersion
+        installerStatus = $installerStatus
+        codeSigned = $false
+    }
+    android = [ordered]@{
+        applicationId = "com.wiredscreen.client"
+        versionCode = $androidVersionCode
+        versionName = $androidVersionName
+        signed = $androidSigned
+        signingCertificateSha256 = $androidCertSha256
+        status = $androidStatus
+    }
+    dependencies = @(
+        [ordered]@{ name = ".NET 8 Desktop Runtime"; bundled = $true; note = "Self-contained win-x64" },
+        [ordered]@{ name = "Android SDK Platform Tools (ADB)"; bundled = $false; note = "Not redistributed; user downloads from Google official URL during onboarding" },
+        [ordered]@{ name = "Media Foundation / DXGI / D3D11"; bundled = $false; note = "Built into Windows 10/11" }
+    )
+    artifacts = $artifactEntries
+}
+$manifest | ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $outDir "RELEASE-MANIFEST.json") -Encoding UTF8
 
 $sumLines = @()
 Get-ChildItem $outDir -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name | ForEach-Object {
     $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     $sumLines += "$hash  $($_.Name)"
 }
-$sumLines | Set-Content -Path (Join-Path $outDir "SHA256SUMS.txt") -Encoding UTF8
+$sumLines | Set-Content -Path (Join-Path $outDir "SHA256SUMS.txt") -Encoding ascii
 
 Write-Host "=== RELEASE PACKAGE READY: $outDir ==="
 Get-ChildItem $outDir -File | Select-Object Name, @{N='SizeMB';E={[math]::Round($_.Length/1MB,2)}} | Format-Table -AutoSize

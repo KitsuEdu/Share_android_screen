@@ -1,5 +1,8 @@
+using System.Diagnostics;
 using System.Windows;
+using Microsoft.Win32;
 using WiredScreen.App.ViewModels;
+using WiredScreen.Transport.Adb;
 
 namespace WiredScreen.App;
 
@@ -44,7 +47,7 @@ public partial class FirstRunOnboardingWindow : Window
                 StepBodyText.Text = "Kiểm tra nhanh các thành phần cần thiết trên máy Windows của bạn:";
                 OsCheckText.Text = $"• Hệ điều hành: Windows ({Environment.OSVersion.Version})";
                 EncoderCheckText.Text = $"• Bộ mã hóa video: {_viewModel.EncoderInfoText}";
-                AdbCheckText.Text = $"• Công cụ USB (ADB): {_viewModel.AdbStatusText}";
+                UpdateAdbCheckStatus();
                 PcCheckPanel.Visibility = Visibility.Visible;
                 break;
 
@@ -115,5 +118,90 @@ public partial class FirstRunOnboardingWindow : Window
     {
         _viewModel.OnboardingCompleted = true;
         Close();
+    }
+
+    private void UpdateAdbCheckStatus()
+    {
+        string? adbPath = AdbClient.ResolveAdbExecutable();
+        if (!string.IsNullOrWhiteSpace(adbPath))
+        {
+            AdbCheckText.Text = $"• Công cụ USB (ADB): Đã sẵn sàng ({adbPath})";
+            AdbSetupActionsPanel.Visibility = Visibility.Collapsed;
+            AdbSetupHintText.Text = "Đã phát hiện công cụ kết nối USB hoạt động tốt — bạn không cần cài thêm.";
+            _ = VerifyDetectedAdbAsync(adbPath);
+        }
+        else
+        {
+            AdbCheckText.Text = "• Công cụ USB (ADB): Chưa tìm thấy trên máy tính này.";
+            AdbSetupActionsPanel.Visibility = Visibility.Visible;
+            AdbSetupHintText.Text =
+                "Bấm 'Tải công cụ kết nối' để mở trang chính thức của Google, sau đó bấm 'Chọn tệp đã tải' để chọn tệp platform-tools-latest-windows.zip. Ứng dụng sẽ kiểm tra an toàn và lưu riêng trong LocalAppData.";
+        }
+    }
+
+    private async Task VerifyDetectedAdbAsync(string adbPath)
+    {
+        string? version = await AdbPlatformToolsImporter.ProbeAdbVersionAsync(adbPath);
+        if (!string.IsNullOrWhiteSpace(version))
+        {
+            Dispatcher.Invoke(() =>
+            {
+                if (_step == 2)
+                {
+                    AdbCheckText.Text = $"• Công cụ USB (ADB): {version}";
+                }
+            });
+        }
+    }
+
+    private void DownloadAdbButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = AdbPlatformToolsImporter.OfficialDownloadUrl,
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            AdbSetupHintText.Text = $"Không thể mở trình duyệt tự động: {ex.Message}";
+        }
+    }
+
+    private async void ImportAdbZipButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Chọn tệp Android SDK Platform Tools ZIP",
+            Filter = "Gói Platform Tools (*.zip)|*.zip",
+            CheckFileExists = true
+        };
+
+        if (dialog.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        ImportAdbZipButton.IsEnabled = false;
+        DownloadAdbButton.IsEnabled = false;
+        AdbCheckText.Text = "• Công cụ USB (ADB): Đang kiểm tra và giải nén an toàn…";
+
+        try
+        {
+            AdbImportResult result = await AdbPlatformToolsImporter.ImportFromZipAsync(dialog.FileName);
+            AdbSetupHintText.Text = result.Message;
+            UpdateAdbCheckStatus();
+            if (result.Success)
+            {
+                await _viewModel.RefreshDevicesAsync();
+            }
+        }
+        finally
+        {
+            ImportAdbZipButton.IsEnabled = true;
+            DownloadAdbButton.IsEnabled = true;
+        }
     }
 }

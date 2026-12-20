@@ -1,8 +1,35 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+// Optional external release signing configuration (outside repository, never committed).
+// Supports either environment variables or %LOCALAPPDATA%\WiredScreen\signing\signing.properties.
+val signingProps = Properties()
+val externalSigningFile = System.getenv("LOCALAPPDATA")?.let {
+    file("$it/WiredScreen/signing/signing.properties")
+}
+if (externalSigningFile != null && externalSigningFile.exists()) {
+    FileInputStream(externalSigningFile).use { signingProps.load(it) }
+}
+
+fun signingValue(envName: String, propName: String): String? =
+    System.getenv(envName)?.takeIf { it.isNotBlank() }
+        ?: signingProps.getProperty(propName)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFilePath = signingValue("WIREDSCREEN_KEYSTORE_PATH", "storeFile")
+val releaseStorePassword = signingValue("WIREDSCREEN_KEYSTORE_PASSWORD", "storePassword")
+val releaseKeyAlias = signingValue("WIREDSCREEN_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = signingValue("WIREDSCREEN_KEY_PASSWORD", "keyPassword")
+val hasReleaseSigning = releaseStoreFilePath != null &&
+    file(releaseStoreFilePath).exists() &&
+    releaseStorePassword != null &&
+    releaseKeyAlias != null &&
+    releaseKeyPassword != null
 
 android {
     namespace = "com.wiredscreen.client"
@@ -16,9 +43,26 @@ android {
         versionName = "1.0.0-rc1"
     }
 
+    if (hasReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(releaseStoreFilePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

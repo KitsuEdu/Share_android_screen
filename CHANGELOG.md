@@ -1,8 +1,14 @@
 # CHANGELOG — WiredScreen
 
-## [1.0.0-rc1] — 2026-12-20 (Task 12 — Product Finalization, First-Run Experience & Release Packaging)
+## [1.0.0-rc1] — 2026-12-20 (Task 12 & 12.1 — Release Packaging, ADB Onboarding & Signing Workflow)
 
-### Đã thêm (Added)
+### Task 12.1 — Đã bổ sung (Added / Changed)
+- **ADB Setup trong Onboarding**: thêm `AdbPlatformToolsImporter` (kiểm tra path traversal, giới hạn dung lượng, kiểm tra `adb.exe` + DLL bắt buộc, giải nén an toàn vào `%LOCALAPPDATA%\WiredScreen\tools\platform-tools`, không sửa `PATH`) cùng hai nút `"Tải công cụ kết nối"` và `"Chọn tệp đã tải"` ở bước 2.
+- **Android Release Signing workflow**: cấu hình `android/app/build.gradle.kts` đọc biến môi trường hoặc `%LOCALAPPDATA%\WiredScreen\signing\signing.properties` (ngoài repo); thêm `scripts/setup-android-signing.ps1` nhập mật khẩu che ký tự cục bộ.
+- **Release Manifest & Hygiene**: `scripts/build-release.ps1` truyền `-p:SourceRevisionId=<HEAD>`, audit Portable ZIP, **loại bỏ unsigned APK khỏi thư mục phát hành cuối cùng**, và tạo `RELEASE-MANIFEST.json` kèm `SHA256SUMS.txt`.
+- **Kiểm thử**: xUnit `Release` **`128/128 PASS` (`0 Failed, 0 Skipped, 25 s`)**.
+
+### Task 12 — Đã thêm (Added)
 - **Nguồn phiên bản duy nhất (`VERSION.txt`)**: đồng bộ `v1.0.0-rc1` cho Windows Host (`FileVersion=1.0.0.1`, `AssemblyVersion=1.0.0.0`, `AppVersionDisplay` đọc động `AssemblyInformationalVersionAttribute`) và Android Client (`versionCode=12`, `versionName=1.0.0-rc1`).
 - **First-Run Onboarding Wizard (7 bước)**: `FirstRunOnboardingWindow` (Fluent UI) kèm nút mở lại tại `Settings > Giới thiệu`; nâng `UserSettingsService` lên `SchemaVersion = 4` (tự migrate người dùng cũ với `OnboardingCompleted = true` để không làm phiền).
 - **Windows Lock/Unlock & Sleep/Wake recovery**: tự dừng capture/input an toàn khi khóa màn hình hoặc ngủ đông (`SessionSwitch` / `PowerModeChanged`), ghi nhớ phiên đang phát và tự khôi phục khi mở khóa nếu không bị Manual Stop.
