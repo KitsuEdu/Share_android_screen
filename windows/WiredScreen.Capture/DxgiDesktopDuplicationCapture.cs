@@ -87,12 +87,13 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
     private readonly Stopwatch _duplicationInitStopwatch = new();
     private bool _attemptedOneShotGdiFallback;
     private const int DXGI_ERROR_ACCESS_DENIED = unchecked((int)0x80070005);
-    private const int MaxTransientAccessDeniedRetries = 120; // 120 * 500ms = 60s grace window for UAC / transient Secure Desktop
+    private const int FastAccessDeniedRetryCount = 120; // 120 * 500ms = 60s fast recovery window before entering low-power safe pause
 
     private int _consecutiveAccessLostRecoveries;
     private int _transientAccessDeniedRetries;
     private long _nextReinitAllowedTick;
     private bool _hasLoggedAccessDeniedBackoff;
+    private bool _hasLoggedAccessDeniedSafePause;
     private bool _disposed;
 
     public string EngineName => IsUsingGpuResidentZeroReadback
@@ -512,6 +513,7 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
             _transientAccessDeniedRetries = 0;
             _nextReinitAllowedTick = 0;
             _hasLoggedAccessDeniedBackoff = false;
+            _hasLoggedAccessDeniedSafePause = false;
             CrashDiagnosticsService.RecordStage(
                 5,
                 recoveredFromAccessDenied ? "DxgiDuplicationRecoveredAfterAccessDenied" : "DxgiDuplicationInitialized",
@@ -656,10 +658,12 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
         }
         catch (InvalidOperationException ex) when (ex.Data["DxgiHr"] is int dxgiHr && dxgiHr == DXGI_ERROR_ACCESS_DENIED)
         {
-            // Transient Secure Desktop (e.g. UAC prompt, installer dialog, Ctrl+Alt+Del, brief display mode switch):
-            // Never capture Secure Desktop frames; emit nothing and retry cleanly after 500ms backoff up to 60s.
+            // Transient Secure Desktop (UAC, installer dialog, Ctrl+Alt+Del, LockScreen):
+            // Never capture Secure Desktop frames; emit nothing.
+            // First 60s: 500ms backoff. After 60s: enter low-power safe pause (1000ms backoff) instead of killing session.
             _transientAccessDeniedRetries++;
-            _nextReinitAllowedTick = Stopwatch.GetTimestamp() + (Stopwatch.Frequency / 2);
+            bool inSafePause = _transientAccessDeniedRetries >= FastAccessDeniedRetryCount;
+            _nextReinitAllowedTick = Stopwatch.GetTimestamp() + (inSafePause ? Stopwatch.Frequency : (Stopwatch.Frequency / 2));
 
             if (!_hasLoggedAccessDeniedBackoff)
             {
@@ -667,18 +671,18 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
                 CrashDiagnosticsService.RecordStage(
                     5,
                     "DxgiAccessDeniedBackoffStart",
-                    $"Output={_outputIndex}, Reason=TransientSecureDesktopOrAccessDenied, RetryLimit={MaxTransientAccessDeniedRetries}",
+                    $"Output={_outputIndex}, Reason=TransientSecureDesktopOrAccessDenied, FastRetryWindow=60s",
                     DXGI_ERROR_ACCESS_DENIED);
             }
 
-            if (_transientAccessDeniedRetries >= MaxTransientAccessDeniedRetries)
+            if (inSafePause && !_hasLoggedAccessDeniedSafePause)
             {
+                _hasLoggedAccessDeniedSafePause = true;
                 CrashDiagnosticsService.RecordStage(
                     5,
-                    "DxgiAccessDeniedBackoffExhausted",
-                    $"Output={_outputIndex}, Retries={_transientAccessDeniedRetries}",
+                    "DxgiAccessDeniedSafePauseEntered",
+                    $"Output={_outputIndex}, Retries={_transientAccessDeniedRetries}, BackoffMs=1000",
                     DXGI_ERROR_ACCESS_DENIED);
-                throw;
             }
 
             return false;

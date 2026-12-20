@@ -601,8 +601,15 @@ public sealed partial class MainViewModel
     {
         try
         {
+            var exePath = Environment.ProcessPath ?? "-";
+            var infoVer = System.Reflection.Assembly.GetExecutingAssembly()
+                .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+                .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
+                .FirstOrDefault()?.InformationalVersion ?? AppVersionDisplay;
             string report =
                 $"WiredScreen Diagnostic Report ({AppVersionDisplay})\n" +
+                $"ProductVersion: {infoVer}\n" +
+                $"ExecutablePath: {exePath}\n" +
                 $"State: {UiState}\n" +
                 $"Device: {FriendlyDeviceDisplayName} ({TabletResolutionText})\n" +
                 $"Display: {SmartDisplayBadgeText} | {SmartDisplayDetailsText}\n" +
