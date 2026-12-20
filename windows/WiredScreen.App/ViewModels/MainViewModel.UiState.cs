@@ -326,8 +326,17 @@ public sealed partial class MainViewModel
     {
         get
         {
+            var attr = typeof(MainViewModel).Assembly
+                .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+                .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
+                .FirstOrDefault()?.InformationalVersion;
+            if (!string.IsNullOrWhiteSpace(attr))
+            {
+                string clean = attr.Split('+')[0].Trim();
+                return clean.StartsWith('v') ? clean : $"v{clean}";
+            }
             var v = typeof(MainViewModel).Assembly.GetName().Version;
-            return v is null ? "v0.9.0" : $"v{v.Major}.{v.Minor}.{v.Build}";
+            return v is null ? "v1.0.0-rc1" : $"v{v.Major}.{v.Minor}.{v.Build}";
         }
     }
 
@@ -601,6 +610,7 @@ public sealed partial class MainViewModel
                 $"GPU/Encoder: {GpuInfoText} | {EncoderInfoText}\n" +
                 $"USB: {UsbTransportStatusText} | Ping: {PingRttText}\n" +
                 $"Host Stats: {HostPerfStatsText}\n" +
+                $"Drops: StaleRawOverwrites={_lastHostStats?.StaleRawOverwrites ?? 0}, TransportBackpressureDrops={_lastHostStats?.TransportBackpressureDrops ?? 0}, EncoderDrops={_lastHostStats?.EncoderDrops ?? 0}, AndroidDecoderDrops={_lastClientStats?.DroppedFrames ?? 0}\n" +
                 $"Android Stats: {ClientPerfStatsText}\n" +
                 $"Last Session: {LastSessionStatsNote}\n";
             Clipboard.SetText(report);

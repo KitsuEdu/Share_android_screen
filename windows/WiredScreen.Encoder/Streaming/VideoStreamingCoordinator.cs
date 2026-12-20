@@ -886,7 +886,10 @@ public sealed class VideoStreamingCoordinator : IAsyncDisposable
                     FrameIntervalP95Ms: Math.Round(p95, 2),
                     FrameIntervalP99Ms: Math.Round(p99, 2),
                     CursorUpdatesPerSec: Math.Round(cursorHz, 1),
-                    ActiveCursorMode: activeCursorModeName);
+                    ActiveCursorMode: activeCursorModeName,
+                    StaleRawOverwrites: staleRawDrops,
+                    TransportBackpressureDrops: droppedTransportBackpressure,
+                    EncoderDrops: 0);
 
                 LatestStatistics = snapshot;
                 StatisticsUpdated?.Invoke(this, snapshot);

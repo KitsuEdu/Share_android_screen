@@ -4,13 +4,15 @@
 
 ```mermaid
 flowchart TD
-    T1["TASK 01: Foundation, Hardware Inspection & USB PoC (HOÀN TẤT)"] --> T2["TASK 02: Display Management & Virtual Display Architecture (HOÀN TẤT KIẾN TRÚC / CHỜ CÀI DRIVER TẠI NHÀ)"]
+    T1["TASK 01: Foundation, Hardware Inspection & USB PoC (HOÀN TẤT)"] --> T2["TASK 02: Display Management (HOÀN TẤT — Chốt DP/HDMI Dummy Plug)"]
     T2 --> T3["TASK 03: Production USB Streaming Transport (HOÀN TẤT)"]
-    T3 --> T4A["TASK 04A: First Live Screen — Capture, H.264 Encode, MediaCodec Decode & Fullscreen SurfaceView (HOÀN TẤT)"]
-    T4A --> T4B["TASK 04B / 05: Home Virtual Display Extend Validation & Zero-Copy D3D11 GPU Optimization"]
-    T4B --> T6["TASK 06: Touch Input & Coordinate Mapping"]
-    T6 --> T7["TASK 07: UI/UX Polish, System Tray, Profiles & AOAP Study"]
-    T7 --> T8["TASK 08: Long-Running Validation & Release v1.0"]
+    T3 --> T4A["TASK 04A: First Live Screen — HW Encode/Decode & SurfaceView (HOÀN TẤT)"]
+    T4A --> T5["TASK 05–06: Independent Cursor 165Hz, Direct Touch & Trackpad (HOÀN TẤT)"]
+    T5 --> T9["TASK 09–09J.2: UI/UX Redesign, Startup & Persistence (HOÀN TẤT)"]
+    T9 --> T10["TASK 10–10.3: System Tray, Automation & One-Click Presentation (HOÀN TẤT)"]
+    T10 --> T11["TASK 11–11.2: Performance Optimization & Stability (HOÀN TẤT v0.11.0)"]
+    T11 --> T12["TASK 12: Product Finalization & Release Packaging (v1.0.0-rc1 — RELEASE CANDIDATE)"]
+    T12 --> T13["TASK 13: Multi-Hardware Acceptance & Long-Term Stability (v1.0.0)"]
 ```
 
 ---
@@ -30,18 +32,32 @@ flowchart TD
 ### TASK 04A — First Live Screen MVP (**HOÀN TẤT TRÊN THIẾT BỊ THẬT**)
 - Đã đưa vào hoạt động thực tế toàn bộ đường ống `Windows Capture -> AMDh264Encoder (Hardware) -> USB Loopback -> Android c2.exynos.h264.decoder (Hardware) -> Fullscreen SurfaceView` trên **Samsung Galaxy Tab S9 FE** ở cả 30 FPS và 60 FPS (kiểm chứng trực tiếp với Test Pattern chuyển động và Cửa sổ WPF Windows thực tế, đồng thời hỗ trợ sẵn DXGI Desktop Duplication cho màn hình vật lý chính/phụ).
 
-### TASK 04B & TASK 05 — Home Extend Display Validation & Deep GPU Optimization *(Tiếp theo)*
-- Cài đặt `VirtualDrivers/Virtual-Display-Driver` đã ký số trên PC ở nhà (`Intel i5-12400F + NVIDIA RTX 4060`), xác nhận chế độ **Extend Display `1340 x 800 @ 60 Hz`** thực sự trên **Samsung Galaxy Tab A9 (USB 2.0)**.
-- Tối ưu chuyển màu `BGRA -> NV12` trực tiếp bằng D3D11 Video Processor / Shader trên GPU (giảm CPU xuống sát 0%), hoàn thiện Dirty Rectangles và vẽ con trỏ chuột độ trễ cực thấp.
+### TASK 09–09J.2 — UI/UX Redesign, Startup Performance & Input Persistence (**COMPLETED**)
+- Hoàn thiện giao diện Fluent tối giản tiếng Việt, tối ưu khởi động UI-first (`~700–770 ms` first content rendered), `UserSettingsService` (`settings.json` atomic + backup `.bak` + autosave `350 ms`), tách `PreferredInputMode` vs `EffectiveInputMode` vs `IsInputAuthorized`, và kích hoạt cảm ứng thống nhất `ApplyPreferredInputModeAsync()`.
 
-### TASK 06 — Touch Input
-- Thu nhận cảm ứng trên `SurfaceView`, ánh xạ tọa độ chuẩn theo vùng Letterbox & Per-Monitor DPI về màn hình mở rộng Windows (click, right-click, drag, scroll, multi-touch).
+### TASK 10–10.3 — Smart Automation, System Tray & One-Click Presentation (**COMPLETED**, `v0.10.3`)
+- System Tray High-DPI, Single Instance per-user, khởi động cùng Windows (`HKCU Run`), theo dõi USB qua `adb track-devices`, `AutoStartCoordinator`, command thống nhất `StartPresentationAsync(trigger)`, và sửa lỗi P0 một lần nhấn hoàn thành trình chiếu (`5/5` cold-launch UI Automation `PASS`).
 
-### TASK 07 — UI/UX & Automation
-- System Tray, lưu cấu hình tự động kết nối theo thiết bị và nghiên cứu thực nghiệm AOAP.
+### TASK 11–11.2 — Performance Optimization & Stability Verification (**COMPLETED**, `v0.11.0`)
+- Tối ưu `BgraToNv12Converter.ConvertDirect1To1` (strip-partitioned tối đa 8 dải, bit-exact BT.709), tắt cập nhật chuỗi chẩn đoán khi ẩn xuống System Tray.
+- Kiểm chứng A/B có kiểm soát (`CPU Avg -7.8%`, `Median -11.4%`, `P95 -7.5%`), leak test `100` chu kỳ full NVENC không `GC.Collect()` (zero leak), frame pacing `0` frame `>33.3 ms`.
 
-### TASK 08 — Final Testing & Release v1.0
-- Kiểm thử chạy bền nhiều giờ (8h soak test) trên RTX 4060 + Galaxy Tab A9, đóng gói bộ cài và phát hành `v1.0.0`.
+### TASK 12 — Product Finalization, First-Run Experience & Release Packaging (**RELEASE CANDIDATE `v1.0.0-rc1` — IMPLEMENTED / PENDING VERIFICATION**)
+- Đồng bộ version nguồn duy nhất (`VERSION.txt` = `1.0.0-rc1`, Windows `1.0.0-rc1`, Android `versionCode=12`, `versionName=1.0.0-rc1`).
+- Tách bộ đếm chẩn đoán drop (`StaleRawOverwrites`, `TransportBackpressureDrops`, `EncoderDrops`).
+- Xử lý **Windows Lock/Unlock & Sleep/Wake recovery** (`SystemEvents.SessionSwitch` / `PowerModeChanged`) và **First-Run Onboarding Wizard 7 bước** (`SchemaVersion = 4`).
+- Script build/đóng gói self-contained `win-x64` (`scripts/build-release.ps1`), Portable ZIP (`ARTIFACT CREATED`), APK Release chưa ký (`ARTIFACT CREATED`), `THIRD-PARTY-NOTICES.txt`, `Huong-dan-su-dung.html`, script Inno Setup 6 (`packaging/windows/WiredScreen.iss` — **`BLOCKED`** do máy chưa cài `ISCC.exe`).
+
+### TASK 13 — Multi-Hardware Acceptance & Long-Term Stability *(Chưa bắt đầu — mục tiêu `v1.0.0` chính thức)*
+- Nghiệm thu đầy đủ trên máy sạch Windows mới, PC AMD Ryzen 7 5700G + Radeon Graphics, PC NVIDIA RTX 4060 + Samsung Galaxy Tab A9 (USB 2.0), `B06` full 30 phút không gián đoạn và benchmark game `G01–G06`.
+- Ký số release keystore cho Android và Authenticode cho Windows khi sẵn sàng phát hành công khai.
+
+### Hạng mục Sau `v1.0` *(DEFERRED / BACKLOG)*
+- GPU-native optimization (`EnableExperimentalGpuZeroReadback = false`).
+- Hybrid S Pen + Finger (`PT_PEN`).
+- Control Deck (thanh phím tắt nhanh).
+- AOAP (không cần bật USB Debugging).
+- Multi-device support.
 
 ---
 

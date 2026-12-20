@@ -18,9 +18,9 @@
 | BL-14 | Tối ưu chuyển đổi `BGRA -> NV12` trực tiếp bằng D3D11 GPU Video Processor (cô lập 2 D3D11Device qua `KeyedMutex` — `PENDING FIX`) | P2 | Future | Deferred (`EnableExperimentalGpuZeroReadback = false`) | BL-11, BL-12 |
 | BL-15 | Tách kênh con trỏ chuột độc lập `165 Hz` (`CURSOR_STATE`/`CURSOR_SHAPE`) & điều nhịp High-Res `60 FPS` (`v0.5.1-stable-baseline`) | P0 | Task 05A / 05A.1 | **Done (~99% độ mượt vật lý)** | BL-13 |
 | BL-16 | Điều khiển cảm ứng thời gian thực (`Direct Touch` 10 ngón + S Pen cơ bản, `Trackpad`, `View Only`, `CoordinateMapper ≤ 1px`, chống kẹt USB) | P0 | Task 06 (`v0.6.0`) | **Done (Chờ người dùng nghiệm thu ngón tay/S Pen thật)** | BL-13 |
-| BL-17 | Hoàn thiện System Tray, lưu profile thiết bị & tự động kết nối lại mượt mà | P2 | Task 07 | Todo | BL-16 |
-| BL-18 | Nghiên cứu & thử nghiệm Android Open Accessory Protocol (AOAP) không cần bật USB Debugging | P2 | Task 07 | Todo | BL-10 |
-| BL-19 | Kiểm chứng toàn diện trên máy mục tiêu ở nhà (Core i5-12400F + RTX 4060 + DP Dummy Plug + Galaxy Tab A9 USB 2.0) & đóng gói v1.0 | P0 | Task 08 | Todo | BL-09, BL-15, BL-16 |
+| BL-17 | Hoàn thiện System Tray, lưu profile thiết bị & tự động kết nối lại mượt mà | P2 | Task 10–10.3 | **Done** (`v0.10.3`) | BL-16 |
+| BL-18 | Nghiên cứu & thử nghiệm Android Open Accessory Protocol (AOAP) không cần bật USB Debugging | P2 | Post-v1.0 | **Deferred** | BL-10 |
+| BL-19 | Đóng gói phát hành `v1.0.0-rc1` (Portable ZIP, Onboarding, Lock/Unlock, Drop Counters, Inno Setup script) & nghiệm thu đa phần cứng | P0 | Task 12 (`v1.0.0-rc1`) / Task 13 (`v1.0.0`) | **In Progress** (`v1.0.0-rc1` `ARTIFACT CREATED`; `Setup.exe` `BLOCKED` thiếu `ISCC.exe`; đa phần cứng `PENDING`) | BL-09, BL-15, BL-16 |
 | BL-20 | **Dummy Plug Management**: Nhận diện nhanh màn hình Dummy Plug, gợi ý đặt độ phân giải `1340x800@60Hz` và tự thu cửa sổ về màn chính khi rút cáp tablet | P2 | Future | Backlog | BL-09 |
 | BL-21 | **Control Deck**: Bảng phím tắt nhanh / macro công việc (Undo, Redo, Copy, Paste, Zoom, Media) tùy chọn trên cạnh màn hình tablet | P3 | Future | Backlog | BL-16 |
 | BL-22 | **Hybrid Mode (Stylus + Finger Touch)**: Phân tách thông minh S Pen vẽ/chọn chi tiết và ngón tay cuộn/pan đồng thời + bút vẽ chuyên sâu (`PT_PEN`) | P3 | Future | Backlog | BL-16 |

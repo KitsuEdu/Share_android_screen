@@ -1,5 +1,22 @@
 # CHANGELOG — WiredScreen
 
+## [1.0.0-rc1] — 2026-12-20 (Task 12 — Product Finalization, First-Run Experience & Release Packaging)
+
+### Đã thêm (Added)
+- **Nguồn phiên bản duy nhất (`VERSION.txt`)**: đồng bộ `v1.0.0-rc1` cho Windows Host (`FileVersion=1.0.0.1`, `AssemblyVersion=1.0.0.0`, `AppVersionDisplay` đọc động `AssemblyInformationalVersionAttribute`) và Android Client (`versionCode=12`, `versionName=1.0.0-rc1`).
+- **First-Run Onboarding Wizard (7 bước)**: `FirstRunOnboardingWindow` (Fluent UI) kèm nút mở lại tại `Settings > Giới thiệu`; nâng `UserSettingsService` lên `SchemaVersion = 4` (tự migrate người dùng cũ với `OnboardingCompleted = true` để không làm phiền).
+- **Windows Lock/Unlock & Sleep/Wake recovery**: tự dừng capture/input an toàn khi khóa màn hình hoặc ngủ đông (`SessionSwitch` / `PowerModeChanged`), ghi nhớ phiên đang phát và tự khôi phục khi mở khóa nếu không bị Manual Stop.
+- **Đóng gói phát hành**: `scripts/build-release.ps1` (self-contained `win-x64` Portable ZIP, Android `assembleRelease`, lọc PDB/secrets/settings, sinh `SHA256SUMS.txt`), `packaging/windows/WiredScreen.iss` (Inno Setup 6 per-user), `packaging/THIRD-PARTY-NOTICES.txt`, `packaging/Huong-dan-su-dung.html`.
+
+### Đã cải thiện (Changed)
+- **Tách riêng bộ đếm drop** trong `HostStreamStatistics` & báo cáo chẩn đoán ẩn danh: `StaleRawOverwrites`, `TransportBackpressureDrops`, `EncoderDrops` (giữ `DroppedPreEncodeFrames` để tương thích ngược, không thay đổi pipeline).
+
+### Đã kiểm thử & Trạng thái phát hành (Tests & Packaging)
+- xUnit `Release` (toàn bộ, không skip): **`125/125 PASS` (`0 Failed, 0 Skipped, 25 s`)**.
+- Portable ZIP (`67.71 MB`): **`ARTIFACT CREATED`** (đã kiểm chứng giải nén vào đường dẫn tiếng Việt có khoảng trắng).
+- Android Release APK (`6.67 MB`, `lintVitalRelease PASS`): **`ARTIFACT CREATED (unsigned — chưa có release keystore)`**.
+- Windows Setup `.exe` (Inno Setup 6): **`BLOCKED`** (máy hiện tại chưa cài `ISCC.exe`; script `.iss` đã sẵn sàng).
+
 ## [0.11.0] — 2026-12-20 (Task 11 — Performance Optimization & Stability)
 
 ### Đã tối ưu (Performance)

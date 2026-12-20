@@ -145,3 +145,19 @@ Dữ liệu thô lưu tại `%LOCALAPPDATA%\WiredScreen\diagnostics\benchmarks\t
 - **Đủ điều kiện chốt `v0.11.0`?** **CÓ** (`PASS` toàn bộ: Converter, 100-cycle Zero Leak, Frame Pacing, Adaptive FPS, Controlled Motion A/B, B01–B05).
 - **Có cần `v0.11.1` trước Task 12?** **KHÔNG bắt buộc.** (Có thể ghi nhận nhỏ cho Task sau: tách `StaleRawOverwrites` khỏi `TransportBackpressureDrops` trong telemetry.)
 - **Còn `PENDING USER VERIFICATION`**: `B06` full `30 phút` active streaming không bị Windows Lock Screen (cần người dùng giữ phiên Windows mở khóa) và benchmark game `G01–G06`.
+
+---
+
+## 10. Định nghĩa Bộ đếm Drop & Diagnostics (`v1.0.0-rc1` / Task 12)
+
+Từ `v1.0.0-rc1`, `HostStreamStatistics` tách riêng các bộ đếm drop (không thay đổi pipeline, giữ `DroppedPreEncodeFrames` để tương thích ngược):
+
+| Chỉ số | Nguồn / Tầng | Ý nghĩa kỹ thuật | Có phải lỗi USB? |
+|---|---|---|---|
+| **`StaleRawOverwrites`** | Pre-encode (`Latest-Frame-Wins`) | Khung hình thô mới ghi đè khung thô cũ chưa kịp encode nhằm giữ độ trễ thấp nhất khi nguồn phát nhanh hơn encoder. | **Không** (hành vi giảm latency chủ động). |
+| **`TransportBackpressureDrops`** | Pre-encode / Transport gate | Khung hình bị bỏ qua do hàng đợi gửi USB đang đầy / quá tải băng thông. | Có thể là tín hiệu nghẽn USB. |
+| **`EncoderDrops`** | Hardware/Software H.264 Encoder | Khung hình bị encoder bỏ qua hoặc không xuất ra sample hợp lệ (hiện báo `0` trên nhánh bình thường). | **Không** (phía encoder GPU/CPU). |
+| **`DecoderDrops`** *(Client telemetry, dự phòng)* | Android `MediaCodec` | Khung hình bị decoder bỏ qua khi giải mã trễ. | **Không** (phía tablet). |
+| **`PresentationDrops`** *(Client telemetry, dự phòng)* | Android `SurfaceView` | Khung hình đã giải mã nhưng không kịp trình chiếu đúng VSync. | **Không** (phía hiển thị tablet). |
+
+Báo cáo chẩn đoán ẩn danh (`CopySanitizedReportAsync`) hiển thị tách biệt `StaleRawOverwrites`, `TransportBackpressureDrops`, `EncoderDrops` và `DroppedPreEncodeFrames`.

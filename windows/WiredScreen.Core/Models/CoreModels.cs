@@ -560,7 +560,10 @@ public sealed record HostStreamStatistics(
     double FrameIntervalP95Ms = 0.0,
     double FrameIntervalP99Ms = 0.0,
     double CursorUpdatesPerSec = 0.0,
-    string ActiveCursorMode = "Auto");
+    string ActiveCursorMode = "Auto",
+    long StaleRawOverwrites = 0,
+    long TransportBackpressureDrops = 0,
+    long EncoderDrops = 0);
 
 public sealed record ClientStreamStatistics(
     double ReceivedFps,

@@ -775,7 +775,9 @@
                                 <TextBlock Text="Ứng dụng mở rộng màn hình máy tính sang máy tính bảng Android qua cáp USB cục bộ (127.0.0.1:38451) kèm xác thực HMAC."
                                            FontSize="12.5" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,0,0,8"/>
                                 <TextBlock Text="Hoạt động hoàn toàn offline. Không thu thập telemetry và không tự động cập nhật."
-                                           FontSize="12" Foreground="{DynamicResource TertiaryTextBrush}" TextWrapping="Wrap"/>
+                                           FontSize="12" Foreground="{DynamicResource TertiaryTextBrush}" TextWrapping="Wrap" Margin="0,0,0,14"/>
+                                <Button Content="Mở hướng dẫn thiết lập" Click="OpenOnboardingButton_Click"
+                                        Style="{StaticResource FluentSecondaryButtonStyle}" HorizontalAlignment="Left"/>
                             </StackPanel>
                         </StackPanel>
                     </ScrollViewer>

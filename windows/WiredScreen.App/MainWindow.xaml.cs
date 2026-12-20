@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
+using Microsoft.Win32;
 using WiredScreen.App.ViewModels;
 using WiredScreen.Display.Smart;
 
@@ -64,6 +65,8 @@ public partial class MainWindow : Window
         ContentRendered += MainWindow_OnContentRendered;
         Closing += MainWindow_OnClosing;
         SourceInitialized += MainWindow_OnSourceInitialized;
+        SystemEvents.SessionSwitch += OnSystemSessionSwitch;
+        SystemEvents.PowerModeChanged += OnSystemPowerModeChanged;
 
         // Avoid flashing window when launched with --startup --minimized
         if (App.LaunchedMinimizedArg && _viewModel.StartMinimized)
@@ -107,9 +110,46 @@ public partial class MainWindow : Window
         Close();
     }
 
+    private void OnSystemSessionSwitch(object sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason is SessionSwitchReason.SessionLock)
+        {
+            _ = _viewModel.HandleWindowsSessionLockedOrSuspendedAsync("Windows Lock Screen");
+        }
+        else if (e.Reason is SessionSwitchReason.SessionUnlock)
+        {
+            _ = _viewModel.HandleWindowsSessionUnlockedOrResumedAsync("Windows Unlock");
+        }
+    }
+
+    private void OnSystemPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Suspend)
+        {
+            _ = _viewModel.HandleWindowsSessionLockedOrSuspendedAsync("Windows Sleep");
+        }
+        else if (e.Mode == PowerModes.Resume)
+        {
+            _ = _viewModel.HandleWindowsSessionUnlockedOrResumedAsync("Windows Resume");
+        }
+    }
+
+    private void UnsubscribeSystemEvents()
+    {
+        SystemEvents.SessionSwitch -= OnSystemSessionSwitch;
+        SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged;
+    }
+
+    public void OpenOnboarding()
+    {
+        var wizard = new FirstRunOnboardingWindow(_viewModel) { Owner = this };
+        wizard.ShowDialog();
+    }
+
     public void PrepareForOsSessionEnding()
     {
         _forceExitRequested = true;
+        UnsubscribeSystemEvents();
         _viewModel.StopUsbMonitor();
         _viewModel.FlushUserSettings();
         _tray.Dispose();
@@ -135,6 +175,10 @@ public partial class MainWindow : Window
             {
                 _ = _viewModel.InitializeAsync(autoConnectUsb);
                 _viewModel.StartUsbMonitor();
+                if (!_viewModel.OnboardingCompleted && !(App.LaunchedMinimizedArg && _viewModel.StartMinimized))
+                {
+                    OpenOnboarding();
+                }
             });
     }
 
@@ -143,6 +187,7 @@ public partial class MainWindow : Window
         // Đã hoàn tất quy trình shutdown thống nhất -> cho phép đóng cửa sổ ngay
         if (_allowCloseNow)
         {
+            UnsubscribeSystemEvents();
             _tray.Dispose();
             return;
         }
@@ -219,6 +264,8 @@ public partial class MainWindow : Window
             Close();
         }
     }
+
+    private void OpenOnboardingButton_Click(object sender, RoutedEventArgs e) => OpenOnboarding();
 
     private void LogTextBox_OnTextChanged(object sender, TextChangedEventArgs e)
     {

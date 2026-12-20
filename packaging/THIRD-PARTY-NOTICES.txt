@@ -1,0 +1,32 @@
+# WiredScreen Third-Party Notices & Runtime Dependency Audit (v1.0.0-rc1)
+# =====================================================================
+
+WiredScreen is an offline USB-only display extension tool. It does not bundle
+telemetry, advertising SDKs, Chrome Extensions, Virtual Display Drivers, or
+shared ADB binaries.
+
+1. .NET 8.0 Desktop Runtime & WPF (Microsoft Corporation)
+   - License: MIT License
+   - Bundled via self-contained publish for win-x64.
+
+2. Windows System APIs (Microsoft Corporation)
+   - DXGI, Direct3D 11, Media Foundation, Win32 Input Injection (SendInput /
+     InjectTouchInput), Windows CCD Display APIs.
+   - Provided by Windows 10/11 OS (not redistributed).
+
+3. Android Client Dependencies (Google / JetBrains)
+   - androidx.core:core-ktx (Apache 2.0)
+   - androidx.lifecycle:lifecycle-runtime-ktx / viewmodel-compose (Apache 2.0)
+   - androidx.activity:activity-compose (Apache 2.0)
+   - androidx.compose.* (BOM 2024.09.03, Apache 2.0)
+   - org.jetbrains.kotlinx:kotlinx-coroutines-android (Apache 2.0)
+
+4. Android SDK Platform Tools / ADB (Google LLC) — NOT BUNDLED
+   - Governed by the Android SDK License Agreement.
+   - WiredScreen does NOT redistribute adb.exe. Users install Platform Tools
+     directly from Google's official source and WiredScreen detects it
+     automatically from PATH, ANDROID_HOME, or standard Android SDK folders.
+
+5. Code Signing & Installer
+   - Windows Installer Script: Inno Setup 6 (jrsoftware.org).
+   - Windows binaries are currently unsigned (no commercial code signing cert).

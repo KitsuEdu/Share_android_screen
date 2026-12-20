@@ -1,5 +1,21 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
+## Task 12 — Product Finalization, First-Run Experience & Release Packaging (`v1.0.0-rc1`)
+
+- **Trạng thái**: **Release Candidate đầu tiên (`v1.0.0-rc1`)** — không phải `v1.0.0` chính thức, chưa chuyển Task 13.
+- **Checkpoint trước khi sửa**: `checkpoint/task12-pre` @ `17ee156`.
+- **Đồng bộ version**: nguồn duy nhất [VERSION.txt](file:///g:/Work/Share_android_screen/VERSION.txt) (`1.0.0-rc1`), Windows [WiredScreen.App.csproj](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/WiredScreen.App.csproj) (`Version=1.0.0-rc1`, `AssemblyVersion=1.0.0.0`, `FileVersion=1.0.0.1`), Android [build.gradle.kts](file:///g:/Work/Share_android_screen/android/app/build.gradle.kts) (`versionCode=12`, `versionName=1.0.0-rc1`), `AppVersionDisplay` đọc động `AssemblyInformationalVersionAttribute`.
+- **Diagnostics tách bộ đếm drop** (không đổi pipeline): thêm `StaleRawOverwrites`, `TransportBackpressureDrops`, `EncoderDrops` vào `HostStreamStatistics` ([CoreModels.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.Core/Models/CoreModels.cs)), gán trong [VideoStreamingCoordinator.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.Encoder/Streaming/VideoStreamingCoordinator.cs), hiển thị trong báo cáo ẩn danh `CopySanitizedReportAsync`, tài liệu hóa tại [PERFORMANCE.md](file:///g:/Work/Share_android_screen/docs/PERFORMANCE.md).
+- **Windows Lock/Unlock & Sleep/Wake recovery**: hook `SystemEvents.SessionSwitch` và `SystemEvents.PowerModeChanged` trong [MainWindow.xaml.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/MainWindow.xaml.cs) → `HandleWindowsSessionLockedOrSuspendedAsync` / `HandleWindowsSessionUnlockedOrResumedAsync` ([MainViewModel.Automation.cs](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/ViewModels/MainViewModel.Automation.cs)) — dừng capture/input an toàn khi khóa, tự khôi phục nếu trước đó đang phát và người dùng không Manual Stop.
+- **First-Run Onboarding Wizard (7 bước)**: [FirstRunOnboardingWindow.xaml](file:///g:/Work/Share_android_screen/windows/WiredScreen.App/FirstRunOnboardingWindow.xaml), nâng `UserSettingsService` lên `SchemaVersion = 4` (người dùng cũ migrate từ `< 4` tự gán `OnboardingCompleted = true`), thêm nút `"Mở hướng dẫn thiết lập"` trong `Settings > Giới thiệu`.
+- **Đóng gói (`scripts/build-release.ps1` → `dist/WiredScreen-v1.0.0-rc1/`)**:
+  - `WiredScreen-Portable-v1.0.0-rc1-x64.zip` (`67.71 MB`, self-contained `win-x64`, đã lọc PDB/secrets/settings): **`ARTIFACT CREATED`**.
+  - `WiredScreen-Android-v1.0.0-rc1-unsigned.apk` (`6.67 MB`, `lintVitalRelease PASS`): **`ARTIFACT CREATED (unsigned — chưa có release keystore)`**.
+  - `WiredScreen-Setup-v1.0.0-rc1-x64.exe`: **`BLOCKED`** (chưa cài Inno Setup 6 `ISCC.exe`; script sẵn sàng tại [WiredScreen.iss](file:///g:/Work/Share_android_screen/packaging/windows/WiredScreen.iss)).
+  - Tài liệu offline đi kèm: `THIRD-PARTY-NOTICES.txt`, `Huong-dan-su-dung.html`, `CHANGELOG.txt`, `SHA256SUMS.txt`. ADB không bundle do ràng buộc giấy phép Android SDK Platform Tools của Google.
+- **Kiểm thử**: xUnit `Release` **`125/125 PASS` (`0 Failed, 0 Skipped, 25s`)**, kiểm chứng giải nén Portable vào đường dẫn tiếng Việt có khoảng trắng (`%TEMP%\Thư mục kiểm thử WiredScreen`) chạy OK (`FileVersion=1.0.0.1`).
+- **Chưa kiểm chứng (`PENDING USER VERIFICATION` / `BLOCKED`)**: cài đặt bằng Inno Setup (`BLOCKED`), máy sạch Windows mới, ký số release keystore Android / Authenticode Windows, `B06` full 30 phút không gián đoạn, AMD Ryzen 7 5700G, Galaxy Tab A9 (USB 2.0).
+
 ## Task 11.2 — Final Stability & Frame Pacing Verification (`v0.11.0`)
 
 - **Kết luận**: **Đủ điều kiện chốt `v0.11.0`**, không cần `v0.11.1` bắt buộc trước Task 12. Không sửa production pipeline.

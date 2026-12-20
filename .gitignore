@@ -115,3 +115,5 @@ third-party/**/*.exe
 releases/*.apk
 releases/.gitkeep
 !releases/README.md
+
+dist/

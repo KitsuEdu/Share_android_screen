@@ -39,7 +39,8 @@ public sealed class TrustedDeviceEntry
 
 public sealed class AppUserSettings
 {
-    public int SchemaVersion { get; set; } = 3;
+    public int SchemaVersion { get; set; } = 4;
+    public bool OnboardingCompleted { get; set; }
     public AppThemePreference Theme { get; set; } = AppThemePreference.System;
     public double? WindowLeft { get; set; }
     public double? WindowTop { get; set; }
@@ -230,6 +231,12 @@ public sealed class UserSettingsService : IDisposable
             // If they differed (or either was false), never silently elevate permissions.
             s.AutoPresentOnUsb = s.AutoConnectUsb && s.AutoStartStreaming;
             s.SchemaVersion = 3;
+        }
+        if (s.SchemaVersion < 4)
+        {
+            // Existing users upgrading from v0.x/RC should not be interrupted by first-run onboarding.
+            s.OnboardingCompleted = true;
+            s.SchemaVersion = 4;
         }
         s.DefaultTablet ??= new TabletUserPreferences();
         s.TabletProfiles ??= new Dictionary<string, TabletUserPreferences>(StringComparer.OrdinalIgnoreCase);

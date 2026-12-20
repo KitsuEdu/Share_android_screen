@@ -23,6 +23,7 @@ public sealed partial class MainViewModel
     private bool _manualStopSuppressAutoStart;
     private bool _manualDisconnectSuppressAutoConnect;
     private bool _wasStreamingBeforeDisconnect;
+    private bool _resumeStreamingAfterUnlock;
     private bool _displayDiscoveryCompleted;
     private int _presentationInFlight;
     private long _requestCounter;
@@ -91,6 +92,62 @@ public sealed partial class MainViewModel
             if (_userSettings.Current.MinimizeToTrayOnClose == value) return;
             _userSettings.Update(s => s.MinimizeToTrayOnClose = value, immediate: true);
             OnPropertyChanged();
+        }
+    }
+
+    public bool OnboardingCompleted
+    {
+        get => _userSettings.Current.OnboardingCompleted;
+        set
+        {
+            if (_userSettings.Current.OnboardingCompleted == value) return;
+            _userSettings.Update(s => s.OnboardingCompleted = value, immediate: true);
+            OnPropertyChanged();
+        }
+    }
+
+    public async Task HandleWindowsSessionLockedOrSuspendedAsync(string reason)
+    {
+        bool wasStreaming = _streamingCoordinator.IsStreaming;
+        if (wasStreaming && !_manualStopSuppressAutoStart)
+        {
+            _resumeStreamingAfterUnlock = true;
+        }
+
+        PresentationFlowLogger.Log("PRESENTATION_CANCELLED", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration,
+            trigger: reason, elapsedMs: ActiveElapsedMs, detail: $"WasStreaming={wasStreaming} WillResume={_resumeStreamingAfterUnlock}");
+
+        // Immediately release all touch contacts and stop streaming so Lock Screen is never captured or transmitted.
+        try { await _inputController.EmergencyStopInputAsync(reason).ConfigureAwait(false); } catch { }
+        if (wasStreaming)
+        {
+            try { await _streamingCoordinator.StopStreamingAsync($"Tạm dừng do {reason}").ConfigureAwait(false); } catch { }
+            _transport.ClearVideoQueue();
+        }
+        AppendLog($"[Session] {reason} — đã tạm dừng phát hình và giải phóng cảm ứng an toàn.");
+    }
+
+    public async Task HandleWindowsSessionUnlockedOrResumedAsync(string reason)
+    {
+        if (!_resumeStreamingAfterUnlock || _manualStopSuppressAutoStart || _isShuttingDown)
+        {
+            _resumeStreamingAfterUnlock = false;
+            return;
+        }
+
+        _resumeStreamingAfterUnlock = false;
+        AppendLog($"[Session] {reason} — kiểm tra thiết bị và khôi phục phiên trình chiếu trước đó...");
+        await RunOnUiActionAsync(RefreshDisplaySources).ConfigureAwait(false);
+
+        if (_transport.IsClientAuthenticated && !_streamingCoordinator.IsStreaming && SelectedDisplaySource is { IsAvailable: true })
+        {
+            _autoStartCoordinator.BeginNewSession();
+            _autoStartCoordinator.RequestPending(oneClick: true, DateTimeOffset.UtcNow);
+            EvaluatePendingAutoStart(reason);
+        }
+        else if (AutoPresentOnUsb)
+        {
+            await HandleUsbTopologyEventAsync(PresentationTrigger.Reconnect).ConfigureAwait(false);
         }
     }
 
