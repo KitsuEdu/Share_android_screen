@@ -66,12 +66,17 @@ public sealed partial class MainViewModel
 
         IEnumerable<DisplayModeInfo> sources = IsVirtualDisplayMethod
             ? VirtualDisplayTargets.Where(t => t.Identity == _virtualBinding && (AutoManageVirtual || t.HasDxgiOutput))
-                .SelectMany(t => AutoManageVirtual ? t.Display.SupportedModes :
+                .SelectMany(t => AutoManageVirtual ? PublishedTabletSourceModes(t) :
                     [new(t.Display.Width, t.Display.Height, t.Display.RefreshRateHz)])
             : SelectedDisplaySource is { IsAvailable: true } source ? [new(source.Width, source.Height, source.RefreshRateHz)] : [];
         double refresh = tablet.SupportedRefreshRates is { Count: > 0 and <= 64 } rates ? rates.Max() : tablet.RefreshRateHz;
-        return TabletRecommendations.Create(tablet.NativeWidth.Value, tablet.NativeHeight.Value, refresh, modes, sources);
+        return TabletRecommendations.Create(tablet.NativeWidth.Value, tablet.NativeHeight.Value, refresh, modes, sources,
+            requireExactSourceMode: IsVirtualDisplayMethod);
     }
+
+    private IReadOnlyList<DisplayModeInfo> PublishedTabletSourceModes(VirtualDisplayTarget target)
+        => target.HasDxgiOutput ? target.Display.SupportedModes :
+            _userSettings.Current.LastVirtualModesBinding == target.Identity ? _userSettings.Current.LastVirtualModes : [];
 
     private void RefreshTabletPresets(bool offerSetup = false)
     {
@@ -128,6 +133,15 @@ public sealed partial class MainViewModel
             preferences.RecommendationVersion = 1;
             preferences.RecommendedPreset = recommendation.Preset;
             preferences.PreferredDisplayMethod = ExperimentalDisplayMethod.Method;
+            if (IsVirtualDisplayMethod && AutoManageVirtual)
+            {
+                var mode = PublishedTabletSourceModes(VirtualDisplayTargets.Single(t => t.Identity == _virtualBinding))
+                    .Where(m => m.Width == recommendation.Width && m.Height == recommendation.Height && m.RefreshRateHz >= recommendation.Fps)
+                    .OrderBy(m => Math.Abs(m.RefreshRateHz - 60)).FirstOrDefault();
+                preferences.VirtualWidth = mode?.Width ?? 0;
+                preferences.VirtualHeight = mode?.Height ?? 0;
+                preferences.VirtualRefreshHz = mode is null ? 0 : (int)mode.RefreshRateHz;
+            }
         }, immediate: true);
         RestoreUserSettingsIntoUi(key);
         return true;

@@ -1,5 +1,9 @@
 # Theo dõi Lỗi và Cách Xử lý (BUGS)
 
+## Task 14E.1 · 1.1.0-alpha.7
+
+- Lần đầu helper WPF không vào được chế độ quản trị do StartupUri nhận null. Đã tách entry point helper khỏi WPF. Lần thử mới đã ghi và reload thành công.
+
 ## Task 14E — Kiểm thử heap bị ảnh hưởng bởi các test chạy song song
 
 - Bài đo CSC dùng bộ đếm toàn tiến trình. Trong lượt chạy song song, bản Release báo heap tăng 8.853.168 byte. Đưa lớp đo hiệu năng vào collection chạy riêng để không lấy nhiễu từ kiểm thử khác. Giữ nguyên ngưỡng.

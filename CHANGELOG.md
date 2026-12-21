@@ -1,5 +1,9 @@
 # CHANGELOG — WiredScreen
 
+## Task 14E.1 · 1.1.0-alpha.7
+
+- Thêm giao dịch bổ sung độ phân giải MttVDD đã cài và xác minh output Windows. Hỗ trợ sao lưu, reload và khôi phục.
+
 ## 1.1.0-alpha.6
 
 - Thêm chẩn đoán PnP/CCD của màn hình ảo, đề xuất cấu hình dựa trên bộ giải mã tablet và tùy chọn xem lại hoặc khôi phục đề xuất trong Hình ảnh.

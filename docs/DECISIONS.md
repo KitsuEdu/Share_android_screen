@@ -1,5 +1,9 @@
 # Nhật ký Quyết định Kiến trúc Kỹ thuật (DECISIONS / ADR)
 
+## Task 14E.1 · 1.1.0-alpha.7
+
+- Trình ghi và sao lưu XML chạy theo quyền tài khoản hiện tại. Helper chỉ nâng quyền để restart đúng MttVDD đã kiểm tra catalog và PnP.
+
 ## Task 14E — Giới hạn đề xuất và phê duyệt gói driver
 
 - Chỉ dùng cặp kích thước/FPS cùng được một decoder phần cứng công bố. Android cũ thiếu dữ liệu mới vẫn giữ đường cấu hình hiện tại.

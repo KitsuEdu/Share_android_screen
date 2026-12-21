@@ -1,5 +1,9 @@
 # Kịch bản và Kết quả Kiểm thử Thực tế (TEST_CASES)
 
+## Task 14E.1 · 1.1.0-alpha.7
+
+- Xem [ma trận T01–T18](TASK_14E1_VALIDATION.md) và kết quả kiểm tra rollback cô lập.
+
 ## Task 14E — 1.1.0-alpha.6
 
 - Xem [ma trận T01–T30](TASK_14E_VALIDATION.md). Kiểm tra driver, CCD và tablet qua ADB trên PC nhà. Đường cài driver và triển khai APK mới lên tablet còn BLOCKED.

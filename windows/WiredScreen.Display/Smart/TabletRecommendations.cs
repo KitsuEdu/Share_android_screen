@@ -11,7 +11,7 @@ public static class TabletRecommendations
 {
     public static IReadOnlyList<TabletRecommendation> Create(
         int nativeWidth, int nativeHeight, double refreshHz, IEnumerable<DecoderVideoMode> decoderModes,
-        IEnumerable<DisplayModeInfo> sourceModes)
+        IEnumerable<DisplayModeInfo> sourceModes, bool requireExactSourceMode = false)
     {
         if (nativeWidth < 2 || nativeHeight < 2 || !double.IsFinite(refreshHz) || refreshHz < 14.5)
             return [];
@@ -23,6 +23,7 @@ public static class TabletRecommendations
             && m.Fps is 15 or 30 or 60 && m.Fps <= refreshHz + 0.5
             && Math.Abs((double)m.Width / m.Height / aspect - 1) <= 0.015
             && sources.Any(s => s.Width >= m.Width && s.Height >= m.Height && s.RefreshRateHz + 0.5 >= m.Fps
+                && (!requireExactSourceMode || (s.Width == m.Width && s.Height == m.Height))
                 && Math.Abs((double)s.Width / s.Height / aspect - 1) <= 0.015)).ToArray();
 
         var balanced = candidates.OrderByDescending(m => m.Fps)

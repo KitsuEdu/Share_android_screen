@@ -32,6 +32,20 @@ public sealed partial class MainViewModel
     private string _virtualStatus = "Đang tìm màn hình ảo…";
     private string _virtualDetails = string.Empty;
     private bool _virtualBusy;
+    public bool IsProvisioningDriver { get; private set; }
+    private bool _deferResolutionSetup;
+    public bool ShowResolutionSetup => !_deferResolutionSetup && VirtualCandidate is { CanBind: true } target &&
+        target.Identity.DriverVersion == "11.30.4.434" && DesiredVirtualModes().Any(m =>
+            !target.Display.SupportedModes.Contains(m) &&
+            !(_userSettings.Current.LastVirtualModesBinding == target.Identity && _userSettings.Current.LastVirtualModes.Contains(m)));
+    public RelayCommand ProvisionVirtualModesCommand => new(() => ProvisionVirtualModesAsync(restore: false));
+    public RelayCommand RestoreVirtualModesCommand => new(() => ProvisionVirtualModesAsync(restore: true));
+    public RelayCommand DeferVirtualModesCommand => new(() =>
+    {
+        _deferResolutionSetup = true;
+        OnPropertyChanged(nameof(ShowResolutionSetup));
+        return Task.CompletedTask;
+    });
     private bool _canAutoManageVirtual;
     private bool _virtualVerified;
     private Task? _virtualDiscovery;
@@ -148,12 +162,67 @@ public sealed partial class MainViewModel
     public VirtualDisplayTarget? VirtualCandidate
     {
         get => _virtualCandidate;
-        set { _virtualCandidate = value; OnPropertyChanged(); }
+        set { _virtualCandidate = value; OnPropertyChanged(); OnPropertyChanged(nameof(ShowResolutionSetup)); }
     }
 
     public string VirtualStatus { get => _virtualStatus; private set { _virtualStatus = value; OnPropertyChanged(); } }
     public string VirtualDetails { get => _virtualDetails; private set { _virtualDetails = value; OnPropertyChanged(); } }
     public bool VirtualActionsEnabled => !_virtualBusy && !IsBusy && !_streamingCoordinator.IsStreaming;
+
+    private IReadOnlyList<DisplayModeInfo> DesiredVirtualModes()
+    {
+        var modes = MttVddProvisioningService.StandardModes;
+        if (_transport.IsAuthenticatedDevice(SelectedDevice?.Serial) &&
+            _transport.RemoteDeviceInfo is { NativeWidth: >= 320 and <= 3840, NativeHeight: >= 240 and <= 2160 } tablet &&
+            tablet.NativeWidth % 2 == 0 && tablet.NativeHeight % 2 == 0)
+            return modes.Append(new DisplayModeInfo(tablet.NativeWidth.Value, tablet.NativeHeight.Value, 60)).Distinct().ToArray();
+        return modes;
+    }
+
+    private async Task ProvisionVirtualModesAsync(bool restore)
+    {
+        if (!IsVirtualDisplayMethod || !VirtualActionsEnabled || UiState == AppUiState.ReconnectingGracePeriod)
+            return;
+        await RunVirtualUiAsync(async () =>
+        {
+            IsProvisioningDriver = true;
+            try
+            {
+                var service = new MttVddProvisioningService();
+                var binding = ReadVirtualBinding();
+                var desired = DesiredVirtualModes();
+                var missing = restore ? [] : await Task.Run(() => service.Preview(desired));
+                if (!restore && missing.Count == 0)
+                {
+                    VirtualStatus = "XML đã chứa các độ phân giải yêu cầu. Hãy làm mới để xem những mode Windows công bố.";
+                    return;
+                }
+                string detail = restore ? "Khôi phục XML từ bản sao đã kiểm tra." :
+                    "Bổ sung các độ phân giải sau:\n" + string.Join("\n", missing.Select(m => m.DisplayText));
+                if (System.Windows.MessageBox.Show(System.Windows.Application.Current.MainWindow,
+                    detail + "\n\nMàn hình ảo có thể tạm ngắt. Hãy chuyển các cửa sổ khỏi màn hình ảo trước khi tiếp tục.",
+                    "Thiết lập độ phân giải màn hình ảo", MessageBoxButton.OKCancel, MessageBoxImage.Warning)
+                    != MessageBoxResult.OK) return;
+                MttVddDisplaySnapshot result;
+                try { result = await Task.Run(() => service.ExecuteAsync(binding, desired, restore)); }
+                catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+                {
+                    VirtualStatus = "Đã hủy xác nhận quản trị. XML chưa thay đổi.";
+                    return;
+                }
+                _userSettings.Update(s =>
+                {
+                    s.LastVirtualModesBinding = result.Binding;
+                    s.LastVirtualModes = result.Modes.ToList();
+                }, immediate: true);
+                await RefreshVirtualDisplayCommandAsync();
+                RefreshTabletPresets();
+                VirtualStatus = restore ? "Đã khôi phục cấu hình driver." : "Màn hình ảo đã được tối ưu";
+                AppendLog($"[Thiết lập độ phân giải] {VirtualStatus}");
+            }
+            finally { IsProvisioningDriver = false; }
+        });
+    }
 
     public RelayCommand RefreshVirtualCommand => new(RefreshVirtualDisplayCommandAsync);
     public RelayCommand BindVirtualCommand => new(BindVirtualAsync);
@@ -442,6 +511,8 @@ public sealed partial class MainViewModel
         var stop = SelectedVirtualStop.Policy;
         int preferredRefresh = SelectedVirtualRefresh.Hertz;
         var requested = SelectedVirtualResolution;
+        bool requirePresetMode = !CurrentVirtualTabletPreferences.ManualOverride &&
+            CurrentVirtualTabletPreferences.RecommendedPreset is not null && requested.Width > 0;
         var tablet = _transport.IsClientAuthenticated ? _transport.RemoteDeviceInfo : null;
         var capabilities = _transport.RemoteCapabilities;
         int limitFps = SelectedFps.Fps;
@@ -473,7 +544,11 @@ public sealed partial class MainViewModel
                 }
                 var owned = binding is null ? null : WindowsDisplayConfigurationBackend.ResolveMttBinding(binding, _virtualBackend.DiscoverMttDisplays().Targets);
                 if (allowActivation && owned is not null) RunOnUi(() => RefreshVirtualResolutionChoices(owned));
-                return GetVirtualSource(owned, new ExistingDisplayProvider().GetSources());
+                var source = GetVirtualSource(owned, new ExistingDisplayProvider().GetSources());
+                if (manage && requirePresetMode && (source is null || source.Width != requested.Width || source.Height != requested.Height ||
+                    (preferredRefresh > 0 && Math.Abs(source.RefreshRateHz - preferredRefresh) > 0.5)))
+                    throw new InvalidOperationException("Windows hoặc DXGI không xác nhận đúng chế độ đã đề xuất. Hãy xem lại cấu hình.");
+                return source;
             }
             catch (Exception ex) when (!allowActivation && ex is System.ComponentModel.Win32Exception or InvalidOperationException)
             {

@@ -420,7 +420,18 @@ public sealed class VddPackageVerifier
         }
     }
 
-    private static string ComputeFileSha256Hex(string filePath)
+    internal static bool VerifyInstalledCatalog(string catalog, string inf, string dll)
+    {
+        var trust = VerifyAuthenticodeFile(catalog);
+        if (!trust.IsValid || trust.Subject?.Contains("O=SignPath Foundation", StringComparison.Ordinal) != true)
+            return false;
+
+        var members = GetCatalogMemberTags(catalog);
+        return members.Contains(ComputeCatalogFileHash(inf, "SHA256")) &&
+               members.Contains(ComputeCatalogFileHash(dll, "SHA256"));
+    }
+
+    internal static string ComputeFileSha256Hex(string filePath)
     {
         using FileStream fs = File.OpenRead(filePath);
         byte[] hash = SHA256.HashData(fs);

@@ -548,6 +548,14 @@
                                               Visibility="{Binding HasVirtualTargets, Converter={StaticResource BoolToVis}}"/>
                                     <TextBlock Text="{Binding VirtualStatus}" Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap"/>
                                     <TextBlock Text="{Binding VirtualDetails}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,4,0,8"/>
+                                    <StackPanel Visibility="{Binding ShowResolutionSetup, Converter={StaticResource BoolToVis}}" Margin="0,0,0,8">
+                                        <TextBlock Text="Có thể tối ưu màn hình ảo" Style="{StaticResource FieldLabelStyle}"/>
+                                        <TextBlock Text="Bổ sung độ phân giải phù hợp để hình ảnh hiển thị sắc nét và đúng tỷ lệ." TextWrapping="Wrap" Margin="0,4,0,6"/>
+                                        <WrapPanel>
+                                            <Button Content="Thiết lập ngay" Command="{Binding ProvisionVirtualModesCommand}" IsEnabled="{Binding VirtualActionsEnabled}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,4"/>
+                                            <Button Content="Để sau" Command="{Binding DeferVirtualModesCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,0,4"/>
+                                        </WrapPanel>
+                                    </StackPanel>
                                     <Button Content="Liên kết màn hình" Command="{Binding BindVirtualCommand}" HorizontalAlignment="Left"
                                             Visibility="{Binding NeedsVirtualBinding, Converter={StaticResource BoolToVis}}"
                                             Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,0,8"/>
@@ -567,6 +575,8 @@
                                     <Expander Header="Tùy chọn nâng cao" Foreground="{DynamicResource PrimaryTextBrush}">
                                         <StackPanel Margin="0,8,0,0">
                                             <WrapPanel>
+                                                <Button Content="Thiết lập độ phân giải" Command="{Binding ProvisionVirtualModesCommand}" IsEnabled="{Binding VirtualActionsEnabled}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                                <Button Content="Khôi phục cấu hình driver" Command="{Binding RestoreVirtualModesCommand}" IsEnabled="{Binding VirtualActionsEnabled}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
                                                 <Button Content="Làm mới" Command="{Binding RefreshVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
                                                 <Button Content="Hủy liên kết" Command="{Binding UnbindVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
                                                 <Button Content="Xem trước thay đổi" Command="{Binding PreviewVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>

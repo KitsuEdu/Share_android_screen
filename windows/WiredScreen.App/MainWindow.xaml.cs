@@ -184,6 +184,11 @@ public partial class MainWindow : Window
 
     private async void MainWindow_OnClosing(object? sender, CancelEventArgs e)
     {
+        if (_viewModel.IsProvisioningDriver)
+        {
+            e.Cancel = true;
+            return;
+        }
         // Đã hoàn tất quy trình shutdown thống nhất -> cho phép đóng cửa sổ ngay
         if (_allowCloseNow)
         {

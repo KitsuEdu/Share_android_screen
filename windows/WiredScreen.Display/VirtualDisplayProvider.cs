@@ -555,7 +555,8 @@ public sealed class VirtualDisplayProvider : IDisplayProvider
         string? DriverVersion,
         string StatusText,
         bool HasProblem,
-        uint ProblemCode);
+        uint ProblemCode,
+        string? PublishedInf = null);
 
     /// <summary>
     /// Đọc trạng thái PnP thực tế của thiết bị <c>Root\MttVDD</c> / <c>MttVDD</c> thuộc lớp Display (<c>{4d36e968-e325-11ce-bfc1-08002be10318}</c>)
@@ -584,24 +585,25 @@ public sealed class VirtualDisplayProvider : IDisplayProvider
 
                 // SPDRP_HARDWAREID = 0x00000001
                 string hwIds = GetDeviceRegistryStringProperty(hDevInfo, ref devData, 0x00000001);
-                if (!hwIds.Contains("MttVDD", StringComparison.OrdinalIgnoreCase))
+                if (!hwIds.Split('\0').Any(id => id.Equals(@"Root\MttVDD", StringComparison.OrdinalIgnoreCase)
+                    || id.Equals("MttVDD", StringComparison.OrdinalIgnoreCase)))
                 {
                     continue;
                 }
 
                 string instanceId = GetDeviceInstanceId(hDevInfo, ref devData);
                 // Bảo vệ bổ sung: MttVDD là thiết bị phần mềm Root-enumerated, không bao giờ là card đồ họa PCI vật lý
-                if (instanceId.StartsWith(@"PCI\", StringComparison.OrdinalIgnoreCase))
+                if (!instanceId.StartsWith(@"ROOT\DISPLAY\", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
 
-                string? drvVer = ReadDriverVersionFromDeviceDriverKey(hDevInfo, ref devData);
+                var (drvVer, publishedInf) = ReadDeviceDriverKey(hDevInfo, ref devData);
                 uint status = 0;
                 uint problem = 0;
                 int cr = CM_Get_DevNode_Status(out status, out problem, devData.DevInst, 0);
                 const uint DN_HAS_PROBLEM = 0x00000400;
-                bool hasProblem = cr == 0 && ((status & DN_HAS_PROBLEM) != 0 || problem != 0);
+                bool hasProblem = cr != 0 || (status & DN_HAS_PROBLEM) != 0 || problem != 0;
                 string statusText = hasProblem ? $"PROBLEM_CODE_{problem}" : "OK";
 
                 return new InstalledPnpVddInfo(
@@ -610,7 +612,8 @@ public sealed class VirtualDisplayProvider : IDisplayProvider
                     DriverVersion: drvVer,
                     StatusText: statusText,
                     HasProblem: hasProblem,
-                    ProblemCode: problem);
+                    ProblemCode: problem,
+                    PublishedInf: publishedInf);
             }
         }
         finally
@@ -645,24 +648,24 @@ public sealed class VirtualDisplayProvider : IDisplayProvider
         return nullIdx >= 0 ? new string(chars, 0, nullIdx) : new string(chars);
     }
 
-    private static string? ReadDriverVersionFromDeviceDriverKey(IntPtr hDevInfo, ref SP_DEVINFO_DATA devData)
+    private static (string? Version, string? InfPath) ReadDeviceDriverKey(IntPtr hDevInfo, ref SP_DEVINFO_DATA devData)
     {
         // SPDRP_DRIVER = 0x00000009 -> ví dụ "{4d36e968-e325-11ce-bfc1-08002be10318}\0002"
         string driverKeyRel = GetDeviceRegistryStringProperty(hDevInfo, ref devData, 0x00000009);
         if (string.IsNullOrWhiteSpace(driverKeyRel))
         {
-            return null;
+            return default;
         }
 
         try
         {
             using var hklm = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry64);
             using var key = hklm.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\" + driverKeyRel);
-            return key?.GetValue("DriverVersion")?.ToString();
+            return (key?.GetValue("DriverVersion")?.ToString(), key?.GetValue("InfPath")?.ToString());
         }
         catch
         {
-            return null;
+            return default;
         }
     }
 

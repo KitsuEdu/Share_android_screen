@@ -1,5 +1,9 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
+## Task 14E.1 · 1.1.0-alpha.7
+
+- Live: Alpha 7 đã bổ sung bốn mode bằng UI và phát USB thật ở 1920 × 1200 và 2304 × 1440. Xem [nghiệm thu Task 14E.1](TASK_14E1_VALIDATION.md).
+
 ## Task 14E — 1.1.0-alpha.6
 
 - Đã triển khai chẩn đoán driver chỉ đọc, đề xuất hình ảnh theo khả năng Android và profile tablet tại Settings. Chưa nghiệm thu luồng cài độc lập, cấp mode tự động hay Tab A9. Xem [ma trận kiểm thử](TASK_14E_VALIDATION.md).
