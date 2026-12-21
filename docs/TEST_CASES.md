@@ -1,5 +1,9 @@
 # Kịch bản và Kết quả Kiểm thử Thực tế (TEST_CASES)
 
+## Task 14C.1 — Discovery và lifecycle qua UI alpha.2
+
+Năm lượt Start/Stop và năm lần mở lại khi target inactive đều đạt. Đã kiểm tra One-click từ inactive, Dừng trong khay, thoát khi phát và mode ưu tiên 60 Hz. Xem [chi tiết T01–T20](VIRTUAL_DISPLAY_ALPHA2_TESTS.md).
+
 ## Task 14C — CCD và vòng đời alpha
 
 Windows Release 133/133, Android Debug 6/6. Live CCD, DXGI, trình chiếu USB và Direct Touch đã được xác minh trên AMD/S9 FE. Các kịch bản chưa nghiệm thu phần cứng nằm trong [ma trận Task 14C](VIRTUAL_DISPLAY_TESTS.md).

@@ -1,5 +1,9 @@
 # Nhật ký Quyết định Kiến trúc Kỹ thuật (DECISIONS / ADR)
 
+## Task 14C.1 — Phân biệt tùy chọn quản lý với quyền runtime
+
+Lưu phương thức, Auto Manage, stop policy, mode ưu tiên và thông số quan sát gần nhất trong settings experimental. Khôi phục tùy chọn khi mở lại, rồi xét binding, xung đột và proof CCD trước khi bật quản lý thực tế. Lần đầu xác nhận quản lý mặc định đề xuất tắt target khi dừng, giữ nguyên policy nếu người dùng đã chọn.
+
 ## Task 14C — Một target MttVDD được cấp riêng bằng CCD
 
 Bản alpha dùng binding PnP/CCD chính xác và kiểm chứng vòng đời live trước khi bật quản lý. Apply tạm thời giữ nguyên các active path khác. Marker checksum chứa baseline và trạng thái dự kiến để từ chối hoàn tác nếu topology đổi bên ngoài hoặc máy đã reboot. Dùng lại timer USB, capture, encoder và input hiện có. Hồ sơ và build được tách khỏi RC2.

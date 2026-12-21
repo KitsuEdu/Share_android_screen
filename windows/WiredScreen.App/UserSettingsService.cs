@@ -63,6 +63,10 @@ public sealed class AppUserSettings
     // PC-scoped display & encoder preferences
     public bool AutoManageDisplay { get; set; }
     public ViewModels.DisplayMethod DisplayMethod { get; set; } = ViewModels.DisplayMethod.DummyPlugExtend;
+    public bool AutoManageVirtualDisplay { get; set; }
+    public VirtualDisplayStopPolicy? VirtualDisplayStopPolicy { get; set; }
+    public int PreferredVirtualRefreshHz { get; set; }
+    public ViewModels.VirtualDisplayObservation? LastKnownVirtualDisplay { get; set; }
     public DisplayStopPolicy StopPolicy { get; set; } = DisplayStopPolicy.RestorePreSession;
     public DisplayPositionPreset PositionPreset { get; set; } = DisplayPositionPreset.RememberCurrent;
     public string PreferredEncoderId { get; set; } = "AUTO";

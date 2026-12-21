@@ -1,5 +1,10 @@
 # CHANGELOG — WiredScreen
 
+## [1.1.0-alpha.2] — Task 14C.1
+
+- Tự dò và chọn đúng màn hình ảo đã liên kết khi khởi động. Lưu chế độ tự quản lý, chính sách dừng và tần số ưu tiên.
+- Tích hợp bật/tắt qua CCD trong luồng UI, gồm bắt đầu từ inactive và dừng ngay theo chính sách Tắt màn hình ảo. Gom các công cụ chẩn đoán vào Tùy chọn nâng cao.
+
 ## [1.1.0-alpha.1] — Task 14C
 
 - Thử nghiệm quản lý một màn hình MttVDD đã có bằng Windows CCD, gồm liên kết, dry run strict, bật/tắt theo chính sách phiên và khôi phục có checksum. Bản thử nghiệm dùng thư mục cấu hình riêng.

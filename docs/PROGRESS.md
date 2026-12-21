@@ -1,5 +1,10 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
+## Task 14C.1 — `v1.1.0-alpha.2`
+
+- **LIVE PASS** — discovery nền và khôi phục binding khi startup. Năm chu kỳ UI Start/Stop và năm lần mở lại đều đạt với target inactive. Auto Manage và stop policy lưu trong dữ liệu experimental. Dừng từ khay hệ thống, thoát khi phát và kích hoạt mode ưu tiên 60 Hz đều đã kiểm tra bằng CCD thật.
+- **PENDING** — rút/cắm USB, Direct Touch sau reconnect trên alpha.2 và nghiệm thu thiết bị UGREEN vật lý. Người dùng đã báo reconnect và Direct Touch sau reconnect hoạt động trên alpha.1. Xem [ma trận alpha.2](VIRTUAL_DISPLAY_ALPHA2_TESTS.md).
+
 ## Task 14C — `v1.1.0-alpha.1` trong worktree thử nghiệm
 
 - **LIVE CCD PASSED** — target MttVDD vẫn available khi inactive, bật lại bằng CCD và trở về đúng topology ban đầu. Kịch bản strict A–E và bật lại từ inactive thật đều trả Win32 0. Đã thử 60 Hz rồi khôi phục 244 Hz, không đổi topology hai màn hình vật lý.

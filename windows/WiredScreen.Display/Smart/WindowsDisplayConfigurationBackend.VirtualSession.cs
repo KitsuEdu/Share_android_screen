@@ -13,14 +13,28 @@ public sealed partial class WindowsDisplayConfigurationBackend
     public bool HasVerifiedMttLifecycle(VirtualDisplayBinding binding)
     {
         if (!File.Exists(VirtualProofFile)) return false;
-        try { return LoadRecovery(VirtualProofFile).Payload.Binding == binding; }
+        try
+        {
+            var proof = LoadRecovery(VirtualProofFile);
+            if (proof.Payload.Binding != binding) return false;
+            var current = ReadVirtualCcd(QDC_ONLY_ACTIVE_PATHS);
+            if (SameTopology(current, proof.Baseline) || SameTopology(current, proof.Expected)) return true;
+            var owned = ResolveMttBinding(binding, DiscoverMttDisplays().Targets);
+            if (owned is null) return false;
+            int actualIndex = Array.FindIndex(current.Paths, p => SameTarget(p, owned.Display));
+            int proofIndex = Array.FindIndex(proof.Baseline.Paths, p => SameTarget(p, owned.Display));
+            // A refresh-only change can reuse the verified path after fresh strict validation.
+            return actualIndex >= 0 && proofIndex >= 0 &&
+                SameTopology(With60Hz(current, actualIndex), With60Hz(proof.Baseline, proofIndex)) &&
+                Submit(current, SDC_VALIDATE) == 0 && Submit(WithoutTarget(current, actualIndex), SDC_VALIDATE) == 0;
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.Text.Json.JsonException or FormatException)
         {
             return false;
         }
     }
 
-    public void BeginMttSession(VirtualDisplayBinding binding, VirtualDisplayStopPolicy policy)
+    public void BeginMttSession(VirtualDisplayBinding binding, VirtualDisplayStopPolicy policy, int preferredRefreshHz = 0)
     {
         lock (VirtualOperationLock)
         {
@@ -40,8 +54,14 @@ public sealed partial class WindowsDisplayConfigurationBackend
             if (target.Display.ConnectionState == DisplayConnectionState.Active)
             {
                 EnsureVirtualChangesAllowed();
-                var (_, current, _) = ReadActiveOwnedTarget(binding);
-                _virtualSession = new(binding, current, current, false, policy);
+                var (_, current, index) = ReadActiveOwnedTarget(binding);
+                if (preferredRefreshHz == 60 && target.Display.RefreshRateHz != 60)
+                {
+                    if (!Has60Hz(target)) throw new InvalidOperationException("Windows chưa công bố 60 Hz cho độ phân giải hiện tại.");
+                    ApplySessionTopology(binding, current, With60Hz(current, index), false, policy, true);
+                }
+                else
+                    _virtualSession = new(binding, current, current, false, policy);
                 return;
             }
 
@@ -67,19 +87,31 @@ public sealed partial class WindowsDisplayConfigurationBackend
                 !CanRestoreSource(targetPaths[0], target.Display))
                 throw new InvalidOperationException("Windows không công bố lại đúng target/source đã xác nhận.");
 
-            SaveRecovery(binding, inactive, toActivate, replace: HasVirtualRecovery);
-            _virtualSession = new(binding, inactive, toActivate, true, policy);
-            try
-            {
-                ApplyOwnedChange(inactive, toActivate);
-                if (!SameTopology(ReadVirtualCcd(QDC_ONLY_ACTIVE_PATHS), toActivate) || !WaitForDxgi(binding))
-                    throw new InvalidOperationException("Target chưa sẵn sàng cho DXGI sau khi bật bằng CCD.");
-            }
-            catch
-            {
-                EndMttSession(rollbackOnly: true);
-                throw;
-            }
+            bool tune60 = preferredRefreshHz == 60 && targetPaths[0].targetInfo.refreshRate is not { Numerator: 60, Denominator: 1 };
+            if (tune60)
+                toActivate = With60Hz(toActivate, Array.FindIndex(toActivate.Paths, p => SameTarget(p, target.Display)));
+            ApplySessionTopology(binding, inactive, toActivate, true, policy, tune60);
+        }
+    }
+
+    private void ApplySessionTopology(VirtualDisplayBinding binding, CcdState before, CcdState proposed,
+        bool activated, VirtualDisplayStopPolicy policy, bool tune60)
+    {
+        SaveRecovery(binding, before, proposed, timingMayBeSelected: tune60, replace: HasVirtualRecovery);
+        _virtualSession = new(binding, before, proposed, activated, policy);
+        try
+        {
+            ApplyOwnedChange(before, proposed);
+            var actual = ReadVirtualCcd(QDC_ONLY_ACTIVE_PATHS);
+            if (!MatchesExpected(actual, proposed, binding, tune60) || !WaitForDxgi(binding))
+                throw new InvalidOperationException("Màn hình ảo chưa sẵn sàng cho DXGI sau khi áp dụng CCD.");
+            if (tune60) SaveRecovery(binding, before, actual, replace: true);
+            _virtualSession = new(binding, before, actual, activated, policy);
+        }
+        catch
+        {
+            EndMttSession(rollbackOnly: true);
+            throw;
         }
     }
 
@@ -89,7 +121,8 @@ public sealed partial class WindowsDisplayConfigurationBackend
         {
             if (_virtualSession is not { } session) return;
             var policy = rollbackOnly ? VirtualDisplayStopPolicy.RestorePreSession : session.StopPolicy;
-            if (policy == VirtualDisplayStopPolicy.RestorePreSession && !session.Activated)
+            bool changed = !SameTopology(session.Before, session.Active);
+            if (policy == VirtualDisplayStopPolicy.RestorePreSession && !changed)
             {
                 _virtualSession = null;
                 return;
@@ -97,7 +130,7 @@ public sealed partial class WindowsDisplayConfigurationBackend
 
             if (policy == VirtualDisplayStopPolicy.KeepAlwaysActive)
             {
-                if (session.Activated)
+                if (changed)
                 {
                     var marker = LoadRecovery();
                     if (marker.Payload.Binding != session.Binding ||
@@ -106,19 +139,20 @@ public sealed partial class WindowsDisplayConfigurationBackend
                     File.Delete(VirtualRecoveryFile);
                 }
             }
-            else if (session.Activated)
+            else if (session.Activated || (changed && policy == VirtualDisplayStopPolicy.RestorePreSession))
             {
                 EnsureNoTwinDesk();
                 RestoreMttDisplayCore();
             }
             else
             {
-                EnsureVirtualChangesAllowed();
+                EnsureNoTwinDesk();
+                if (!changed) EnsureVirtualChangesAllowed();
                 var (_, active, index) = ReadActiveOwnedTarget(session.Binding);
-                if (!SameTopology(active, session.Before))
+                if (!SameTopology(active, session.Active))
                     throw new InvalidOperationException("Topology đã thay đổi bên ngoài phiên. Không tắt target.");
                 var inactive = WithoutTarget(active, index);
-                SaveRecovery(session.Binding, active, inactive, parked: true);
+                SaveRecovery(session.Binding, active, inactive, replace: changed, parked: true);
                 try
                 {
                     ApplyOwnedChange(active, inactive);

@@ -1086,6 +1086,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             }
         }, ct);
 
+        var virtualDisplayTask = RefreshVirtualDisplayCommandAsync();
         var adbAndDeviceTask = Task.Run(async () =>
         {
             try
@@ -1139,13 +1140,16 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             await displayTask.ConfigureAwait(true);
             if (!ct.IsCancellationRequested)
             {
-                RefreshDisplaySources();
+                if (IsVirtualDisplayMethod)
+                    await virtualDisplayTask;
+                else
+                    RefreshDisplaySources();
                 _displayDiscoveryCompleted = true;
                 PresentationFlowLogger.Log("DISPLAY_DISCOVERY_COMPLETED", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration,
                     detail: $"Sources={DisplaySources.Count} Selected='{SelectedDisplaySource?.DisplayName}' Avail={SelectedDisplaySource?.IsAvailable}");
                 EvaluatePendingAutoStart("DisplayDiscoveryDone");
             }
-            await Task.WhenAll(adbAndDeviceTask, encoderTask).ConfigureAwait(true);
+            await Task.WhenAll(adbAndDeviceTask, encoderTask, virtualDisplayTask).ConfigureAwait(true);
             StartupPerformanceLogger.FlushSession("OK");
         }
         catch (OperationCanceledException)
@@ -1216,7 +1220,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         if (IsVirtualDisplayMethod)
         {
             // Capture refresh must not select an unrelated output while the target is switching.
-            if (!_streamingCoordinator.IsStreaming && !_virtualBusy && !IsBusy)
+            if (!_isShuttingDown)
                 _ = RefreshVirtualDisplayCommandAsync();
             return;
         }
@@ -2207,6 +2211,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
 
     private void RefreshCommandStates()
     {
+        OnPropertyChanged(nameof(VirtualActionsEnabled));
+        OnPropertyChanged(nameof(VirtualManagementEnabled));
         PrimaryActionCommand?.RaiseCanExecuteChanged();
         RefreshDevicesCommand.RaiseCanExecuteChanged();
         RefreshDisplaysCommand.RaiseCanExecuteChanged();

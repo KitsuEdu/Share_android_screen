@@ -1,7 +1,7 @@
-﻿<Window x:Class="WiredScreen.App.MainWindow"
+<Window x:Class="WiredScreen.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="WiredScreen 1.1.0-alpha.1 · Thử nghiệm"
+        Title="WiredScreen 1.1.0-alpha.2 · Thử nghiệm"
         Icon="pack://application:,,,/Assets/wiredscreen.ico"
         Width="520"
         Height="640"
@@ -543,22 +543,35 @@
 
                                 <StackPanel Visibility="{Binding IsVirtualDisplayMethod, Converter={StaticResource BoolToVis}}">
                                     <TextBlock Text="Màn hình ảo" Style="{StaticResource FieldLabelStyle}"/>
-                                    <ComboBox ItemsSource="{Binding VirtualDisplayTargets}" SelectedItem="{Binding VirtualCandidate}" DisplayMemberPath="Label" Margin="0,6,0,8"/>
+                                    <ComboBox AutomationProperties.Name="Màn hình ảo" ItemsSource="{Binding VirtualDisplayTargets}"
+                                              SelectedItem="{Binding VirtualCandidate}" DisplayMemberPath="Label" Margin="0,6,0,8"
+                                              Visibility="{Binding HasVirtualTargets, Converter={StaticResource BoolToVis}}"/>
                                     <TextBlock Text="{Binding VirtualStatus}" Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap"/>
                                     <TextBlock Text="{Binding VirtualDetails}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,4,0,8"/>
-                                    <WrapPanel>
-                                        <Button Content="Làm mới" Command="{Binding RefreshVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
-                                        <Button Content="Liên kết màn hình" Command="{Binding BindVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
-                                        <Button Content="Hủy liên kết" Command="{Binding UnbindVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
-                                        <Button Content="Xem trước thay đổi" Command="{Binding PreviewVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
-                                        <Button Content="Kiểm tra bật/tắt màn hình ảo" Command="{Binding TestVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
-                                        <Button Content="Thử 60 Hz" Command="{Binding Virtual60HzCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
-                                        <Button Content="Khôi phục màn hình" Command="{Binding RestoreVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
-                                    </WrapPanel>
-                                    <CheckBox Content="Tự quản lý màn hình ảo" IsEnabled="{Binding CanAutoManageVirtual}"
+                                    <Button Content="Liên kết màn hình" Command="{Binding BindVirtualCommand}" HorizontalAlignment="Left"
+                                            Visibility="{Binding NeedsVirtualBinding, Converter={StaticResource BoolToVis}}"
+                                            Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,0,8"/>
+                                    <CheckBox Content="Tự quản lý màn hình ảo" IsEnabled="{Binding VirtualManagementEnabled}"
                                               IsChecked="{Binding AutoManageVirtual, Mode=TwoWay}" Style="{StaticResource FluentToggleSwitchStyle}" Margin="0,6,0,6"/>
-                                    <ComboBox ItemsSource="{Binding VirtualStopOptions}" SelectedItem="{Binding SelectedVirtualStop}"
-                                              DisplayMemberPath="Label" SelectedIndex="0" Margin="0,0,0,12"/>
+                                    <TextBlock Text="{Binding VirtualManageHint}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap"/>
+                                    <TextBlock Text="Khi dừng trình chiếu" Style="{StaticResource FieldLabelStyle}" Margin="0,8,0,5"/>
+                                    <ComboBox AutomationProperties.Name="Khi dừng trình chiếu" ItemsSource="{Binding VirtualStopOptions}"
+                                              SelectedItem="{Binding SelectedVirtualStop}" DisplayMemberPath="Label" IsEnabled="{Binding VirtualActionsEnabled}" Margin="0,0,0,12"/>
+                                    <Expander Header="Tùy chọn nâng cao" Foreground="{DynamicResource PrimaryTextBrush}">
+                                        <StackPanel Margin="0,8,0,0">
+                                            <TextBlock Text="Tần số quét ưu tiên" Style="{StaticResource FieldLabelStyle}"/>
+                                            <ComboBox AutomationProperties.Name="Tần số quét ưu tiên" ItemsSource="{Binding VirtualRefreshOptions}" SelectedItem="{Binding SelectedVirtualRefresh}"
+                                                      DisplayMemberPath="Label" IsEnabled="{Binding VirtualActionsEnabled}" Margin="0,4,0,8"/>
+                                            <WrapPanel>
+                                                <Button Content="Làm mới" Command="{Binding RefreshVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                                <Button Content="Hủy liên kết" Command="{Binding UnbindVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                                <Button Content="Xem trước thay đổi" Command="{Binding PreviewVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                                <Button Content="Kiểm tra bật/tắt màn hình ảo" Command="{Binding TestVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                                <Button Content="Thử 60 Hz" Command="{Binding Virtual60HzCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                                <Button Content="Khôi phục màn hình" Command="{Binding RestoreVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                            </WrapPanel>
+                                        </StackPanel>
+                                    </Expander>
                                 </StackPanel>
 
                                 <StackPanel Visibility="{Binding IsOtherDisplayMethod, Converter={StaticResource BoolToVis}}">

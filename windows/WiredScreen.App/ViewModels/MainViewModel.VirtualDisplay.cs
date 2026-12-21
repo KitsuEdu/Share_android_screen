@@ -16,6 +16,8 @@ public sealed record DisplayMethodOption(DisplayMethod Method, string Label)
 {
     public override string ToString() => Label;
 }
+public sealed record VirtualDisplayObservation(int Width, int Height, double RefreshHz, int X, int Y);
+public sealed record VirtualRefreshOption(int Hertz, string Label) { public override string ToString() => Label; }
 public sealed record VirtualStopOption(VirtualDisplayStopPolicy Policy, string Label)
 {
     public override string ToString() => Label;
@@ -27,11 +29,14 @@ public sealed partial class MainViewModel
     private readonly WindowsDisplayConfigurationBackend _virtualBackend = new();
     private VirtualDisplayBinding? _virtualBinding;
     private VirtualDisplayTarget? _virtualCandidate;
-    private string _virtualStatus = "Chọn Làm mới để tìm màn hình ảo.";
+    private string _virtualStatus = "Đang tìm màn hình ảo…";
     private string _virtualDetails = string.Empty;
     private bool _virtualBusy;
     private bool _canAutoManageVirtual;
-    private bool _autoManageVirtual;
+    private bool _virtualVerified;
+    private Task? _virtualDiscovery;
+    private bool _hasVirtualBinding;
+    private string _virtualManageHint = "";
     private DisplayMethodOption? _experimentalMethod;
 
     public IReadOnlyList<DisplayMethodOption> ExperimentalDisplayMethods { get; } =
@@ -76,28 +81,65 @@ public sealed partial class MainViewModel
     public bool CanAutoManageVirtual
     {
         get => _canAutoManageVirtual;
-        private set { _canAutoManageVirtual = value; OnPropertyChanged(); }
+        private set { _canAutoManageVirtual = value; OnPropertyChanged(); OnPropertyChanged(nameof(VirtualManagementEnabled)); }
     }
+    public bool NeedsVirtualBinding => !_hasVirtualBinding;
+    public bool VirtualManagementEnabled => CanAutoManageVirtual && VirtualActionsEnabled;
+    public string VirtualManageHint { get => _virtualManageHint; private set { _virtualManageHint = value; OnPropertyChanged(); } }
     public bool AutoManageVirtual
     {
-        get => _autoManageVirtual;
+        get => CanAutoManageVirtual && _virtualVerified && _userSettings.Current.AutoManageVirtualDisplay;
         set
         {
-            if (!VirtualActionsEnabled || (value && !CanAutoManageVirtual)) { OnPropertyChanged(); return; }
-            if (_autoManageVirtual == value) return;
-            _autoManageVirtual = value;
+            if (!VirtualActionsEnabled || value == AutoManageVirtual)
+            {
+                OnPropertyChanged();
+                return;
+            }
+            if (value)
+            {
+                _ = ConfirmVirtualManagementAsync();
+                return;
+            }
+            _userSettings.Update(s => s.AutoManageVirtualDisplay = false, immediate: true);
             OnPropertyChanged();
             _ = RefreshVirtualDisplayCommandAsync();
         }
     }
+
     public IReadOnlyList<VirtualStopOption> VirtualStopOptions { get; } =
     [
-        new(VirtualDisplayStopPolicy.RestorePreSession, "Khôi phục trạng thái trước phiên"),
+        new(VirtualDisplayStopPolicy.RestorePreSession, "Khôi phục trạng thái trước khi trình chiếu"),
         new(VirtualDisplayStopPolicy.DisableVirtualDisplay, "Tắt màn hình ảo"),
-        new(VirtualDisplayStopPolicy.KeepAlwaysActive, "Giữ màn hình hoạt động")
+        new(VirtualDisplayStopPolicy.KeepAlwaysActive, "Luôn giữ màn hình ảo hoạt động")
     ];
-    public VirtualStopOption? SelectedVirtualStop { get; set; }
+    public VirtualStopOption SelectedVirtualStop
+    {
+        get => VirtualStopOptions.FirstOrDefault(o => o.Policy == _userSettings.Current.VirtualDisplayStopPolicy) ?? VirtualStopOptions[0];
+        set
+        {
+            if (value is null || !VirtualActionsEnabled) { OnPropertyChanged(); return; }
+            _userSettings.Update(s => s.VirtualDisplayStopPolicy = value.Policy);
+            OnPropertyChanged();
+        }
+    }
+
+    public IReadOnlyList<VirtualRefreshOption> VirtualRefreshOptions { get; } =
+        [new(0, "Giữ tần số hiện tại"), new(60, "60 Hz")];
+
+    public VirtualRefreshOption SelectedVirtualRefresh
+    {
+        get => VirtualRefreshOptions.FirstOrDefault(o => o.Hertz == _userSettings.Current.PreferredVirtualRefreshHz) ?? VirtualRefreshOptions[0];
+        set
+        {
+            if (value is null || !VirtualActionsEnabled) { OnPropertyChanged(); return; }
+            _userSettings.Update(s => s.PreferredVirtualRefreshHz = value.Hertz);
+            OnPropertyChanged();
+        }
+    }
+
     public ObservableCollection<VirtualDisplayTarget> VirtualDisplayTargets { get; } = [];
+    public bool HasVirtualTargets => VirtualDisplayTargets.Count > 0;
     public VirtualDisplayTarget? VirtualCandidate
     {
         get => _virtualCandidate;
@@ -130,41 +172,114 @@ public sealed partial class MainViewModel
         }
     }
 
-    private async Task RefreshVirtualDisplayCommandAsync()
+    private Task RefreshVirtualDisplayCommandAsync()
     {
-        await RunVirtualUiAsync(async () =>
+        if (_isShuttingDown) return Task.CompletedTask;
+        if (_virtualDiscovery is { IsCompleted: false }) return _virtualDiscovery;
+        return _virtualDiscovery = DiscoverVirtualDisplaysAsync();
+    }
+
+    private async Task DiscoverVirtualDisplaysAsync()
+    {
+        try
         {
             var binding = ReadVirtualBinding();
             var selectedIdentity = VirtualCandidate?.Identity;
             var (discovery, conflict, sources, verified) = await Task.Run(() =>
                 (_virtualBackend.DiscoverMttDisplays(), WindowsDisplayConfigurationBackend.HasTwinDeskConflict(),
                  new ExistingDisplayProvider().GetSources(), binding is not null && _virtualBackend.HasVerifiedMttLifecycle(binding)));
+            if (_isShuttingDown) return;
+            if (binding != ReadVirtualBinding())
+            {
+                // A link/unlink completed while the native query was running.
+                await DiscoverVirtualDisplaysAsync();
+                return;
+            }
+
             VirtualDisplayTargets.Clear();
             foreach (var target in discovery.Targets) VirtualDisplayTargets.Add(target);
+            OnPropertyChanged(nameof(HasVirtualTargets));
             var owned = binding is null ? null : WindowsDisplayConfigurationBackend.ResolveMttBinding(binding, discovery.Targets);
-            CanAutoManageVirtual = owned is not null && verified && !conflict;
-            if (!CanAutoManageVirtual && _autoManageVirtual)
-            {
-                _autoManageVirtual = false;
-                OnPropertyChanged(nameof(AutoManageVirtual));
-            }
-            VirtualCandidate = selectedIdentity is null ? owned : discovery.Targets.FirstOrDefault(t => t.Identity == selectedIdentity) ?? owned;
+            var candidates = discovery.Targets.Where(t => t.CanBind).ToArray();
+            VirtualCandidate = owned ?? candidates.FirstOrDefault(t => t.Identity == selectedIdentity) ??
+                (candidates.Length == 1 ? candidates[0] : null);
+            _hasVirtualBinding = owned is not null;
+            OnPropertyChanged(nameof(NeedsVirtualBinding));
+            _virtualVerified = verified;
+            CanAutoManageVirtual = owned is not null && !conflict && (verified || owned.HasDxgiOutput);
+            OnPropertyChanged(nameof(AutoManageVirtual));
             VirtualStatus = owned is null ? binding is null ? discovery.Status : "Cần liên kết lại" :
-                conflict ? "TwinDesk đang chạy · Chỉ dùng làm nguồn phát" :
-                owned.Display.ConnectionState == DisplayConnectionState.Active ? "Đang hoạt động" : "Chưa kích hoạt";
-            VirtualDetails = owned is null ? "Chọn đúng màn hình ảo và liên kết để dùng cho WiredScreen." :
-                owned.Label + (CanAutoManageVirtual ? "" : " · Không thể quản lý tự động") +
-                (owned.Display.ConnectionState == DisplayConnectionState.Active ? "\nMode Windows: " +
-                    string.Join(" · ", owned.Display.SupportedModes.GroupBy(m => (m.Width, m.Height)).Select(g =>
-                        $"{g.Key.Width}×{g.Key.Height} ({string.Join(", ", g.Select(m => m.RefreshRateHz))} Hz)")) : "");
+                owned.Display.ConnectionState == DisplayConnectionState.Active ? "Đã liên kết · Đang hoạt động" : "Đã liên kết · Chưa kích hoạt";
+            VirtualManageHint = conflict ? "TwinDesk đang chạy. Thoát TwinDesk để cho phép tự quản lý." :
+                owned is null ? "Liên kết màn hình ảo dành riêng cho WiredScreen để bật tự quản lý." :
+                verified ? "" : owned.HasDxgiOutput ? "Bật công tắc để xác nhận phép thử bật/tắt một lần." :
+                "Hãy bật màn hình ảo trong Windows rồi chọn Làm mới để xác minh lại.";
+            VirtualDetails = owned?.Label ?? (candidates.Length > 1 ? "Chọn màn hình ảo dành riêng cho WiredScreen." :
+                candidates.Length == 1 ? "Xác nhận liên kết màn hình đã tìm thấy." : discovery.Status);
+            if (owned?.Display.ConnectionState == DisplayConnectionState.Active)
+            {
+                var d = owned.Display;
+                var observed = new VirtualDisplayObservation(d.Width, d.Height, d.RefreshRateHz, d.PositionX, d.PositionY);
+                if (observed != _userSettings.Current.LastKnownVirtualDisplay)
+                    _userSettings.Update(s => s.LastKnownVirtualDisplay = observed);
+            }
+            else if (owned is not null && _userSettings.Current.LastKnownVirtualDisplay is { } last)
+            {
+                VirtualDetails += $"\nLần cuối: {last.Width} × {last.Height} · {last.RefreshHz:0.##} Hz";
+            }
             if (IsVirtualDisplayMethod && !_streamingCoordinator.IsStreaming)
                 SelectedDisplaySource = GetVirtualSource(owned, sources) ??
-                    (owned is not null && AutoManageVirtual && owned.Display.ConnectionState == DisplayConnectionState.InactiveConnected
+                    (owned is not null && AutoManageVirtual && verified && owned.Display.ConnectionState == DisplayConnectionState.InactiveConnected
                         ? new DisplaySourceDescriptor("VIRTUAL_CCD_PENDING", owned.Label, DisplaySourceKind.VirtualDisplay,
                             string.Empty, false, true, owned.Display.NativeWidth, owned.Display.NativeHeight,
                             0, 0, 0, 100, owned.Display.Rotation)
                         : null);
+        }
+        catch (Exception ex)
+        {
+            VirtualStatus = "Không đọc được màn hình ảo.";
+            VirtualManageHint = ex.Message;
+            CanAutoManageVirtual = false;
+            OnPropertyChanged(nameof(AutoManageVirtual));
+            if (IsVirtualDisplayMethod && !_streamingCoordinator.IsStreaming) SelectedDisplaySource = null;
+            AppendLog($"[Màn hình ảo] {ex.Message}");
+        }
+    }
+
+    private async Task ConfirmVirtualManagementAsync()
+    {
+        if (ReadVirtualBinding() is not { } binding || !CanAutoManageVirtual) return;
+        var policy = _userSettings.Current.VirtualDisplayStopPolicy ?? VirtualDisplayStopPolicy.DisableVirtualDisplay;
+        string label = VirtualStopOptions.First(o => o.Policy == policy).Label;
+        bool verified = await Task.Run(() => _virtualBackend.HasVerifiedMttLifecycle(binding));
+        if (!VirtualActionsEnabled || binding != ReadVirtualBinding()) return;
+        string details = verified ? "" : "\nWiredScreen sẽ tạm tắt và bật lại màn hình ảo để xác minh. Hãy chuyển cửa sổ công việc khỏi màn hình đó.";
+        if (System.Windows.MessageBox.Show($"Cho phép tự quản lý màn hình ảo?\nKhi dừng: {label}.{details}",
+            "Tự quản lý màn hình ảo", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+        {
+            OnPropertyChanged(nameof(AutoManageVirtual));
+            return;
+        }
+
+        await RunVirtualUiAsync(async () =>
+        {
+            MarkManualStop();
+            if (!verified)
+            {
+                var result = await Task.Run(() => _virtualBackend.TestMttDisplayRoundTrip(binding));
+                if (!result.Passed) throw new InvalidOperationException(result.Detail);
+            }
+            if (!await Task.Run(() => _virtualBackend.HasVerifiedMttLifecycle(binding)))
+                throw new InvalidOperationException("Cấu hình màn hình đã thay đổi. Hãy kiểm tra lại.");
+            _userSettings.Update(s =>
+            {
+                s.AutoManageVirtualDisplay = true;
+                s.VirtualDisplayStopPolicy ??= policy;
+            }, immediate: true);
+            OnPropertyChanged(nameof(SelectedVirtualStop));
         });
+        OnPropertyChanged(nameof(AutoManageVirtual));
+        if (_userSettings.Current.AutoManageVirtualDisplay) await RefreshVirtualDisplayCommandAsync();
     }
 
     private async Task BindVirtualAsync()
@@ -195,6 +310,8 @@ public sealed partial class MainViewModel
             _virtualBinding = decision;
         });
         await RefreshVirtualDisplayCommandAsync();
+        if (_virtualBinding == candidate.Identity && !AutoManageVirtual)
+            await ConfirmVirtualManagementAsync();
     }
 
     private async Task UnbindVirtualAsync()
@@ -310,14 +427,15 @@ public sealed partial class MainViewModel
     {
         var binding = ReadVirtualBinding();
         bool manage = allowActivation && AutoManageVirtual;
-        var stop = SelectedVirtualStop?.Policy ?? VirtualDisplayStopPolicy.RestorePreSession;
+        var stop = SelectedVirtualStop.Policy;
+        int preferredRefresh = SelectedVirtualRefresh.Hertz;
         return Task.Run(() =>
         {
             try
             {
                 if (binding is not null && manage)
                 {
-                    _virtualBackend.BeginMttSession(binding, stop);
+                    _virtualBackend.BeginMttSession(binding, stop, preferredRefresh);
                     DisplayLifecycleFileLogger.Write("VIRTUAL_CCD", $"SessionStarted StopPolicy={stop}");
                 }
                 var owned = binding is null ? null : WindowsDisplayConfigurationBackend.ResolveMttBinding(binding, _virtualBackend.DiscoverMttDisplays().Targets);
