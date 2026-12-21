@@ -1,7 +1,7 @@
 <Window x:Class="WiredScreen.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="WiredScreen 1.1.0-alpha.4 · Thử nghiệm"
+        Title="WiredScreen 1.1.0-alpha.5 · Thử nghiệm"
         Icon="pack://application:,,,/Assets/wiredscreen.ico"
         Width="520"
         Height="640"

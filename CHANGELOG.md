@@ -1,5 +1,9 @@
 # CHANGELOG — WiredScreen
 
+## Task 14D.2 — 1.1.0-alpha.5
+
+- Bản Alpha.5 xác minh bốn mode MttVDD mới sau reload có kiểm soát và chạy native 2304 × 1440 trên Galaxy Tab S9 FE. Pipeline streaming giữ nguyên. Xem [kết quả Task 14D.2](docs/VIRTUAL_DISPLAY_ALPHA5_TESTS.md).
+
 ## Task 14D.1 — 1.1.0-alpha.4
 
 - Auto giữ độ chi tiết khi chọn mode tương thích. XML gốc được sao lưu; dự thảo chưa áp dụng vì thiếu đường reload và rollback đã phê duyệt. Xem [kết quả Task 14D.1](docs/VIRTUAL_DISPLAY_ALPHA4_TESTS.md).

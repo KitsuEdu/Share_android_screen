@@ -1,5 +1,9 @@
 # Theo dõi Lỗi và Cách Xử lý (BUGS)
 
+## Task 14D.2 — Alpha.5
+
+- **OPEN** — AMD H.264 MFT báo CBR Unsupported. Với mục tiêu cấu hình 25 Mbps, sáu lượt synthetic đạt 40,4–50,5 Mbps payload H.264 tại hàng đợi Host. Xem [số đo và giới hạn](VIRTUAL_DISPLAY_ALPHA5_TESTS.md).
+
 Tài liệu này ghi nhận trung thực toàn bộ các lỗi kỹ thuật đã phát hiện và khắc phục trong quá trình phát triển và kiểm thử thực tế trên thiết bị.
 
 ---

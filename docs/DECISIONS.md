@@ -1,5 +1,9 @@
 # Nhật ký Quyết định Kiến trúc Kỹ thuật (DECISIONS / ADR)
 
+## Task 14D.2 — 1.1.0-alpha.5
+
+- Áp dụng candidate XML ngoài repo bằng giao dịch có backup và xác nhận hậu kiểm. Chỉ restart instance PnP đã xác minh. Giữ nguyên pipeline trong khi đo từng giai đoạn. Xem [kết quả Task 14D.2](VIRTUAL_DISPLAY_ALPHA5_TESTS.md).
+
 ## Task 14D.1 — 1.1.0-alpha.4
 
 - Auto giữ độ chi tiết khi chọn mode tương thích. XML gốc được sao lưu; dự thảo chưa áp dụng vì thiếu đường reload và rollback đã phê duyệt. Xem [kết quả Task 14D.1](VIRTUAL_DISPLAY_ALPHA4_TESTS.md).

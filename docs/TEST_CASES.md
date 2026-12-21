@@ -1,5 +1,9 @@
 # Kịch bản và Kết quả Kiểm thử Thực tế (TEST_CASES)
 
+## Task 14D.2 — 1.1.0-alpha.5
+
+- LIVE PASS cho PnP/CCD, binding, topology vật lý và native 1:1. Windows 137/137, Android 6/6, không skip. Xem [kết quả Task 14D.2](VIRTUAL_DISPLAY_ALPHA5_TESTS.md).
+
 ## Task 14D.1 — 1.1.0-alpha.4
 
 - Auto giữ độ chi tiết khi chọn mode tương thích. XML gốc được sao lưu; dự thảo chưa áp dụng vì thiếu đường reload và rollback đã phê duyệt. Xem [kết quả Task 14D.1](VIRTUAL_DISPLAY_ALPHA4_TESTS.md).
