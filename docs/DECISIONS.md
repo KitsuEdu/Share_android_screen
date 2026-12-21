@@ -1,5 +1,9 @@
 # Nhật ký Quyết định Kiến trúc Kỹ thuật (DECISIONS / ADR)
 
+## Task 14D — 1.1.0-alpha.3
+
+- Alpha lấy kích thước nguồn DXGI cho thẻ chất lượng và xác minh mode màn hình ảo công bố bằng CCD. Live: Tab S9 FE nhận 1152×720 @ 60 Hz từ target ảo, dừng về inactive. Xem [kết quả và giới hạn](VIRTUAL_DISPLAY_ALPHA3_TESTS.md).
+
 ## Task 14C.1 — Phân biệt tùy chọn quản lý với quyền runtime
 
 Lưu phương thức, Auto Manage, stop policy, mode ưu tiên và thông số quan sát gần nhất trong settings experimental. Khôi phục tùy chọn khi mở lại, rồi xét binding, xung đột và proof CCD trước khi bật quản lý thực tế. Lần đầu xác nhận quản lý mặc định đề xuất tắt target khi dừng, giữ nguyên policy nếu người dùng đã chọn.

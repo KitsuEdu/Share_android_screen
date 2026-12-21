@@ -1540,6 +1540,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         {
             DisplaySourceDescriptor chosenSource = SelectedDisplaySource;
             VirtualDisplayBinding? virtualBinding = null;
+            _virtualModeNote = null;
 
             if (IsVirtualDisplayMethod)
             {
@@ -1672,6 +1673,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
 
             try
             {
+                _verifiedPresentationSource = chosenSource;
                 await _streamingCoordinator.StartStreamingAsync(
                     source: chosenSource,
                     captureFactory: CreateCapture,
@@ -1778,6 +1780,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
 
     private void RefreshImageQualityDiagnosticsText()
     {
+        OnPropertyChanged(nameof(QuickQualityValue));
+        OnPropertyChanged(nameof(VerifiedPresentationDetails));
         if (!_streamingCoordinator.IsStreaming || _streamingCoordinator.ActiveConfiguration is not { } cfg)
         {
             DisplaySourceDescriptor? src = SelectedDisplaySource;

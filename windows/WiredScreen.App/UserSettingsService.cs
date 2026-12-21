@@ -19,6 +19,9 @@ public sealed class TabletUserPreferences
     public ResolutionSelectionMode ResolutionMode { get; set; } = ResolutionSelectionMode.NativeTablet;
     public int CustomWidth { get; set; }
     public int CustomHeight { get; set; }
+    public int VirtualWidth { get; set; }
+    public int VirtualHeight { get; set; }
+    public int? VirtualRefreshHz { get; set; }
     public int Fps { get; set; } = 60;
     public int BitrateBps { get; set; } = 20_000_000;
     public ImageQualityPreset QualityPreset { get; set; } = ImageQualityPreset.Balanced;
@@ -67,6 +70,8 @@ public sealed class AppUserSettings
     public VirtualDisplayStopPolicy? VirtualDisplayStopPolicy { get; set; }
     public int PreferredVirtualRefreshHz { get; set; }
     public ViewModels.VirtualDisplayObservation? LastKnownVirtualDisplay { get; set; }
+    public VirtualDisplayBinding? LastVirtualModesBinding { get; set; }
+    public List<DisplayModeInfo> LastVirtualModes { get; set; } = [];
     public DisplayStopPolicy StopPolicy { get; set; } = DisplayStopPolicy.RestorePreSession;
     public DisplayPositionPreset PositionPreset { get; set; } = DisplayPositionPreset.RememberCurrent;
     public string PreferredEncoderId { get; set; } = "AUTO";
@@ -255,6 +260,9 @@ public sealed class UserSettingsService : IDisposable
         ResolutionMode = src.ResolutionMode,
         CustomWidth = src.CustomWidth,
         CustomHeight = src.CustomHeight,
+        VirtualWidth = src.VirtualWidth,
+        VirtualHeight = src.VirtualHeight,
+        VirtualRefreshHz = src.VirtualRefreshHz,
         Fps = src.Fps,
         BitrateBps = src.BitrateBps,
         QualityPreset = src.QualityPreset,

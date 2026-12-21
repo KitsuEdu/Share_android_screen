@@ -1,7 +1,7 @@
 <Window x:Class="WiredScreen.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="WiredScreen 1.1.0-alpha.2 · Thử nghiệm"
+        Title="WiredScreen 1.1.0-alpha.3 · Thử nghiệm"
         Icon="pack://application:,,,/Assets/wiredscreen.ico"
         Width="520"
         Height="640"
@@ -551,6 +551,13 @@
                                     <Button Content="Liên kết màn hình" Command="{Binding BindVirtualCommand}" HorizontalAlignment="Left"
                                             Visibility="{Binding NeedsVirtualBinding, Converter={StaticResource BoolToVis}}"
                                             Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,0,8"/>
+                                    <TextBlock Text="Độ phân giải màn hình Windows" Style="{StaticResource FieldLabelStyle}"/>
+                                    <ComboBox AutomationProperties.Name="Độ phân giải màn hình Windows" ItemsSource="{Binding VirtualResolutions}"
+                                              SelectedItem="{Binding SelectedVirtualResolution}" DisplayMemberPath="Label"
+                                              IsEnabled="{Binding VirtualActionsEnabled}" Margin="0,4,0,8"/>
+                                            <TextBlock Text="Tần số quét ưu tiên" Style="{StaticResource FieldLabelStyle}"/>
+                                            <ComboBox AutomationProperties.Name="Tần số quét ưu tiên" ItemsSource="{Binding VirtualRefreshOptions}" SelectedItem="{Binding SelectedVirtualRefresh}"
+                                                      DisplayMemberPath="Label" IsEnabled="{Binding VirtualActionsEnabled}" Margin="0,4,0,8"/>
                                     <CheckBox Content="Tự quản lý màn hình ảo" IsEnabled="{Binding VirtualManagementEnabled}"
                                               IsChecked="{Binding AutoManageVirtual, Mode=TwoWay}" Style="{StaticResource FluentToggleSwitchStyle}" Margin="0,6,0,6"/>
                                     <TextBlock Text="{Binding VirtualManageHint}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap"/>
@@ -559,9 +566,6 @@
                                               SelectedItem="{Binding SelectedVirtualStop}" DisplayMemberPath="Label" IsEnabled="{Binding VirtualActionsEnabled}" Margin="0,0,0,12"/>
                                     <Expander Header="Tùy chọn nâng cao" Foreground="{DynamicResource PrimaryTextBrush}">
                                         <StackPanel Margin="0,8,0,0">
-                                            <TextBlock Text="Tần số quét ưu tiên" Style="{StaticResource FieldLabelStyle}"/>
-                                            <ComboBox AutomationProperties.Name="Tần số quét ưu tiên" ItemsSource="{Binding VirtualRefreshOptions}" SelectedItem="{Binding SelectedVirtualRefresh}"
-                                                      DisplayMemberPath="Label" IsEnabled="{Binding VirtualActionsEnabled}" Margin="0,4,0,8"/>
                                             <WrapPanel>
                                                 <Button Content="Làm mới" Command="{Binding RefreshVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
                                                 <Button Content="Hủy liên kết" Command="{Binding UnbindVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
@@ -629,6 +633,9 @@
                             <!-- IMAGE QUALITY (Task 09J presets + ToggleSwitches + collapsible advanced section) -->
                             <StackPanel Visibility="{Binding IsSettingsImage, Converter={StaticResource BoolToVis}}">
                                 <TextBlock Text="Hình ảnh" Style="{StaticResource SectionHeadingStyle}"/>
+                                <Expander Header="Thông tin trình chiếu" Foreground="{DynamicResource PrimaryTextBrush}" Margin="0,0,0,12">
+                                    <TextBlock Text="{Binding VerifiedPresentationDetails}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                                </Expander>
 
                                 <TextBlock Text="Cấu hình thiết bị" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,6"/>
                                 <ComboBox ItemsSource="{Binding Profiles}" SelectedItem="{Binding SelectedProfile}"

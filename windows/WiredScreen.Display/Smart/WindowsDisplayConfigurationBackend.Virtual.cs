@@ -115,12 +115,21 @@ public sealed partial class WindowsDisplayConfigurationBackend
     private static CcdState WithoutTarget(CcdState state, int index) =>
         CompactCcd(state.Paths.Where((_, i) => i != index).ToArray(), state.Modes);
 
-    private static CcdState With60Hz(CcdState state, int index)
+    private static CcdState With60Hz(CcdState state, int index) => WithMttMode(state, index, 60);
+
+    private static CcdState WithMttMode(CcdState state, int index, uint hz, uint width = 0, uint height = 0)
     {
         var paths = state.Paths.ToArray();
+        var modes = state.Modes.ToArray();
+        if (width != 0 && height != 0)
+        {
+            var mode = paths[index].sourceInfo.modeInfoIdx;
+            modes[mode].modeInfo.sourceMode.width = width;
+            modes[mode].modeInfo.sourceMode.height = height;
+        }
         paths[index].targetInfo.modeInfoIdx = InvalidMode;
-        paths[index].targetInfo.refreshRate = new() { Numerator = 60, Denominator = 1 };
-        return CompactCcd(paths, state.Modes);
+        paths[index].targetInfo.refreshRate = new() { Numerator = hz, Denominator = 1 };
+        return CompactCcd(paths, modes);
     }
 
     private static bool CanChangePath(CcdState state, DISPLAYCONFIG_PATH_INFO path) =>

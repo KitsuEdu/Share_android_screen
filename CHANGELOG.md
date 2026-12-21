@@ -1,5 +1,9 @@
 # CHANGELOG — WiredScreen
 
+## Task 14D — 1.1.0-alpha.3
+
+- Alpha lấy kích thước nguồn DXGI cho thẻ chất lượng và xác minh mode màn hình ảo công bố bằng CCD. Live: Tab S9 FE nhận 1152×720 @ 60 Hz từ target ảo, dừng về inactive. Xem [kết quả và giới hạn](docs/VIRTUAL_DISPLAY_ALPHA3_TESTS.md).
+
 ## [1.1.0-alpha.2] — Task 14C.1
 
 - Tự dò và chọn đúng màn hình ảo đã liên kết khi khởi động. Lưu chế độ tự quản lý, chính sách dừng và tần số ưu tiên.

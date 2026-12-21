@@ -188,6 +188,8 @@ public sealed partial class MainViewModel
         {
             var s = _userSettings.Current;
             _activeTabletKey = deviceKey;
+            OnPropertyChanged(nameof(SelectedVirtualResolution));
+            OnPropertyChanged(nameof(SelectedVirtualRefresh));
             var t = _userSettings.GetOrCreateTabletPreferences(deviceKey);
 
             // PC-scoped display preferences

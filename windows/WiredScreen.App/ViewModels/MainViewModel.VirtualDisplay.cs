@@ -129,11 +129,11 @@ public sealed partial class MainViewModel
 
     public VirtualRefreshOption SelectedVirtualRefresh
     {
-        get => VirtualRefreshOptions.FirstOrDefault(o => o.Hertz == _userSettings.Current.PreferredVirtualRefreshHz) ?? VirtualRefreshOptions[0];
+        get => VirtualRefreshOptions.FirstOrDefault(o => o.Hertz == (CurrentVirtualTabletPreferences.VirtualRefreshHz ?? _userSettings.Current.PreferredVirtualRefreshHz)) ?? VirtualRefreshOptions[0];
         set
         {
             if (value is null || !VirtualActionsEnabled) { OnPropertyChanged(); return; }
-            _userSettings.Update(s => s.PreferredVirtualRefreshHz = value.Hertz);
+            SaveActiveTabletPrefs(p => p.VirtualRefreshHz = value.Hertz);
             OnPropertyChanged();
         }
     }
@@ -203,6 +203,7 @@ public sealed partial class MainViewModel
             var candidates = discovery.Targets.Where(t => t.CanBind).ToArray();
             VirtualCandidate = owned ?? candidates.FirstOrDefault(t => t.Identity == selectedIdentity) ??
                 (candidates.Length == 1 ? candidates[0] : null);
+            RefreshVirtualResolutionChoices(owned);
             _hasVirtualBinding = owned is not null;
             OnPropertyChanged(nameof(NeedsVirtualBinding));
             _virtualVerified = verified;
@@ -429,16 +430,37 @@ public sealed partial class MainViewModel
         bool manage = allowActivation && AutoManageVirtual;
         var stop = SelectedVirtualStop.Policy;
         int preferredRefresh = SelectedVirtualRefresh.Hertz;
+        var requested = SelectedVirtualResolution;
+        var tablet = _transport.IsClientAuthenticated ? _transport.RemoteDeviceInfo : null;
+        var capabilities = _transport.RemoteCapabilities;
+        int limitFps = SelectedFps.Fps;
         return Task.Run(() =>
         {
             try
             {
                 if (binding is not null && manage)
                 {
-                    _virtualBackend.BeginMttSession(binding, stop, preferredRefresh);
+                    _virtualBackend.BeginMttSession(binding, stop);
+                    int width = requested.Width > 0 ? requested.Width : Math.Max(tablet?.ScreenWidth ?? 0, tablet?.ScreenHeight ?? 0);
+                    int height = requested.Height > 0 ? requested.Height : Math.Min(tablet?.ScreenWidth ?? 0, tablet?.ScreenHeight ?? 0);
+                    if (width > 0 && height > 0 && (capabilities is null ||
+                        width <= capabilities.MaxSupportedWidth && height <= capabilities.MaxSupportedHeight))
+                    {
+                        string mode = _virtualBackend.SelectMttSessionMode(binding, width, height,
+                            preferredRefresh > 0 ? preferredRefresh : limitFps == 60 ? 60 : 0, requested.Width == 0);
+                        AppendLog($"[Chế độ màn hình ảo] {mode}");
+                        RunOnUi(() => { VirtualDetails = mode; _virtualModeNote = mode; });
+                    }
+                    else
+                    {
+                        const string reason = "Giữ mode Windows hiện tại. Chưa có kích thước tablet phù hợp với khả năng giải mã.";
+                        AppendLog($"[Chế độ màn hình ảo] {reason}");
+                        RunOnUi(() => { VirtualDetails = reason; _virtualModeNote = reason; });
+                    }
                     DisplayLifecycleFileLogger.Write("VIRTUAL_CCD", $"SessionStarted StopPolicy={stop}");
                 }
                 var owned = binding is null ? null : WindowsDisplayConfigurationBackend.ResolveMttBinding(binding, _virtualBackend.DiscoverMttDisplays().Targets);
+                if (allowActivation && owned is not null) RunOnUi(() => RefreshVirtualResolutionChoices(owned));
                 return GetVirtualSource(owned, new ExistingDisplayProvider().GetSources());
             }
             catch (Exception ex) when (!allowActivation && ex is System.ComponentModel.Win32Exception or InvalidOperationException)

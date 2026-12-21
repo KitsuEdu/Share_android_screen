@@ -344,14 +344,8 @@ public sealed partial class MainViewModel
     {
         get
         {
-            if (SelectedResolution.Mode == ResolutionSelectionMode.NativeTablet && _transport.RemoteDeviceInfo is { } r)
-            {
-                return $"{r.ScreenWidth} × {r.ScreenHeight} · {SelectedFps.Fps} FPS";
-            }
-            if (SelectedResolution.Width > 0 && SelectedResolution.Height > 0)
-            {
-                return $"{SelectedResolution.Width} × {SelectedResolution.Height} · {SelectedFps.Fps} FPS";
-            }
+            if (_streamingCoordinator.IsStreaming && _streamingCoordinator.ActiveConfiguration is { } cfg)
+                return $"{cfg.SourceWidth} × {cfg.SourceHeight} · {cfg.Fps} FPS";
             string modeLabel = SelectedResolution.Mode switch
             {
                 ResolutionSelectionMode.NativeTablet => "Theo máy tính bảng",
@@ -360,7 +354,7 @@ public sealed partial class MainViewModel
                 ResolutionSelectionMode.Custom => "Tùy chỉnh",
                 _ => "Theo máy tính bảng"
             };
-            return $"{modeLabel} · {SelectedFps.Fps} FPS";
+            return $"Dự kiến: {modeLabel} · {SelectedFps.Fps} FPS";
         }
     }
 

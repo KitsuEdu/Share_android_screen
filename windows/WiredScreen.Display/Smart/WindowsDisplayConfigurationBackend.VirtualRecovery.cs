@@ -153,10 +153,11 @@ public sealed partial class WindowsDisplayConfigurationBackend
         if (matching.Length != 1) return false;
         // Check the requested rational separately before ignoring target-mode indices.
         var refresh = matching[0].targetInfo.refreshRate;
-        if (refresh.Denominator == 0 || refresh.Numerator != 60UL * refresh.Denominator)
+        var intended = expected.Paths.Single(p => SameTarget(p, target)).targetInfo.refreshRate;
+        if (refresh.Denominator == 0 || intended.Denominator != 1 || refresh.Numerator != (ulong)intended.Numerator * refresh.Denominator)
             return false;
         int index = Array.FindIndex(current.Paths, p => SameTarget(p, target));
-        return SameTopology(With60Hz(current, index), expected);
+        return SameTopology(WithMttMode(current, index, intended.Numerator), expected);
     }
 
     private (VirtualDisplayTarget Target, CcdState State, int Index) ReadActiveOwnedTarget(VirtualDisplayBinding binding)

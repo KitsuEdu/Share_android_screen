@@ -7,6 +7,55 @@ public enum VirtualDisplayStopPolicy { RestorePreSession, DisableVirtualDisplay,
 public sealed partial class WindowsDisplayConfigurationBackend
 {
     private VirtualSession? _virtualSession;
+
+    public string SelectMttSessionMode(VirtualDisplayBinding binding, int width, int height, int hz, bool automatic)
+    {
+        lock (VirtualOperationLock)
+        {
+            if (_virtualSession is not { } session || session.Binding != binding)
+                throw new InvalidOperationException("Chưa có phiên quản lý màn hình ảo.");
+            var (target, current, index) = ReadActiveOwnedTarget(binding);
+            if (!SameTopology(current, session.Active)) throw new InvalidOperationException("Topology vừa thay đổi.");
+            var d = target.Display;
+            var candidates = d.SupportedModes.Where(m => m.Width == width && m.Height == height ||
+                automatic && width > 0 && height > 0 && (long)m.Width * height == (long)m.Height * width)
+                .OrderByDescending(m => m.Width == width && m.Height == height)
+                .ThenBy(m => Math.Abs(m.Width - width))
+                .ThenBy(m => Math.Abs(m.RefreshRateHz - (hz > 0 ? hz : d.RefreshRateHz)));
+            var mode = candidates.FirstOrDefault();
+            string fallback = mode is null ? $" · Windows chưa công bố mode {(automatic ? "cùng tỷ lệ tablet" : "đã chọn")}. Giữ độ phân giải hiện tại." : "";
+            mode ??= d.SupportedModes.FirstOrDefault(m => m.Width == d.Width && m.Height == d.Height && m.RefreshRateHz == hz);
+            if (mode is null) return $"Windows: {d.Width} × {d.Height} · {d.RefreshRateHz:0.##} Hz" + fallback;
+            if (mode.Width != d.Width || mode.Height != d.Height || mode.RefreshRateHz != d.RefreshRateHz)
+            {
+                var proposed = WithMttMode(current, index, (uint)mode.RefreshRateHz, (uint)mode.Width, (uint)mode.Height);
+                int rc = Submit(proposed, SDC_VALIDATE);
+                if (rc != 0) return $"Giữ {d.Width} × {d.Height}. Windows từ chối mode yêu cầu (Win32 {rc}).";
+                SaveRecovery(binding, session.Before, proposed, timingMayBeSelected: true, replace: HasVirtualRecovery);
+                _virtualSession = session with { Active = proposed };
+                if (!SameTopology(current, ReadVirtualCcd(QDC_ONLY_ACTIVE_PATHS)))
+                    throw new InvalidOperationException("Topology thay đổi trước khi áp dụng mode.");
+                try { ApplyOwnedChange(current, proposed); }
+                catch
+                {
+                    if (SameTopology(current, ReadVirtualCcd(QDC_ONLY_ACTIVE_PATHS)))
+                    {
+                        _virtualSession = session;
+                        if (SameTopology(session.Before, current)) File.Delete(VirtualRecoveryFile);
+                        else SaveRecovery(binding, session.Before, current, replace: true);
+                    }
+                    throw;
+                }
+                var actual = ReadVirtualCcd(QDC_ONLY_ACTIVE_PATHS);
+                if (!MatchesExpected(actual, proposed, binding, true) || !WaitForDxgi(binding))
+                    throw new InvalidOperationException("Windows hoặc DXGI chưa xác nhận mode đã chọn.");
+                SaveRecovery(binding, session.Before, actual, replace: true);
+                _virtualSession = session with { Active = actual };
+            }
+            return $"Windows: {mode.Width} × {mode.Height} · {mode.RefreshRateHz:0.##} Hz" +
+                (fallback.Length > 0 ? fallback : mode.Width != width || mode.Height != height ? " · Mode cùng tỷ lệ do Windows công bố." : ".");
+        }
+    }
     private sealed record VirtualSession(VirtualDisplayBinding Binding, CcdState Before, CcdState Active,
         bool Activated, VirtualDisplayStopPolicy StopPolicy);
 

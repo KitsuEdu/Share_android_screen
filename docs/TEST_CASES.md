@@ -1,5 +1,9 @@
 # Kịch bản và Kết quả Kiểm thử Thực tế (TEST_CASES)
 
+## Task 14D — 1.1.0-alpha.3
+
+- Alpha lấy kích thước nguồn DXGI cho thẻ chất lượng và xác minh mode màn hình ảo công bố bằng CCD. Live: Tab S9 FE nhận 1152×720 @ 60 Hz từ target ảo, dừng về inactive. Xem [kết quả và giới hạn](VIRTUAL_DISPLAY_ALPHA3_TESTS.md).
+
 ## Task 14C.1 — Discovery và lifecycle qua UI alpha.2
 
 Năm lượt Start/Stop và năm lần mở lại khi target inactive đều đạt. Đã kiểm tra One-click từ inactive, Dừng trong khay, thoát khi phát và mode ưu tiên 60 Hz. Xem [chi tiết T01–T20](VIRTUAL_DISPLAY_ALPHA2_TESTS.md).
