@@ -22,9 +22,9 @@ public partial class App : System.Windows.Application
         _singleInstance = new SingleInstanceManager();
         if (!_singleInstance.IsPrimaryInstance)
         {
-            _singleInstance.TrySignalExistingInstance();
             _singleInstance.Dispose();
             _singleInstance = null;
+            System.Windows.MessageBox.Show("Hãy thoát WiredScreen đang chạy trước khi mở bản thử nghiệm.", "WiredScreen thử nghiệm");
             Environment.Exit(0);
             return;
         }

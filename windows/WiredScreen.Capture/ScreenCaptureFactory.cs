@@ -7,7 +7,7 @@ namespace WiredScreen.Capture;
 [SupportedOSPlatform("windows")]
 public static class ScreenCaptureFactory
 {
-    public static IScreenCapture Create(DisplaySourceDescriptor source, int preferredWidth, int preferredHeight)
+    public static IScreenCapture Create(DisplaySourceDescriptor source, int preferredWidth, int preferredHeight, Func<bool>? verifyVirtualIdentity = null)
     {
         if (!source.IsAvailable)
         {
@@ -18,8 +18,10 @@ public static class ScreenCaptureFactory
         {
             DisplaySourceKind.SyntheticTestPattern => new SyntheticTestPatternCapture(preferredWidth, preferredHeight),
             DisplaySourceKind.SyntheticTestWindow => new Win32WindowCapture(source.WindowHandle),
-            DisplaySourceKind.PhysicalMonitor or DisplaySourceKind.VirtualDisplay =>
+            DisplaySourceKind.PhysicalMonitor =>
                 new DxgiDesktopDuplicationCapture(source.DxgiAdapterIndex, source.DxgiOutputIndex),
+            DisplaySourceKind.VirtualDisplay => new DxgiDesktopDuplicationCapture(source.DxgiAdapterIndex, source.DxgiOutputIndex,
+                expectedOutputName: source.DeviceName, verifyOutputIdentity: verifyVirtualIdentity),
             _ => throw new NotSupportedException($"Không hỗ trợ loại nguồn hiển thị: {source.Kind}")
         };
     }

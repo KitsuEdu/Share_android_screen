@@ -452,7 +452,7 @@ public sealed partial class MainViewModel
 
     private async Task OnGracePeriodExpiredAsync(long generation)
     {
-        if (generation != _displayLifecycle.CurrentGraceGeneration && _displayLifecycle.GraceRemainingSeconds > 0)
+        if (generation != _displayLifecycle.CurrentGraceGeneration || _transport.IsClientAuthenticated)
         {
             return;
         }
@@ -507,12 +507,12 @@ public sealed partial class MainViewModel
 
             // 4. Thực thi chính sách màn hình (DisableDummyPlug / RestorePreSession) & xác minh
             DisplayLifecyclePolicy policy = GetEffectiveDisplayLifecyclePolicy();
-            bool displayOk = true;
+            bool displayOk = !_streamingCoordinator.IsStreaming && await EndVirtualDisplaySessionAsync().ConfigureAwait(false);
             if (policy.AutoManageDisplay)
             {
                 RunOnUi(() => SetUiState(AppUiState.RestoringDisplay));
                 DisplayTopologyOpResult dispRes = await _displayLifecycle.HandleStopStreamingAsync(policy).ConfigureAwait(false);
-                displayOk = dispRes.Succeeded;
+                displayOk &= dispRes.Succeeded;
                 DisplayLifecycleFileLogger.Write("DISPLAY", $"GraceTimeoutStopPolicy Ok={dispRes.Succeeded} Status={dispRes.StatusCode} Msg={dispRes.Message}");
             }
 
@@ -617,7 +617,7 @@ public sealed partial class MainViewModel
                 $"GPU/Encoder: {GpuInfoText} | {EncoderInfoText}\n" +
                 $"USB: {UsbTransportStatusText} | Ping: {PingRttText}\n" +
                 $"Host Stats: {HostPerfStatsText}\n" +
-                $"Drops: StaleRawOverwrites={_lastHostStats?.StaleRawOverwrites ?? 0}, TransportBackpressureDrops={_lastHostStats?.TransportBackpressureDrops ?? 0}, EncoderDrops={_lastHostStats?.EncoderDrops ?? 0}, AndroidDecoderDrops={_lastClientStats?.DroppedFrames ?? 0}\n" +
+                $"Drops: StaleRawOverwrites={_lastHostStats?.StaleRawOverwrites ?? 0}, TransportBackpressureDrops={_lastHostStats?.TransportBackpressureDrops ?? 0}, EncoderDrops=NOT_MEASURED, AndroidDecoderDrops={_lastClientStats?.DroppedFrames ?? 0}\n" +
                 $"Android Stats: {ClientPerfStatsText}\n" +
                 $"Last Session: {LastSessionStatsNote}\n";
             Clipboard.SetText(report);

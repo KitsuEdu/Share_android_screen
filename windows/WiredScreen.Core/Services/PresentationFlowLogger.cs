@@ -14,7 +14,7 @@ public static class PresentationFlowLogger
 
     public static string LogFilePath { get; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "WiredScreen",
+        WiredScreen.Core.Services.AppDataPaths.DirectoryName,
         "diagnostics",
         "presentation-flow.log");
 

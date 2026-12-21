@@ -598,7 +598,7 @@ public sealed partial class MainViewModel
     {
         bool isManual = trigger is PresentationTrigger.ManualButton or PresentationTrigger.SystemTray;
 
-        if (_streamingCoordinator.IsStreaming || _isShuttingDown)
+        if (_streamingCoordinator.IsStreaming || _isShuttingDown || _virtualBusy)
         {
             PresentationFlowLogger.Log("PRESENTATION_GUARD_EVALUATED", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration,
                 trigger: trigger.ToString(), detail: $"EarlyReturn=(Streaming={_streamingCoordinator.IsStreaming},ShuttingDown={_isShuttingDown})");

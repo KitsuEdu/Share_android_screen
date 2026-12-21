@@ -1,7 +1,7 @@
 ﻿<Window x:Class="WiredScreen.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="WiredScreen"
+        Title="WiredScreen 1.1.0-alpha.1 · Thử nghiệm"
         Icon="pack://application:,,,/Assets/wiredscreen.ico"
         Width="520"
         Height="640"
@@ -521,15 +521,6 @@
 
                                 <TextBlock Text="Khởi động và chạy nền" Style="{StaticResource SectionHeadingStyle}" FontSize="15" Margin="0,0,0,10"/>
 
-                                <CheckBox Content="Khởi động cùng Windows" Style="{StaticResource FluentToggleSwitchStyle}"
-                                          IsChecked="{Binding LaunchAtStartup, Mode=TwoWay}" Margin="0,0,0,3"/>
-                                <TextBlock Text="Tự khởi động WiredScreen khi đăng nhập." FontSize="12"
-                                           Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,0,0,14"/>
-
-                                <CheckBox Content="Khởi động thu nhỏ" Style="{StaticResource FluentToggleSwitchStyle}"
-                                          IsChecked="{Binding StartMinimized, Mode=TwoWay}" Margin="0,0,0,3"/>
-                                <TextBlock Text="Chạy trong khay hệ thống mà không mở cửa sổ." FontSize="12"
-                                           Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,0,0,14"/>
 
                                 <CheckBox Content="Tiếp tục chạy nền" Style="{StaticResource FluentToggleSwitchStyle}"
                                           IsChecked="{Binding MinimizeToTrayOnClose, Mode=TwoWay}" Margin="0,0,0,3"/>
@@ -546,6 +537,32 @@
                             <StackPanel Visibility="{Binding IsSettingsDisplay, Converter={StaticResource BoolToVis}}">
                                 <TextBlock Text="Màn hình" Style="{StaticResource SectionHeadingStyle}"/>
 
+                                <TextBlock Text="Phương thức hiển thị" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,6"/>
+                                <ComboBox ItemsSource="{Binding ExperimentalDisplayMethods}" SelectedItem="{Binding ExperimentalDisplayMethod}"
+                                          DisplayMemberPath="Label" Margin="0,0,0,14"/>
+
+                                <StackPanel Visibility="{Binding IsVirtualDisplayMethod, Converter={StaticResource BoolToVis}}">
+                                    <TextBlock Text="Màn hình ảo" Style="{StaticResource FieldLabelStyle}"/>
+                                    <ComboBox ItemsSource="{Binding VirtualDisplayTargets}" SelectedItem="{Binding VirtualCandidate}" DisplayMemberPath="Label" Margin="0,6,0,8"/>
+                                    <TextBlock Text="{Binding VirtualStatus}" Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap"/>
+                                    <TextBlock Text="{Binding VirtualDetails}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,4,0,8"/>
+                                    <WrapPanel>
+                                        <Button Content="Làm mới" Command="{Binding RefreshVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                        <Button Content="Liên kết màn hình" Command="{Binding BindVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                        <Button Content="Hủy liên kết" Command="{Binding UnbindVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                        <Button Content="Xem trước thay đổi" Command="{Binding PreviewVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                        <Button Content="Kiểm tra bật/tắt màn hình ảo" Command="{Binding TestVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                        <Button Content="Thử 60 Hz" Command="{Binding Virtual60HzCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                        <Button Content="Khôi phục màn hình" Command="{Binding RestoreVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                    </WrapPanel>
+                                    <CheckBox Content="Tự quản lý màn hình ảo" IsEnabled="{Binding CanAutoManageVirtual}"
+                                              IsChecked="{Binding AutoManageVirtual, Mode=TwoWay}" Style="{StaticResource FluentToggleSwitchStyle}" Margin="0,6,0,6"/>
+                                    <ComboBox ItemsSource="{Binding VirtualStopOptions}" SelectedItem="{Binding SelectedVirtualStop}"
+                                              DisplayMemberPath="Label" SelectedIndex="0" Margin="0,0,0,12"/>
+                                </StackPanel>
+
+                                <StackPanel Visibility="{Binding IsOtherDisplayMethod, Converter={StaticResource BoolToVis}}">
+
                                 <TextBlock Text="Màn hình hiển thị" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,6"/>
                                 <Grid Margin="0,0,0,4">
                                     <Grid.ColumnDefinitions>
@@ -558,7 +575,9 @@
                                 </Grid>
                                 <TextBlock Text="{Binding SelectedDisplayDetailsText}" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"
                                            TextWrapping="Wrap" Margin="0,0,0,14"/>
+                                </StackPanel>
 
+                                <StackPanel Visibility="{Binding IsDummyPlugMethod, Converter={StaticResource BoolToVis}}">
                                 <Border Background="{DynamicResource SurfaceSubtleBrush}" CornerRadius="8" Padding="12,8" Margin="0,0,0,16">
                                     <StackPanel>
                                         <TextBlock Text="{Binding SmartDisplayBadgeText}" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" FontSize="12.5"/>
@@ -591,6 +610,7 @@
                                     </WrapPanel>
                                 </Expander>
                                 <TextBlock Text="{Binding TabletProfileSummaryText}" FontSize="11.5" Foreground="{DynamicResource TertiaryTextBrush}" TextWrapping="Wrap"/>
+                                </StackPanel>
                             </StackPanel>
 
                             <!-- IMAGE QUALITY (Task 09J presets + ToggleSwitches + collapsible advanced section) -->

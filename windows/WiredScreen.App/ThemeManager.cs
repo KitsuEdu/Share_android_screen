@@ -2,7 +2,6 @@ using System.IO;
 using System.Text.Json;
 using System.Windows;
 using Microsoft.Win32;
-using WiredScreen.Display;
 
 namespace WiredScreen.App;
 
@@ -19,24 +18,7 @@ public static class ThemeManager
 
     private static string ResolveSettingsPath()
     {
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WiredScreen", "ui-settings.json");
-    }
-
-    public static AppThemePreference? LoadLegacyLocalPreference()
-    {
-        try
-        {
-            string? repoRoot = OperatingSystem.IsWindows() ? DisplayTopologySnapshotService.TryFindRepoRoot() : null;
-            if (string.IsNullOrWhiteSpace(repoRoot)) return null;
-            string legacy = Path.Combine(repoRoot, ".local", "ui-settings.json");
-            if (!File.Exists(legacy)) return null;
-            var dto = JsonSerializer.Deserialize<UiSettingsDto>(File.ReadAllText(legacy));
-            return dto?.Theme;
-        }
-        catch
-        {
-            return null;
-        }
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), WiredScreen.Core.Services.AppDataPaths.DirectoryName, "ui-settings.json");
     }
 
     public static AppThemePreference LoadSavedPreference()

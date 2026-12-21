@@ -38,7 +38,7 @@ public static class CrashDiagnosticsService
             baseDir = AppContext.BaseDirectory;
         }
 
-        string dir = Path.Combine(baseDir, "WiredScreen", "diagnostics");
+        string dir = Path.Combine(baseDir, WiredScreen.Core.Services.AppDataPaths.DirectoryName, "diagnostics");
         try
         {
             Directory.CreateDirectory(dir);

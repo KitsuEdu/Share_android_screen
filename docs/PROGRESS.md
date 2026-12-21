@@ -1,5 +1,11 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
+## Task 14C — `v1.1.0-alpha.1` trong worktree thử nghiệm
+
+- **LIVE CCD PASSED** — target MttVDD vẫn available khi inactive, bật lại bằng CCD và trở về đúng topology ban đầu. Kịch bản strict A–E và bật lại từ inactive thật đều trả Win32 0. Đã thử 60 Hz rồi khôi phục 244 Hz, không đổi topology hai màn hình vật lý.
+- **LIVE STREAMING PASSED** — RC2 được giữ nguyên. Alpha bắt đầu phiên USB trên target đã liên kết, thu DXGI, Android render và chạm đúng tọa độ vào cửa sổ tổng hợp. Windows Release 133/133 test. Android `assembleDebug` và 6/6 test Debug.
+- **PENDING USER VERIFICATION** — USB reconnect vật lý, auto presentation khi cắm cáp, crash giữa phiên, visual cursor trên tablet và phần cứng NVIDIA/Tab A9. Xem [nghiên cứu](VIRTUAL_DISPLAY_RESEARCH.md) và [ma trận kiểm thử](VIRTUAL_DISPLAY_TESTS.md).
+
 ## Task 14B — Kiểm chứng trình chiếu khi TwinDesk đã thoát
 
 - **PASS trên máy Windows 11 AMD và Galaxy Tab S9 FE.** Sau khi người dùng chọn `Quit TwinDesk`, số tiến trình ứng dụng/helper về 0. Thiết bị MttVDD `25.7.23` (INF `11.30.4.434`) vẫn ở trạng thái OK và output vẫn xuất hiện trong CCD và DXGI. Topology vật lý và màn hình chính giữ nguyên trước và sau phép thử.

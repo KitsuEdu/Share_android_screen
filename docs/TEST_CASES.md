@@ -1,5 +1,9 @@
 # Kịch bản và Kết quả Kiểm thử Thực tế (TEST_CASES)
 
+## Task 14C — CCD và vòng đời alpha
+
+Windows Release 133/133, Android Debug 6/6. Live CCD, DXGI, trình chiếu USB và Direct Touch đã được xác minh trên AMD/S9 FE. Các kịch bản chưa nghiệm thu phần cứng nằm trong [ma trận Task 14C](VIRTUAL_DISPLAY_TESTS.md).
+
 ## Task 14B — TwinDesk Quit và phát độc lập
 
 | Kiểm tra | Kết quả |

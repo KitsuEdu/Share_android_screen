@@ -378,7 +378,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 LiveDecodeLatencyDisplay = $"{cStats.AverageDecodeMs:0.00} ms";
                 string decKind = cStats.IsHardwareDecoder ? "HW" : "SW";
                 ClientPerfStatsText =
-                    $"Android: Nhận {cStats.ReceivedFps:0.0} | Giải mã {cStats.DecodedFps:0.0} | Hiển thị {cStats.RenderedFps:0.0} FPS (P95 {cStats.FrameIntervalP95Ms:0.1} ms @ {cStats.DisplayRefreshHz:0.#}Hz) | " +
+                    $"Android: Nhận {cStats.ReceivedFps:0.0} | Giải mã {cStats.DecodedFps:0.0} | Hiển thị {cStats.RenderedFps:0.0} FPS (P95 {cStats.FrameIntervalP95Ms:0.0} ms @ {cStats.DisplayRefreshHz:0.#}Hz) | " +
                     $"{cStats.DecoderName} [{decKind}] ({cStats.AverageDecodeMs:0.00} ms) | Q {cStats.QueueDepth} / Drop {cStats.DroppedFrames} | " +
                     $"RAM {cStats.AppMemoryMb:0.0} MB | Pin {cStats.BatteryPercent}% ({cStats.BatteryTempCelsius:0.0}°C)";
                 RefreshImageQualityDiagnosticsText();
@@ -447,10 +447,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                     ? (hStats.IsGpuPipelineActive ? "HW+GPU-ZeroReadback" : "HW")
                     : "SW";
                 HostPerfStatsText =
-                    $"Host: Cap {hStats.CaptureFps:0.0} | Enc {hStats.EncoderFps:0.0} | Out {hStats.OutputFps:0.0} FPS (P95 {hStats.FrameIntervalP95Ms:0.1} ms) | " +
+                    $"Host: Cap {hStats.CaptureFps:0.0} | Enc {hStats.EncoderFps:0.0} | Out {hStats.OutputFps:0.0} FPS (P95 {hStats.FrameIntervalP95Ms:0.0} ms) | " +
                     $"Cap {hStats.AverageCaptureMs:0.00} / CSC {hStats.AverageScaleConvertMs:0.00} / Enc {hStats.AverageEncodeMs:0.00} ms | " +
                     $"Cursor {hStats.CursorUpdatesPerSec:0.0} Hz [{hStats.ActiveCursorMode}] | {hStats.ActualBitrateMbps:0.00} Mbps | " +
-                    $"Q {hStats.QueueDepth} / Drop {hStats.DroppedPreEncodeFrames} | CPU {hStats.CpuUsagePercent:0.0}% | RAM {hStats.ProcessMemoryMb:0.0} MB | {hStats.ActiveEncoderName} [{encTag}]";
+                    $"Q {hStats.QueueDepth} | Bỏ khung thô {hStats.StaleRawOverwrites} · Nghẽn truyền {hStats.TransportBackpressureDrops} · Drop encoder: chưa đo | CPU {hStats.CpuUsagePercent:0.0}% | RAM {hStats.ProcessMemoryMb:0.0} MB | {hStats.ActiveEncoderName} [{encTag}]";
                 RefreshImageQualityDiagnosticsText();
             });
         };
@@ -461,6 +461,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 try
                 {
                     await _streamingCoordinator.StopStreamingAsync("Dừng do lỗi thu/phát hình");
+                    await EndVirtualDisplaySessionAsync(rollbackOnly: true);
                     CurrentState = ConnectionState.Error;
                     StreamStatusText = $"Lỗi phát hình thực tế: {errMsg}";
                     AppendLog($"LỖI PHÁT HÌNH: {errMsg}");
@@ -536,10 +537,14 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 _streamingCoordinator.ActiveConfiguration is { } activeCfg &&
                 !string.IsNullOrWhiteSpace(_activeStreamingDeviceName))
             {
-                DisplaySourceDescriptor? matched = DisplaySources.FirstOrDefault(
-                    d => string.Equals(d.DeviceName, _activeStreamingDeviceName, StringComparison.OrdinalIgnoreCase));
+                ulong generation = _streamingCoordinator.CurrentStreamGeneration;
+                DisplaySourceDescriptor? matched = IsVirtualDisplayMethod
+                    ? await ResolveVirtualCaptureAsync(allowActivation: false)
+                    : DisplaySources.FirstOrDefault(d => string.Equals(d.DeviceName, _activeStreamingDeviceName, StringComparison.OrdinalIgnoreCase));
+                if (generation != _streamingCoordinator.CurrentStreamGeneration || !_streamingCoordinator.IsStreaming) return;
 
-                if (matched is not null && matched.IsAvailable)
+                if (matched is not null && matched.IsAvailable &&
+                    string.Equals(matched.DeviceName, _activeStreamingDeviceName, StringComparison.OrdinalIgnoreCase))
                 {
                     var updatedGeom = new DisplayInputGeometry(
                         DisplayGeneration: _streamingCoordinator.CurrentStreamGeneration,
@@ -562,6 +567,12 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 else
                 {
                     await _inputController.NotifyStreamStoppedAsync("Selected display source unavailable after WM_DISPLAYCHANGE");
+                    if (IsVirtualDisplayMethod && generation == _streamingCoordinator.CurrentStreamGeneration)
+                    {
+                        await _streamingCoordinator.StopStreamingAsync("Màn hình ảo đã liên kết không còn đúng output.");
+                        await EndVirtualDisplaySessionAsync(rollbackOnly: true);
+                        await RefreshVirtualDisplayCommandAsync();
+                    }
                 }
             }
             else
@@ -1202,6 +1213,18 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         string? prevId = SelectedDisplaySource?.Id;
         IReadOnlyList<DisplaySourceDescriptor> sources = _displayCatalog.RefreshSources();
 
+        if (IsVirtualDisplayMethod)
+        {
+            // Capture refresh must not select an unrelated output while the target is switching.
+            if (!_streamingCoordinator.IsStreaming && !_virtualBusy && !IsBusy)
+                _ = RefreshVirtualDisplayCommandAsync();
+            return;
+        }
+
+        if (ExperimentalDisplayMethod.Method == DisplayMethod.PhysicalMirror)
+            sources = sources.Where(s => s.Kind == DisplaySourceKind.PhysicalMonitor ||
+                s.Kind is DisplaySourceKind.SyntheticTestPattern or DisplaySourceKind.SyntheticTestWindow).ToArray();
+
         DisplaySources.Clear();
         foreach (DisplaySourceDescriptor s in sources)
         {
@@ -1218,7 +1241,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         DisplayIdentityMatchResult boundMatch = DisplayIdentityService.MatchBoundDisplay(bound, _displayBackend.QueryAllDisplays());
         DisplaySourceDescriptor? preferredLinkedSource = null;
 
-        if (bound is not null)
+        if (bound is not null && IsDummyPlugMethod)
         {
             if (boundMatch.IsSafeForAutomation && boundMatch.MatchedDisplay is { } matchedDisp)
             {
@@ -1512,6 +1535,20 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         try
         {
             DisplaySourceDescriptor chosenSource = SelectedDisplaySource;
+            VirtualDisplayBinding? virtualBinding = null;
+
+            if (IsVirtualDisplayMethod)
+            {
+                virtualBinding = ReadVirtualBinding();
+                var source = await ResolveVirtualCaptureAsync();
+                if (source is null)
+                {
+                    CurrentState = ConnectionState.Error;
+                    StreamStatusText = "Màn hình ảo đã liên kết chưa Active hoặc không còn output DXGI.";
+                    return;
+                }
+                chosenSource = source;
+            }
 
             // Task 08B (BUG B): Khi người dùng đã bật 'Quản lý tự động', LUÔN xác minh & khóa cứng nguồn capture
             // theo đúng danh tính Dummy Plug đã liên kết (kể cả khi đã Active sẵn — tuyệt đối KHÔNG fallback sang Primary!).
@@ -1633,7 +1670,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             {
                 await _streamingCoordinator.StartStreamingAsync(
                     source: chosenSource,
-                    captureFactory: () => ScreenCaptureFactory.Create(chosenSource, streamW, streamH),
+                    captureFactory: CreateCapture,
                     targetWidth: streamW,
                     targetHeight: streamH,
                     fps: fps,
@@ -1657,7 +1694,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
 
                 await _streamingCoordinator.StartStreamingAsync(
                     source: chosenSource,
-                    captureFactory: () => ScreenCaptureFactory.Create(chosenSource, streamW, streamH),
+                    captureFactory: CreateCapture,
                     targetWidth: streamW,
                     targetHeight: streamH,
                     fps: fps,
@@ -1669,6 +1706,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                     sharpnessLevel: sharpLevel,
                     resolutionFallbackReason: fallbackReason ?? string.Empty);
             }
+
+            IScreenCapture CreateCapture() => ScreenCaptureFactory.Create(chosenSource, streamW, streamH,
+                virtualBinding is null ? null : () => VirtualOutputStillMatches(virtualBinding, chosenSource));
 
             if (_streamingCoordinator.ActiveConfiguration is { } activeCfg)
             {
@@ -1719,6 +1759,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         }
         finally
         {
+            if (!startedOk && IsVirtualDisplayMethod && !_streamingCoordinator.IsStreaming)
+                await EndVirtualDisplaySessionAsync(rollbackOnly: true);
             IsBusy = false;
             PresentationFlowLogger.Log("START_STREAMING_RETURNED", _activeRequestId, _autoStartCoordinator.CurrentSessionGeneration,
                 elapsedMs: ActiveElapsedMs, detail: $"Succeeded={startedOk} Reason='{startFailReason}'");
@@ -1845,7 +1887,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         IsBusy = true;
         try
         {
+            await _inputController.NotifyStreamStoppedAsync("Người dùng nhấn Dừng phát hình");
             await _streamingCoordinator.StopStreamingAsync("Người dùng nhấn Dừng phát hình");
+            await EndVirtualDisplaySessionAsync();
             DisplayLifecyclePolicy policy = GetEffectiveDisplayLifecyclePolicy();
             if (policy.AutoManageDisplay)
             {
@@ -1858,6 +1902,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         {
             IsBusy = false;
             NotifyAutoStartManualStop();
+            if (IsVirtualDisplayMethod) await RefreshVirtualDisplayCommandAsync();
         }
     }
 
@@ -1869,8 +1914,10 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         {
             if (_streamingCoordinator.IsStreaming)
             {
+                await _inputController.NotifyStreamStoppedAsync("Ngắt kết nối phiên USB");
                 await _streamingCoordinator.StopStreamingAsync("Ngắt kết nối phiên USB");
             }
+            await EndVirtualDisplaySessionAsync();
 
             DisplayLifecyclePolicy policy = GetEffectiveDisplayLifecyclePolicy();
             if (policy.AutoManageDisplay)
@@ -2640,13 +2687,16 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             DisplayLifecyclePolicy policy = GetEffectiveDisplayLifecyclePolicy();
             DisplayLifecycleFileLogger.Write("SHUTDOWN", $"Policy={policy.StopPolicy} AutoManagement={policy.AutoManageDisplay} DisableConfirmed={policy.DisablePolicyConfirmedByUser}");
 
-            bool displayOk = true;
+            bool virtualOk = !_streamingCoordinator.IsStreaming && await EndVirtualDisplaySessionAsync().ConfigureAwait(false);
+            bool displayOk = virtualOk;
             string displayMsg = "Không cần thay đổi màn hình.";
             try
             {
+                if (virtualOk)
+                    await Task.Run(_virtualBackend.RestoreCurrentExperimentOnExit).ConfigureAwait(false);
                 DisplayTopologyOpResult dispRes = await _displayLifecycle.HandleAppExitAsync(policy, shutdownCts.Token).ConfigureAwait(false);
-                displayOk = dispRes.Succeeded;
-                displayMsg = $"{dispRes.StatusCode}: {dispRes.Message}";
+                displayOk = virtualOk && dispRes.Succeeded;
+                displayMsg = virtualOk ? $"{dispRes.StatusCode}: {dispRes.Message}" : "Cần khôi phục topology màn hình ảo.";
                 _shutdownPhase = AppShutdownPhase.VerifyingDisplay;
                 DisplayLifecycleFileLogger.Write("SHUTDOWN", $"DisplayExitResult Ok={dispRes.Succeeded} Status={dispRes.StatusCode} Msg={dispRes.Message}");
             }

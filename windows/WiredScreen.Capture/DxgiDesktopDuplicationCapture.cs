@@ -32,6 +32,8 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
 
     private readonly uint _adapterIndex;
     private readonly uint _outputIndex;
+    private readonly string? _expectedOutputName;
+    private readonly Func<bool>? _verifyOutputIdentity;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly object _cursorLock = new();
 
@@ -113,10 +115,13 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
         _rotation == 1 &&
         IsIndependentCursorActive;
 
-    public DxgiDesktopDuplicationCapture(int adapterIndex, int outputIndex, bool forceCpuReadback = false)
+    public DxgiDesktopDuplicationCapture(int adapterIndex, int outputIndex, bool forceCpuReadback = false,
+        string? expectedOutputName = null, Func<bool>? verifyOutputIdentity = null)
     {
         _adapterIndex = (uint)Math.Max(0, adapterIndex);
         _outputIndex = (uint)Math.Max(0, outputIndex);
+        _expectedOutputName = expectedOutputName;
+        _verifyOutputIdentity = verifyOutputIdentity;
         _forceCpuReadback = forceCpuReadback;
         InitializeDuplication();
     }
@@ -436,6 +441,9 @@ public sealed class DxgiDesktopDuplicationCapture : IScreenCapture
             {
                 throw new InvalidOperationException("Màn hình đã chọn hiện không gắn vào Windows Desktop.");
             }
+            if ((_expectedOutputName is not null && !string.Equals(_expectedOutputName, outDesc.DeviceName, StringComparison.OrdinalIgnoreCase)) ||
+                _verifyOutputIdentity?.Invoke() == false)
+                throw new InvalidOperationException("DXGI output không còn khớp màn hình ảo đã liên kết.");
 
             _desktopLeft = outDesc.DesktopCoordinates.Left;
             _desktopTop = outDesc.DesktopCoordinates.Top;

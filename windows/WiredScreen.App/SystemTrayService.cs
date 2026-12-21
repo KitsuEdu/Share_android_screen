@@ -99,7 +99,8 @@ public sealed class SystemTrayService : IDisposable
         });
         _menu.Items.Add(new Forms.ToolStripMenuItem("Khởi động cùng Windows", null, (_, _) => ToggleLaunchAtStartupRequested?.Invoke())
         {
-            Checked = state.LaunchAtStartupEnabled
+            Checked = false,
+            Enabled = false
         });
 
         _menu.Items.Add(new Forms.ToolStripSeparator());

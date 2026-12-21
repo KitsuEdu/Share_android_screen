@@ -1,5 +1,10 @@
 # CHANGELOG — WiredScreen
 
+## [1.1.0-alpha.1] — Task 14C
+
+- Thử nghiệm quản lý một màn hình MttVDD đã có bằng Windows CCD, gồm liên kết, dry run strict, bật/tắt theo chính sách phiên và khôi phục có checksum. Bản thử nghiệm dùng thư mục cấu hình riêng.
+- Hiển thị riêng bộ đếm ghi đè khung thô và nghẽn truyền. Sửa định dạng P95 trên giao diện chẩn đoán.
+
 ## [1.0.0-rc2] — Kiểm chứng Task 14B
 
 - Xác minh RC2 phát hình qua USB trong 5 phút với MttVDD `25.7.23` sau khi TwinDesk và các helper đã thoát. Galaxy Tab S9 FE nhận hình, cảm ứng và con trỏ hoạt động.

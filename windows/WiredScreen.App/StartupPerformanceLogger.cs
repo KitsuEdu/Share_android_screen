@@ -17,7 +17,7 @@ public static class StartupPerformanceLogger
     private static readonly StringBuilder SessionBuffer = new();
     private static readonly string LogPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "WiredScreen", "diagnostics", "startup-performance.log");
+        WiredScreen.Core.Services.AppDataPaths.DirectoryName, "diagnostics", "startup-performance.log");
 
     private static string? _lastSummary;
 

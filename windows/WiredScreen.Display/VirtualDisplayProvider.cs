@@ -549,7 +549,7 @@ public sealed class VirtualDisplayProvider : IDisplayProvider
             new XElement("height", height),
             new XElement("refresh_rate", hz));
 
-    private sealed record InstalledPnpVddInfo(
+    internal sealed record InstalledPnpVddInfo(
         bool IsPresent,
         string? DeviceInstanceId,
         string? DriverVersion,
@@ -561,7 +561,7 @@ public sealed class VirtualDisplayProvider : IDisplayProvider
     /// Đọc trạng thái PnP thực tế của thiết bị <c>Root\MttVDD</c> / <c>MttVDD</c> thuộc lớp Display (<c>{4d36e968-e325-11ce-bfc1-08002be10318}</c>)
     /// hoàn toàn ở chế độ chỉ đọc qua SetupAPI + CfgMgr32 (không yêu cầu quyền Admin).
     /// </summary>
-    private static InstalledPnpVddInfo QueryInstalledMttVddPnpDevice()
+    internal static InstalledPnpVddInfo QueryInstalledMttVddPnpDevice()
     {
         Guid displayClassGuid = new("4d36e968-e325-11ce-bfc1-08002be10318");
         const uint DIGCF_PRESENT = 0x00000002;

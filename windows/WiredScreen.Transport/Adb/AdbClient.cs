@@ -74,7 +74,7 @@ public sealed class AdbClient : IDeviceDiscovery
                 return defaultSdkAdb;
             }
 
-            string privateAdb = Path.Combine(localAppData, "WiredScreen", "tools", "platform-tools", "adb.exe");
+            string privateAdb = Path.Combine(localAppData, WiredScreen.Core.Services.AppDataPaths.DirectoryName, "tools", "platform-tools", "adb.exe");
             if (File.Exists(privateAdb))
             {
                 return privateAdb;

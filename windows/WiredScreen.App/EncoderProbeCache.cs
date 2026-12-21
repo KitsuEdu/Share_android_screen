@@ -19,7 +19,7 @@ public static class EncoderProbeCache
         HardwareDiagnosticsReport Report);
 
     public static string CacheFilePath { get; } = Path.Combine(
-        AppContext.BaseDirectory, ".local", "encoder-probe-cache.json");
+        WiredScreen.Core.Services.AppDataPaths.Root, "encoder-probe-cache.json");
 
     public static HardwareDiagnosticsReport? TryLoadFresh()
     {

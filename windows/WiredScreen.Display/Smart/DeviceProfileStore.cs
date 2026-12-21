@@ -40,31 +40,9 @@ public sealed class DeviceProfileStore
     {
         string localDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "WiredScreen",
+            WiredScreen.Core.Services.AppDataPaths.DirectoryName,
             "display-profiles");
         string localPath = Path.Combine(localDir, "tablet-profiles.json");
-
-        // One-time safe migration from legacy repo-local path (never overwrites existing LocalAppData profiles).
-        if (!File.Exists(localPath) && OperatingSystem.IsWindows())
-        {
-            string? repoRoot = DisplayTopologySnapshotService.TryFindRepoRoot();
-            if (!string.IsNullOrWhiteSpace(repoRoot))
-            {
-                string legacyPath = Path.Combine(repoRoot, ".local", "display-profiles", "tablet-profiles.json");
-                if (File.Exists(legacyPath))
-                {
-                    try
-                    {
-                        Directory.CreateDirectory(localDir);
-                        File.Copy(legacyPath, localPath, overwrite: false);
-                    }
-                    catch
-                    {
-                        // Keep legacy path untouched on failure.
-                    }
-                }
-            }
-        }
 
         return localPath;
     }

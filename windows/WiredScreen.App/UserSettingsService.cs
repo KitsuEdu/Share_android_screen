@@ -62,6 +62,7 @@ public sealed class AppUserSettings
 
     // PC-scoped display & encoder preferences
     public bool AutoManageDisplay { get; set; }
+    public ViewModels.DisplayMethod DisplayMethod { get; set; } = ViewModels.DisplayMethod.DummyPlugExtend;
     public DisplayStopPolicy StopPolicy { get; set; } = DisplayStopPolicy.RestorePreSession;
     public DisplayPositionPreset PositionPreset { get; set; } = DisplayPositionPreset.RememberCurrent;
     public string PreferredEncoderId { get; set; } = "AUTO";
@@ -103,7 +104,7 @@ public sealed class UserSettingsService : IDisposable
     {
         _settingsPath = !string.IsNullOrWhiteSpace(customSettingsPath)
             ? customSettingsPath
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WiredScreen", "settings.json");
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), WiredScreen.Core.Services.AppDataPaths.DirectoryName, "settings.json");
         _backupPath = _settingsPath + ".bak";
         _debounceTimer = new System.Threading.Timer(_ => FlushPending(), null, Timeout.Infinite, Timeout.Infinite);
         _current = LoadOrMigrate();
@@ -195,18 +196,7 @@ public sealed class UserSettingsService : IDisposable
             return loaded;
         }
 
-        var fresh = new AppUserSettings();
-        // Safe migration from legacy ui-settings.json (do NOT delete old file).
-        try
-        {
-            var legacyTheme = ThemeManager.LoadLegacyLocalPreference();
-            if (legacyTheme.HasValue)
-            {
-                fresh.Theme = legacyTheme.Value;
-            }
-        }
-        catch { }
-        return fresh;
+        return new AppUserSettings();
     }
 
     private static AppUserSettings? TryDeserializeFile(string path)

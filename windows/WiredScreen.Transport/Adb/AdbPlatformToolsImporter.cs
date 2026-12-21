@@ -18,7 +18,7 @@ public static class AdbPlatformToolsImporter
     private const int MaxEntryCount = 200;
 
     public static string PrivateToolsRoot =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WiredScreen", "tools");
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), WiredScreen.Core.Services.AppDataPaths.DirectoryName, "tools");
 
     public static string PrivatePlatformToolsDir => Path.Combine(PrivateToolsRoot, "platform-tools");
 

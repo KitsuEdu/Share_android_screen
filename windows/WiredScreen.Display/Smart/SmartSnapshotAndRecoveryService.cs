@@ -37,7 +37,7 @@ public sealed class SmartSnapshotAndRecoveryService
         _directory = string.IsNullOrWhiteSpace(storageDirectory)
             ? (OperatingSystem.IsWindows()
                 ? DisplayTopologySnapshotService.ResolveDefaultSnapshotDirectory()
-                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WiredScreen", "display-snapshots"))
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), WiredScreen.Core.Services.AppDataPaths.DirectoryName, "display-snapshots"))
             : storageDirectory;
         _machineFingerprint = string.IsNullOrWhiteSpace(machineFingerprintOverride)
             ? (OperatingSystem.IsWindows()

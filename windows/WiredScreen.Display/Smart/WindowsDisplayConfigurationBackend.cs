@@ -13,7 +13,7 @@ namespace WiredScreen.Display.Smart;
 /// - Không bao giờ vô hiệu hóa hoặc thay đổi màn hình chính (Primary Monitor) hay màn hình vật lý khác.
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed class WindowsDisplayConfigurationBackend : IDisplayConfigurationBackend
+public sealed partial class WindowsDisplayConfigurationBackend : IDisplayConfigurationBackend
 {
     private const uint QDC_ALL_PATHS = 0x00000001;
     private const uint QDC_ONLY_ACTIVE_PATHS = 0x00000002;

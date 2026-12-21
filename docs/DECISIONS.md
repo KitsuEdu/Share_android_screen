@@ -1,5 +1,9 @@
 # Nhật ký Quyết định Kiến trúc Kỹ thuật (DECISIONS / ADR)
 
+## Task 14C — Một target MttVDD được cấp riêng bằng CCD
+
+Bản alpha dùng binding PnP/CCD chính xác và kiểm chứng vòng đời live trước khi bật quản lý. Apply tạm thời giữ nguyên các active path khác. Marker checksum chứa baseline và trạng thái dự kiến để từ chối hoàn tác nếu topology đổi bên ngoài hoặc máy đã reboot. Dùng lại timer USB, capture, encoder và input hiện có. Hồ sơ và build được tách khỏi RC2.
+
 ## Đề xuất Task 14C — Vòng đời đường hiển thị cho một màn hình đã được cấp riêng
 
 Dùng MttVDD `25.7.23` đã có làm mốc kiểm chứng CCD. Nếu được phê duyệt thử thay đổi topology, chỉ quản lý đường hiển thị mà người dùng cấp riêng cho WiredScreen. Xác minh danh tính target, dùng `SDC_VALIDATE` trước khi áp dụng tạm thời, kiểm tra các đường vật lý và hoàn tác phần thay đổi thuộc phiên. Khi target biến mất, quyền truy cập bị từ chối hoặc mode chưa có, báo trạng thái và dừng thao tác. Chưa phê duyệt thay driver, dùng kênh điều khiển của driver hoặc phân phối gói.

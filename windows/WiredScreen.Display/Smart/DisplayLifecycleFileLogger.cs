@@ -16,11 +16,7 @@ public static class DisplayLifecycleFileLogger
 
     private static string ResolveLogPath()
     {
-        string? repoRoot = OperatingSystem.IsWindows() ? DisplayTopologySnapshotService.TryFindRepoRoot() : null;
-        string dir = !string.IsNullOrWhiteSpace(repoRoot)
-            ? Path.Combine(repoRoot, ".local", "logs")
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WiredScreen", "logs");
-        return Path.Combine(dir, "display-lifecycle.log");
+        return Path.Combine(WiredScreen.Core.Services.AppDataPaths.Root, "logs", "display-lifecycle.log");
     }
 
     public static void Write(string category, string message)

@@ -21,7 +21,7 @@ public static class StreamTerminationLogger
 
     public static string LogFilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "WiredScreen",
+        WiredScreen.Core.Services.AppDataPaths.DirectoryName,
         "diagnostics",
         "stream-termination.log");
 
