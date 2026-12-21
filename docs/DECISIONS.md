@@ -101,3 +101,7 @@ Build lại Windows Release vào thư mục `bin/Release/net8.0-windows` của �
   2. Trong `BgraToNv12Converter`, bypass hoàn toàn spatial filter khi `src == dst` (`1:1`), và sử dụng bộ lọc **2-Pass Separable 1-Byte Luma Clamped Catmull-Rom Bicubic** (kết hợp `AreaBox` khi thu nhỏ sâu `<= 0.52x`) cùng ma trận **BT.709 Studio Range (`16..235`)** đồng bộ metadata hai đầu Windows/Android.
   3. Nâng encoder lên **H.264 High Profile (`100`)**, bổ sung **2 khung P-frame làm nét hậu chuyển động (`Post-Motion Quality Settling`)** trong `Adaptive FPS`, và đo `SurfaceView` trên Android bằng số nguyên pixel vật lý (`ExactPixelAspectFrameLayout`) thay vì `Dp` số thực.
 - **Lý do**: Triệt tiêu hiện tượng co giãn kép (`2560x1600 -> 1920x1200 -> 2304x1440`) và sai số làm tròn `1 px` của Compose `Dp` từng kích hoạt bộ lọc Bilinear toàn màn hình trên tablet, đồng thời giữ thời gian xử lý CPU `2560x1600 -> 2304x1440` chỉ ở `~6.5–7.4 ms/frame` (đạt trọn `60.8 FPS` thực tế qua USB, không tạo quầng trắng halo quanh chữ và giữ `EnableExperimentalGpuZeroReadback = false` ổn định tuyệt đối).
+
+## Kiểm tra khởi chạy sau c0ec727
+
+Giữ bản Android đã cài để bảo toàn dữ liệu vì APK Debug khác chữ ký và APK Release chưa ký.

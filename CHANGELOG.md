@@ -385,3 +385,7 @@ Mọi thay đổi đáng chú ý của dự án **WiredScreen** được ghi nh�
 
 ### Đã thêm (Added)
 - Khởi tạo kiến trúc dự án, Git repository, Windows Host v0.1, Android Client v0.1, dò GPU/Encoder thực tế và kiểm chứng giao tiếp USB hai chiều (`150.71 Mbps`, `0` lỗi CRC-32).
+
+## Kiểm tra khởi chạy sau c0ec727
+
+Đã kiểm tra khởi chạy Windows Debug alpha.5 và bản Android có sẵn trên Tab S9 FE.

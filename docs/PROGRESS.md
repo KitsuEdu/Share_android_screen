@@ -362,3 +362,7 @@
 - **Samsung Galaxy Tab A9 (`1340 x 800 @ 60 Hz`, USB 2.0)**: **`NOT YET VERIFIED / PENDING HARDWARE`** (hiện đang cắm Galaxy Tab S9 FE `SM-X510`).
 - **Tối ưu `GPU Zero-Readback` (`ID3D11VideoProcessor` chia sẻ trực tiếp với Async Hardware MFT)**: **`PENDING FIX`** (đang tắt an toàn qua feature flag `EnableExperimentalGpuZeroReadback = false`).
 - **Đo Độ trễ Kính-tới-Kính Tuyệt đối (End-to-End Glass-to-Glass Camera Test)**: **`NOT MEASURED`**.
+
+## Kiểm tra khởi chạy sau c0ec727
+
+Windows Debug rebuild sạch, đã mở alpha.5. Android build Debug và Release thành công, unit test đạt. Cập nhật tablet BLOCKED do khác chữ ký, đã mở bản có sẵn. Streaming NOT TESTED vì chỉ yêu cầu khởi chạy.
