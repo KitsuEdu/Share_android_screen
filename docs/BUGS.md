@@ -3,6 +3,7 @@
 ## Task 14E.1 · 1.1.0-alpha.7
 
 - Lần đầu helper WPF không vào được chế độ quản trị do StartupUri nhận null. Đã tách entry point helper khỏi WPF. Lần thử mới đã ghi và reload thành công.
+- Lần phát đầu sau khi mở lại từng dùng 1920 × 1200 dù profile lưu 2304 × 1440. Đã tải profile tại sự kiện xác thực, trước One-click. Thử lại xác nhận DXGI và Android dùng đúng 2304 × 1440.
 
 ## Task 14E — Kiểm thử heap bị ảnh hưởng bởi các test chạy song song
 

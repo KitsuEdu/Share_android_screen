@@ -15,7 +15,7 @@ XML gốc SHA-256 `20A94A8D02738D0E70581B4BEC1D263D9B85F5EBBA7AD9BF868214893B185
 
 ## Trình chiếu và hiệu năng
 
-Tab S9 FE dùng client đã cài. Cả hai lượt đã xác thực USB, đổi độ phân giải Windows thực tế, capture DXGI ở đúng kích thước, mã hóa NVIDIA H.264 phần cứng và có tín hiệu Android đã render frame. Không cần cập nhật Android để trình chiếu với hai mode này. Client đang cài không gửi danh sách cặp kích thước/FPS phần cứng của giao thức mới. Chưa xác nhận màn đề xuất Cân bằng/Sắc nét/Tiết kiệm trên tablet này. Hai lượt chọn trực tiếp từ danh sách mode Windows.
+Tab S9 FE dùng client đã cài `1.0.0-rc1` (versionCode 12). Cả hai lượt đã xác thực USB, đổi độ phân giải Windows thực tế, capture DXGI ở đúng kích thước, mã hóa NVIDIA H.264 phần cứng và có tín hiệu Android đã render frame. Không cần cập nhật Android để trình chiếu với hai mode này. Đã thử nút **Đề xuất lại cấu hình**. Client đang cài không gửi danh sách cặp kích thước/FPS của giao thức mới, nên app báo thiếu dữ liệu. Chưa có cấu hình ký Release cùng chứng chỉ trên PC. Hai lượt chọn trực tiếp từ danh sách mode Windows.
 
 | Mode | Probe encoder synthetic trung bình | Tín hiệu khung đầu tiên từ Android |
 | --- | --- | --- |
@@ -31,12 +31,14 @@ Probe synthetic xác minh encoder và kích thước, không đo FPS trình chi�
 | T01–T04 | LIVE PASS · Windows công bố cả bốn mode, strict CCD trả 0 |
 | T05 | LIVE PASS · Bốn mode hiện trong dropdown WiredScreen |
 | T06–T08 | LIVE PASS · DXGI, NVIDIA H.264 và Android first-frame ACK ở hai mode |
-| T09 | NOT TESTED · Chưa nghiệm thu sau khi mở lại |
-| T10 | AUTOMATED PASS · Thêm lặp giữ XML nguyên byte |
+| T09 | LIVE PASS · Bản cuối mở lại, One-click lấy đúng 2304 × 1440 trước khi phát |
+| T10 | LIVE PASS + AUTOMATED PASS · Chạy nút thiết lập lại giữ nguyên SHA-256 và không hiện UAC hay restart |
 | T11 | NOT TESTED · Direct Touch và căn con trỏ |
-| T12 | NOT TESTED · Đã thực hiện hai lượt live, chưa đủ năm |
+| T12 | LIVE PASS · Năm lượt Start/Stop qua các bản Alpha 7 trong đợt kiểm tra. Hai lượt cuối trên đúng bản bàn giao |
 | T13–T14 | LIVE PASS · UGREEN, Mi và LG giữ topology vật lý trong giao dịch |
 | T15 | LIVE PASS · Nút Thiết lập ngay ghi XML và reload thành công |
 | T16 | LIVE PASS một phần · Lỗi khởi động helper lần đầu không ghi XML, đã sửa và thử lại. Chưa thử bấm No trên UAC |
 | T17 | AUTOMATED PASS · Chèn lỗi strict CCD trong môi trường cô lập, XML gốc được phục hồi và yêu cầu restart lần hai |
 | T18 | LIVE PASS một phần · Probe RTX 4060 ở hai mode. Chưa đo FPS ổn định có tải chuyển động |
+
+Windows Release 0 cảnh báo, 0 lỗi. Toàn bộ 152/152 test đạt, 0 skip trên bản bàn giao. Android clean assembleDebug thành công, Debug và Release mỗi cấu hình 6/6 unit test đạt. Bản đang mở dùng mã nguồn `7898983`. Task 14E vẫn còn các hạng mục nghiệm thu và client Android mới.
