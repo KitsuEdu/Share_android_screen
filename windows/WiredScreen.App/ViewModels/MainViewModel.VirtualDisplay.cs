@@ -443,11 +443,12 @@ public sealed partial class MainViewModel
                     _virtualBackend.BeginMttSession(binding, stop);
                     int width = requested.Width > 0 ? requested.Width : Math.Max(tablet?.ScreenWidth ?? 0, tablet?.ScreenHeight ?? 0);
                     int height = requested.Height > 0 ? requested.Height : Math.Min(tablet?.ScreenWidth ?? 0, tablet?.ScreenHeight ?? 0);
-                    if (width > 0 && height > 0 && (capabilities is null ||
-                        width <= capabilities.MaxSupportedWidth && height <= capabilities.MaxSupportedHeight))
+                    if (width > 0 && height > 0)
                     {
                         string mode = _virtualBackend.SelectMttSessionMode(binding, width, height,
-                            preferredRefresh > 0 ? preferredRefresh : limitFps == 60 ? 60 : 0, requested.Width == 0);
+                            preferredRefresh > 0 ? preferredRefresh : limitFps == 60 ? 60 : 0, requested.Width == 0,
+                            Math.Min(3840, capabilities?.MaxSupportedWidth is > 0 ? capabilities.MaxSupportedWidth : 3840),
+                            Math.Min(2160, capabilities?.MaxSupportedHeight is > 0 ? capabilities.MaxSupportedHeight : 2160));
                         AppendLog($"[Chế độ màn hình ảo] {mode}");
                         RunOnUi(() => { VirtualDetails = mode; _virtualModeNote = mode; });
                     }

@@ -8,7 +8,7 @@ public sealed partial class WindowsDisplayConfigurationBackend
 {
     private VirtualSession? _virtualSession;
 
-    public string SelectMttSessionMode(VirtualDisplayBinding binding, int width, int height, int hz, bool automatic)
+    public string SelectMttSessionMode(VirtualDisplayBinding binding, int width, int height, int hz, bool automatic, int maximumWidth = 3840, int maximumHeight = 2160)
     {
         lock (VirtualOperationLock)
         {
@@ -17,14 +17,16 @@ public sealed partial class WindowsDisplayConfigurationBackend
             var (target, current, index) = ReadActiveOwnedTarget(binding);
             if (!SameTopology(current, session.Active)) throw new InvalidOperationException("Topology vừa thay đổi.");
             var d = target.Display;
-            var candidates = d.SupportedModes.Where(m => m.Width == width && m.Height == height ||
-                automatic && width > 0 && height > 0 && (long)m.Width * height == (long)m.Height * width)
-                .OrderByDescending(m => m.Width == width && m.Height == height)
-                .ThenBy(m => Math.Abs(m.Width - width))
-                .ThenBy(m => Math.Abs(m.RefreshRateHz - (hz > 0 ? hz : d.RefreshRateHz)));
-            var mode = candidates.FirstOrDefault();
-            string fallback = mode is null ? $" · Windows chưa công bố mode {(automatic ? "cùng tỷ lệ tablet" : "đã chọn")}. Giữ độ phân giải hiện tại." : "";
-            mode ??= d.SupportedModes.FirstOrDefault(m => m.Width == d.Width && m.Height == d.Height && m.RefreshRateHz == hz);
+            var mode = VirtualDisplayModeSelector.Select(d.SupportedModes, width, height,
+                hz > 0 ? hz : d.RefreshRateHz, automatic, maximumWidth, maximumHeight);
+            string fallback = mode is null
+                ? " · Giữ độ phân giải hiện tại vì Windows chưa công bố mode phù hợp giới hạn phiên."
+                : mode.Width == width && mode.Height == height ? ""
+                : (long)mode.Width * height == (long)mode.Height * width
+                    ? " · Mode cùng tỷ lệ do Windows công bố."
+                    : " · Mode tương thích có độ chi tiết cao hơn. Video giữ tỷ lệ nguồn.";
+            mode ??= VirtualDisplayModeSelector.Select(d.SupportedModes, d.Width, d.Height,
+                hz > 0 ? hz : d.RefreshRateHz, false, maximumWidth, maximumHeight);
             if (mode is null) return $"Windows: {d.Width} × {d.Height} · {d.RefreshRateHz:0.##} Hz" + fallback;
             if (mode.Width != d.Width || mode.Height != d.Height || mode.RefreshRateHz != d.RefreshRateHz)
             {
@@ -53,7 +55,7 @@ public sealed partial class WindowsDisplayConfigurationBackend
                 _virtualSession = session with { Active = actual };
             }
             return $"Windows: {mode.Width} × {mode.Height} · {mode.RefreshRateHz:0.##} Hz" +
-                (fallback.Length > 0 ? fallback : mode.Width != width || mode.Height != height ? " · Mode cùng tỷ lệ do Windows công bố." : ".");
+                (fallback.Length > 0 ? fallback : ".");
         }
     }
     private sealed record VirtualSession(VirtualDisplayBinding Binding, CcdState Before, CcdState Active,
