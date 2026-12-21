@@ -343,14 +343,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 TabletResolutionText = $"{remoteInfo.ScreenWidth} x {remoteInfo.ScreenHeight} @ {remoteInfo.RefreshRateHz:0.#} Hz ({remoteInfo.DensityDpi} dpi)";
                 var serial = SelectedDevice?.Serial;
                 if (!_transport.IsAuthenticatedDevice(serial) || !ReferenceEquals(_transport.RemoteDeviceInfo, remoteInfo)) return;
-                string key = DeviceProfileStore.BuildDeviceProfileId(SelectedDevice!.Model, serial);
-                if (_activeTabletKey != key && !_streamingCoordinator.IsStreaming)
-                {
-                    RestoreUserSettingsIntoUi(key);
-                    RestorePreferredTabletDisplayMethod();
-                    LoadOrCreateTabletProfileForDevice(remoteInfo.DeviceName, serial,
-                        remoteInfo.NativeWidth ?? remoteInfo.ScreenWidth, remoteInfo.NativeHeight ?? remoteInfo.ScreenHeight, remoteInfo.RefreshRateHz);
-                }
+                RestoreAuthenticatedTabletSettings();
                 RefreshImageQualityDiagnosticsText();
             });
         };
@@ -1485,6 +1478,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
 
     private async Task StartStreamingAsync()
     {
+        RestoreAuthenticatedTabletSettings();
         if (_isShuttingDown || SelectedDisplaySource is null || !SelectedDisplaySource.IsAvailable || !_transport.IsClientAuthenticated)
         {
             string? reason = SelectedDisplaySource is { IsAvailable: false } src
@@ -1979,6 +1973,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
 
         if (state == ConnectionState.Connected)
         {
+            RestoreAuthenticatedTabletSettings();
             _displayLifecycle.HandleUsbReconnected();
             GraceCountdownSeconds = 0;
             UsbTransportStatusText = $"Đã kết nối bảo mật (127.0.0.1:{_transport.BoundLoopbackPort} | Reconnect: {_transport.ReconnectCount})";
@@ -2313,6 +2308,22 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
         }
 
         RefreshCommandStates();
+    }
+
+    private void RestoreAuthenticatedTabletSettings()
+    {
+        if (_streamingCoordinator.IsStreaming || SelectedDevice is not { } device ||
+            !_transport.IsAuthenticatedDevice(device.Serial))
+            return;
+        string key = DeviceProfileStore.BuildDeviceProfileId(device.Model, device.Serial);
+        if (_activeTabletKey == key) return;
+
+        RestoreUserSettingsIntoUi(key);
+        RestorePreferredTabletDisplayMethod();
+        var tablet = _transport.RemoteDeviceInfo;
+        LoadOrCreateTabletProfileForDevice(device.Model, device.Serial,
+            tablet?.NativeWidth ?? tablet?.ScreenWidth ?? device.Width ?? 0,
+            tablet?.NativeHeight ?? tablet?.ScreenHeight ?? device.Height ?? 0, tablet?.RefreshRateHz ?? 0);
     }
 
     private void LoadOrCreateTabletProfileForDevice(string model, string? serial, int width, int height, double refreshHz)
