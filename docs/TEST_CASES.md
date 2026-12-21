@@ -1,5 +1,15 @@
 # Kịch bản và Kết quả Kiểm thử Thực tế (TEST_CASES)
 
+## Task 14B — TwinDesk Quit và phát độc lập
+
+| Kiểm tra | Kết quả |
+|---|---|
+| Quit từ khay hệ thống | **PASS** — 12 tiến trình ứng dụng/helper xuống 0. MttVDD vẫn OK, màn hình ảo còn trong CCD và DXGI. |
+| Phát bằng RC2 sau Quit | **PASS** — Phiên phát mới có xác nhận khung hình Android. Người dùng xác nhận cảm ứng và con trỏ. Qua 5 phút theo dõi không ghi nhận lỗi dừng phát. |
+| Frame drops trong phiên | Host hiển thị `7.580` khung bỏ trước encode tích lũy ở mẫu cuối. Bộ đếm drop phía Android là `0` trong các mẫu UI. |
+| Bật/tắt CCD và mode custom | **NOT TESTED** — Chỉ quan sát topology. Bốn mode mục tiêu không có trong danh sách mode hiện tại. |
+| GPU Encode riêng | **NOT MEASURED** — Driver GPU công bố engine `Video Codec` chung. |
+
 ## Kiểm tra bản build cục bộ `v1.0.0-rc2` (`723612c`)
 
 | Kiểm tra | Kết quả |

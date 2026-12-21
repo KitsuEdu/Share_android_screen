@@ -1,5 +1,11 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
+## Task 14B — Kiểm chứng trình chiếu khi TwinDesk đã thoát
+
+- **PASS trên máy Windows 11 AMD và Galaxy Tab S9 FE.** Sau khi người dùng chọn `Quit TwinDesk`, số tiến trình ứng dụng/helper về 0. Thiết bị MttVDD `25.7.23` (INF `11.30.4.434`) vẫn ở trạng thái OK và output vẫn xuất hiện trong CCD và DXGI. Topology vật lý và màn hình chính giữ nguyên trước và sau phép thử.
+- Người dùng bắt đầu phiên phát mới trên bản RC2 `723612c`. Host thu hình từ DXGI, Android xác nhận hiển thị khung hình và người dùng xác nhận cảm ứng cùng con trỏ hoạt động. Qua 28 mẫu trong 5 phút, tiến trình TwinDesk vẫn bằng 0, kết nối loopback USB tồn tại trong mỗi mẫu và không có lần dừng phát mới trong log. CPU trung bình `1,81%`, RAM trung bình `352 MiB`, GPU 3D trung bình `3,61%`. AMD công bố engine `Video Codec` chung, trung bình `16,46%`; GPU Encode riêng **NOT MEASURED**.
+- **NOT TESTED** — Bật/tắt đường CCD, các mode riêng theo kích thước tablet, cài độc lập trên máy sạch và nghiệm thu NVIDIA/Tab A9. RC2 được giữ để chạy thử, không rebuild hoặc chạy lại unit test trong phiên này.
+
 ## Build cục bộ `v1.0.0-rc2` — 2026-12-21
 
 - Build lại Windows Release từ commit mã nguồn `723612c` trên máy AMD. `WiredScreen.App.exe` trong `windows/WiredScreen.App/bin/Release/net8.0-windows/` có `ProductVersion` khớp phiên bản `1.0.0-rc2` và commit. Build có 0 cảnh báo, 0 lỗi và 129/129 kiểm thử đạt.

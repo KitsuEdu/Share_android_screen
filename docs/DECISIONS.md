@@ -1,5 +1,9 @@
 # Nhật ký Quyết định Kiến trúc Kỹ thuật (DECISIONS / ADR)
 
+## Đề xuất Task 14C — Vòng đời đường hiển thị cho một màn hình đã được cấp riêng
+
+Dùng MttVDD `25.7.23` đã có làm mốc kiểm chứng CCD. Nếu được phê duyệt thử thay đổi topology, chỉ quản lý đường hiển thị mà người dùng cấp riêng cho WiredScreen. Xác minh danh tính target, dùng `SDC_VALIDATE` trước khi áp dụng tạm thời, kiểm tra các đường vật lý và hoàn tác phần thay đổi thuộc phiên. Khi target biến mất, quyền truy cập bị từ chối hoặc mode chưa có, báo trạng thái và dừng thao tác. Chưa phê duyệt thay driver, dùng kênh điều khiển của driver hoặc phân phối gói.
+
 ## Build cục bộ `v1.0.0-rc2`
 
 Build lại Windows Release vào thư mục `bin/Release/net8.0-windows` của ứng dụng để cập nhật đúng tệp người dùng đang mở. Truyền `SourceRevisionId` để có thể đối chiếu phiên bản EXE với commit nguồn. Dùng cấu hình Debug cho bước kiểm tra Android cục bộ.

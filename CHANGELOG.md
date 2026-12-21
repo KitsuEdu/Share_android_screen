@@ -1,5 +1,9 @@
 # CHANGELOG — WiredScreen
 
+## [1.0.0-rc2] — Kiểm chứng Task 14B
+
+- Xác minh RC2 phát hình qua USB trong 5 phút với MttVDD `25.7.23` sau khi TwinDesk và các helper đã thoát. Galaxy Tab S9 FE nhận hình, cảm ứng và con trỏ hoạt động.
+
 ## [1.0.0-rc2] — Xác minh build cục bộ ngày 2026-12-21
 
 - Build lại Windows Release từ `723612c` và đối chiếu metadata EXE với commit nguồn. Windows đạt 129/129 kiểm thử. Android `assembleDebug` thành công và đạt 6/6 kiểm thử.
