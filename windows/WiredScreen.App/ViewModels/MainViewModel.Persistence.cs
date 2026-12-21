@@ -201,14 +201,12 @@ public sealed partial class MainViewModel
             OnPropertyChanged(nameof(SelectedDisplayPosition));
 
             // Tablet-scoped image preferences
-            _suppressProfileManualFlag = true;
-            try
-            {
-                _selectedProfile = Profiles.FirstOrDefault(p => string.Equals(p.Id, t.ProfileId, StringComparison.OrdinalIgnoreCase)) ?? Profiles[2];
-                OnPropertyChanged(nameof(SelectedProfile));
-            }
-            finally { _suppressProfileManualFlag = false; }
+            _selectedProfile = Profiles.FirstOrDefault(p => string.Equals(p.Id, t.ProfileId, StringComparison.OrdinalIgnoreCase)) ?? Profiles[2];
+            OnPropertyChanged(nameof(SelectedProfile));
 
+            if (t.ResolutionMode == ResolutionSelectionMode.Custom && t.CustomWidth > 0 && t.CustomHeight > 0 &&
+                !ResolutionOptions.Any(r => r.Mode == t.ResolutionMode && r.Width == t.CustomWidth && r.Height == t.CustomHeight))
+                ResolutionOptions.Add(new($"{t.CustomWidth} × {t.CustomHeight}", t.CustomWidth, t.CustomHeight, t.ResolutionMode));
             _selectedResolution = ResolutionOptions.FirstOrDefault(r =>
                 r.Mode == t.ResolutionMode && (t.ResolutionMode != ResolutionSelectionMode.Custom || (r.Width == t.CustomWidth && r.Height == t.CustomHeight)))
                 ?? ResolutionOptions[0];
@@ -310,20 +308,8 @@ public sealed partial class MainViewModel
             mutate(prefs);
             if (!string.IsNullOrWhiteSpace(key))
             {
-                // Keep DefaultTablet in sync for pre-connection UI preview if user hasn't switched devices yet.
-                s.DefaultTablet.ProfileId = prefs.ProfileId;
-                s.DefaultTablet.ResolutionMode = prefs.ResolutionMode;
-                s.DefaultTablet.CustomWidth = prefs.CustomWidth;
-                s.DefaultTablet.CustomHeight = prefs.CustomHeight;
-                s.DefaultTablet.Fps = prefs.Fps;
-                s.DefaultTablet.BitrateBps = prefs.BitrateBps;
-                s.DefaultTablet.QualityPreset = prefs.QualityPreset;
-                s.DefaultTablet.ScalingAlgorithm = prefs.ScalingAlgorithm;
-                s.DefaultTablet.SharpeningEnabled = prefs.SharpeningEnabled;
-                s.DefaultTablet.SharpnessLevel = prefs.SharpnessLevel;
-                s.DefaultTablet.AdaptiveFps = prefs.AdaptiveFps;
-                s.DefaultTablet.CursorMode = prefs.CursorMode;
-                s.DefaultTablet.PreferredInputMode = prefs.PreferredInputMode;
+                prefs.SetupCompleted = true;
+                prefs.ManualOverride = true;
             }
         });
     }

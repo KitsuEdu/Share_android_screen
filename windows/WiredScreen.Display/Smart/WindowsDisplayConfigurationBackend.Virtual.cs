@@ -16,7 +16,8 @@ public sealed record VirtualDisplayTarget(ManagedDisplayInfo Display, VirtualDis
     public override string ToString() => Label;
 }
 
-public sealed record VirtualDisplayDiscovery(string Status, IReadOnlyList<VirtualDisplayTarget> Targets);
+public sealed record VirtualDisplayDiscovery(string Status, IReadOnlyList<VirtualDisplayTarget> Targets,
+    bool DriverPresent = false, uint ProblemCode = 0);
 public sealed record CcdPathReport(string Name, uint Source, uint Target, bool Primary, uint Width, uint Height,
     int X, int Y, uint RefreshNumerator, uint RefreshDenominator, uint Rotation, bool Cloned, bool TargetAvailable);
 public sealed record VirtualCcdCheck(string Scenario, int? Win32Result, string Detail,
@@ -32,7 +33,7 @@ public sealed partial class WindowsDisplayConfigurationBackend
         if (!pnp.IsPresent)
             return new("Chưa phát hiện driver", []);
         if (pnp.HasProblem)
-            return new($"Driver chưa hoạt động ({pnp.ProblemCode})", []);
+            return new($"Driver chưa hoạt động ({pnp.ProblemCode})", [], true, pnp.ProblemCode);
 
         var active = ReadVirtualCcd(QDC_ONLY_ACTIVE_PATHS);
         var targets = QueryAllDisplays()
@@ -54,7 +55,7 @@ public sealed partial class WindowsDisplayConfigurationBackend
                     d.ConnectorInstance, d.EdidManufacturerId, d.EdidProductCodeId),
                 clone, output);
         }).ToArray();
-        return new(found.Length == 0 ? "Driver đang chạy · Windows chưa công bố target" : "Sẵn sàng", found);
+        return new(found.Length == 0 ? "Driver đang chạy · Windows chưa công bố target" : "Sẵn sàng", found, true);
     }
 
     public static VirtualDisplayTarget? ResolveMttBinding(VirtualDisplayBinding binding, IEnumerable<VirtualDisplayTarget> candidates)

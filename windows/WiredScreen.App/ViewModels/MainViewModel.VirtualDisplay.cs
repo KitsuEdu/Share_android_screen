@@ -58,7 +58,12 @@ public sealed partial class MainViewModel
                 return;
             }
             _experimentalMethod = value;
-            _userSettings.Update(s => s.DisplayMethod = value.Method);
+            _userSettings.Update(s =>
+            {
+                s.DisplayMethod = value.Method;
+                if (_activeTabletKey is { } key && _transport.IsAuthenticatedDevice(SelectedDevice?.Serial))
+                    _userSettings.GetOrCreateTabletPreferences(key).PreferredDisplayMethod = value.Method;
+            });
             if (value.Method != DisplayMethod.DummyPlugExtend && IsAutoManageDisplayEnabled)
                 IsAutoManageDisplayEnabled = false;
             OnPropertyChanged();
@@ -209,8 +214,14 @@ public sealed partial class MainViewModel
             _virtualVerified = verified;
             CanAutoManageVirtual = owned is not null && !conflict && (verified || owned.HasDxgiOutput);
             OnPropertyChanged(nameof(AutoManageVirtual));
-            VirtualStatus = owned is null ? binding is null ? discovery.Status : "Cần liên kết lại" :
-                owned.Display.ConnectionState == DisplayConnectionState.Active ? "Đã liên kết · Đang hoạt động" : "Đã liên kết · Chưa kích hoạt";
+            var tablet = _transport.IsClientAuthenticated ? _transport.RemoteDeviceInfo : null;
+            var state = VirtualDisplayDriverService.Classify(discovery.DriverPresent, discovery.ProblemCode,
+                candidates.Length > 0, conflict, (owned ?? VirtualCandidate)?.Display.SupportedModes ?? [],
+                tablet?.NativeWidth ?? tablet?.ScreenWidth ?? 0, tablet?.NativeHeight ?? tablet?.ScreenHeight ?? 0);
+            VirtualStatus = VirtualDisplayDriverService.Describe(state);
+            if (state == VirtualDisplayDriverState.InstalledReady && owned is not null)
+                VirtualStatus += owned.Display.ConnectionState == DisplayConnectionState.Active
+                    ? " · Đã liên kết và đang hoạt động" : " · Đã liên kết, đầu ra đang tắt";
             VirtualManageHint = conflict ? "TwinDesk đang chạy. Thoát TwinDesk để cho phép tự quản lý." :
                 owned is null ? "Liên kết màn hình ảo dành riêng cho WiredScreen để bật tự quản lý." :
                 verified ? "" : owned.HasDxgiOutput ? "Bật công tắc để xác nhận phép thử bật/tắt một lần." :

@@ -128,7 +128,12 @@ public sealed record PeerDeviceInfoPayload(
     int ScreenWidth,
     int ScreenHeight,
     int DensityDpi,
-    double RefreshRateHz);
+    double RefreshRateHz,
+    int? NativeWidth = null,
+    int? NativeHeight = null,
+    IReadOnlyList<double>? SupportedRefreshRates = null);
+
+public sealed record DecoderVideoMode(int Width, int Height, int Fps);
 
 public sealed record PeerCapabilitiesPayload(
     string Role,
@@ -137,7 +142,8 @@ public sealed record PeerCapabilitiesPayload(
     bool SupportsLowLatency,
     int MaxSupportedWidth,
     int MaxSupportedHeight,
-    int MaxSupportedFps);
+    int MaxSupportedFps,
+    IReadOnlyList<DecoderVideoMode>? H264HardwareModes = null);
 
 public sealed record TestResultPayload(
     uint CorrelatedMessageId,

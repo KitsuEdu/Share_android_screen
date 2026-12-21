@@ -16,6 +16,9 @@ import android.view.WindowManager
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+data class DecoderVideoMode(val width: Int, val height: Int, val fps: Int)
 
 data class CodecCapabilitySummary(
     val decoderNames: List<String>,
@@ -26,7 +29,8 @@ data class CodecCapabilitySummary(
     val supportsTarget1340x800At60: Boolean,
     val maxSupportedWidth: Int,
     val maxSupportedHeight: Int,
-    val maxSupportedFps: Int
+    val maxSupportedFps: Int,
+    val hardwareModes: List<DecoderVideoMode>
 )
 
 data class DeviceDiagnosticsSnapshot(
@@ -45,7 +49,10 @@ data class DeviceDiagnosticsSnapshot(
     val isUsbCharging: Boolean,
     val batteryTempCelsius: Float,
     val supportsUsbAccessoryFeature: Boolean,
-    val codecSummary: CodecCapabilitySummary
+    val codecSummary: CodecCapabilitySummary,
+    val nativeWidth: Int,
+    val nativeHeight: Int,
+    val supportedRefreshRates: List<Float>
 )
 
 object DeviceDiagnosticsCollector {
@@ -82,7 +89,11 @@ object DeviceDiagnosticsCollector {
         val tempC = tempTenths / 10.0f
 
         val hasUsbAccessory = context.packageManager.hasSystemFeature(PackageManager.FEATURE_USB_ACCESSORY)
-        val codecSummary = queryH264Decoders()
+        val modes = display.supportedModes
+        val native = modes.maxByOrNull { it.physicalWidth.toLong() * it.physicalHeight } ?: display.mode
+        val nativeWidth = max(native.physicalWidth, native.physicalHeight)
+        val nativeHeight = min(native.physicalWidth, native.physicalHeight)
+        val codecSummary = queryH264Decoders(nativeWidth, nativeHeight)
 
         return DeviceDiagnosticsSnapshot(
             manufacturer = Build.MANUFACTURER.orEmpty(),
@@ -100,11 +111,14 @@ object DeviceDiagnosticsCollector {
             isUsbCharging = isUsbPlugged,
             batteryTempCelsius = tempC,
             supportsUsbAccessoryFeature = hasUsbAccessory,
-            codecSummary = codecSummary
+            codecSummary = codecSummary,
+            nativeWidth = nativeWidth,
+            nativeHeight = nativeHeight,
+            supportedRefreshRates = modes.map { it.refreshRate }.distinct().sorted()
         )
     }
 
-    private fun queryH264Decoders(): CodecCapabilitySummary {
+    private fun queryH264Decoders(nativeWidth: Int, nativeHeight: Int): CodecCapabilitySummary {
         val codecList = MediaCodecList(MediaCodecList.ALL_CODECS)
         val allH264Decoders = mutableListOf<String>()
         val hwDecoders = mutableListOf<String>()
@@ -114,6 +128,11 @@ object DeviceDiagnosticsCollector {
         var maxW = 1920
         var maxH = 1080
         var maxFps = 60
+        val hardwareModes = linkedSetOf<DecoderVideoMode>()
+        val balancedScale = min(1.0, sqrt(2_304_000.0 / (nativeWidth.toDouble() * nativeHeight)))
+        val candidateSizes = listOf(1.0, balancedScale, 0.75, 0.5).map { scale ->
+            (nativeWidth * scale / 2).toInt() * 2 to (nativeHeight * scale / 2).toInt() * 2
+        }.distinct().filter { (width, height) -> width >= 2 && height >= 2 }
 
         for (info in codecList.codecInfos) {
             if (info.isEncoder) continue
@@ -135,6 +154,15 @@ object DeviceDiagnosticsCollector {
                 }
                 val vCaps = caps.videoCapabilities
                 if (vCaps != null) {
+                    if (isHw) {
+                        for ((width, height) in candidateSizes) {
+                            for (fps in listOf(15, 30, 60)) {
+                                if (vCaps.areSizeAndRateSupported(width, height, fps.toDouble())) {
+                                    hardwareModes += DecoderVideoMode(width, height, fps)
+                                }
+                            }
+                        }
+                    }
                     maxW = max(maxW, vCaps.supportedWidths.upper)
                     maxH = max(maxH, vCaps.supportedHeights.upper)
                     maxFps = max(maxFps, vCaps.supportedFrameRates.upper)
@@ -160,7 +188,8 @@ object DeviceDiagnosticsCollector {
             supportsTarget1340x800At60 = supports1340x800x60,
             maxSupportedWidth = maxW,
             maxSupportedHeight = maxH,
-            maxSupportedFps = maxFps
+            maxSupportedFps = maxFps,
+            hardwareModes = hardwareModes.toList()
         )
     }
 

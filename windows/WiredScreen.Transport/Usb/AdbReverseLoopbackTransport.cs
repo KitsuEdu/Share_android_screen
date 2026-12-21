@@ -62,6 +62,9 @@ public sealed class AdbReverseLoopbackTransport : ITransport
     public PeerDeviceInfoPayload? RemoteDeviceInfo { get; private set; }
     public PeerCapabilitiesPayload? RemoteCapabilities { get; private set; }
 
+    public bool IsAuthenticatedDevice(string? serial) => IsClientAuthenticated &&
+        !string.IsNullOrEmpty(serial) && string.Equals(serial, _activeDeviceSerial, StringComparison.Ordinal);
+
     public event EventHandler<string>? LogEmitted;
     public event EventHandler<ConnectionState>? StateChanged;
     public event EventHandler<double>? PingUpdated;
@@ -220,6 +223,8 @@ public sealed class AdbReverseLoopbackTransport : ITransport
         _activeClient = client;
         _activeStream = client.GetStream();
         IsClientAuthenticated = false;
+        RemoteDeviceInfo = null;
+        RemoteCapabilities = null;
 
         using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         handshakeCts.CancelAfter(TimeSpan.FromSeconds(6));

@@ -592,6 +592,9 @@ class UsbLoopbackClient(
                 .put("screenHeight", snapshot.landscapeHeightPx)
                 .put("densityDpi", snapshot.densityDpi)
                 .put("refreshRateHz", snapshot.refreshRateHz.toDouble())
+                .put("nativeWidth", snapshot.nativeWidth)
+                .put("nativeHeight", snapshot.nativeHeight)
+                .put("supportedRefreshRates", org.json.JSONArray(snapshot.supportedRefreshRates))
 
             val caps = snapshot.codecSummary
             val capsJson = JSONObject()
@@ -602,6 +605,9 @@ class UsbLoopbackClient(
                 .put("maxSupportedWidth", caps.maxSupportedWidth)
                 .put("maxSupportedHeight", caps.maxSupportedHeight)
                 .put("maxSupportedFps", caps.maxSupportedFps)
+                .put("h264HardwareModes", org.json.JSONArray(caps.hardwareModes.map {
+                    JSONObject().put("width", it.width).put("height", it.height).put("fps", it.fps)
+                }))
 
             synchronized(writeLock) {
                 WireProtocol.writeJsonFrame(output, WireMessageType.DEVICE_INFO, nextId(), devInfoJson)

@@ -1,5 +1,9 @@
 # Kịch bản và Kết quả Kiểm thử Thực tế (TEST_CASES)
 
+## Task 14E — 1.1.0-alpha.6
+
+- Xem [ma trận T01–T30](TASK_14E_VALIDATION.md). Kiểm tra driver, CCD và tablet qua ADB trên PC nhà. Đường cài driver và triển khai APK mới lên tablet còn BLOCKED.
+
 ## Task 14D.2 — 1.1.0-alpha.5
 
 - LIVE PASS cho PnP/CCD, binding, topology vật lý và native 1:1. Windows 137/137, Android 6/6, không skip. Xem [kết quả Task 14D.2](VIRTUAL_DISPLAY_ALPHA5_TESTS.md).

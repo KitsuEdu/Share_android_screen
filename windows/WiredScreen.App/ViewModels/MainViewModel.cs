@@ -122,7 +122,6 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
     private bool _isTabletInputAllowed;
     private bool _isInputDiagnosticsEnabled;
     private bool _suppressInputControlFeedback;
-    private bool _userManuallySelectedProfile;
     private int _isStartingSession;
     private volatile bool _isUiWindowHidden;
 
@@ -134,9 +133,6 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             RunOnUi(RefreshImageQualityDiagnosticsText);
         }
     }
-    private bool _suppressProfileManualFlag;
-    private bool _userManuallySelectedBitrate;
-    private bool _suppressBitrateManualFlag;
     private string? _activeStreamingDeviceName;
     private StreamStatsPayload? _lastClientStats;
     private HostStreamStatistics? _lastHostStats;
@@ -345,8 +341,16 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             {
                 TabletNameText = $"{remoteInfo.Manufacturer} {remoteInfo.DeviceName}".Trim();
                 TabletResolutionText = $"{remoteInfo.ScreenWidth} x {remoteInfo.ScreenHeight} @ {remoteInfo.RefreshRateHz:0.#} Hz ({remoteInfo.DensityDpi} dpi)";
-                AutoSelectRecommendedProfileIfNotManual(remoteInfo.DeviceName, remoteInfo.ScreenWidth, remoteInfo.ScreenHeight);
-                LoadOrCreateTabletProfileForDevice(remoteInfo.DeviceName, SelectedDevice?.Serial, remoteInfo.ScreenWidth, remoteInfo.ScreenHeight, remoteInfo.RefreshRateHz);
+                var serial = SelectedDevice?.Serial;
+                if (!_transport.IsAuthenticatedDevice(serial) || !ReferenceEquals(_transport.RemoteDeviceInfo, remoteInfo)) return;
+                string key = DeviceProfileStore.BuildDeviceProfileId(SelectedDevice!.Model, serial);
+                if (_activeTabletKey != key && !_streamingCoordinator.IsStreaming)
+                {
+                    RestoreUserSettingsIntoUi(key);
+                    RestorePreferredTabletDisplayMethod();
+                    LoadOrCreateTabletProfileForDevice(remoteInfo.DeviceName, serial,
+                        remoteInfo.NativeWidth ?? remoteInfo.ScreenWidth, remoteInfo.NativeHeight ?? remoteInfo.ScreenHeight, remoteInfo.RefreshRateHz);
+                }
                 RefreshImageQualityDiagnosticsText();
             });
         };
@@ -356,6 +360,8 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             {
                 UsbTransportStatusText = $"127.0.0.1:{_transport.BoundLoopbackPort} (Đã xác thực | Android HW H.264: {(remoteCaps.SupportsHardwareH264 ? "Có" : "Không")} | Max {remoteCaps.MaxSupportedWidth}x{remoteCaps.MaxSupportedHeight})";
                 RefreshImageQualityDiagnosticsText();
+                if (ReferenceEquals(_transport.RemoteCapabilities, remoteCaps))
+                    RefreshTabletPresets(offerSetup: true);
             });
         };
         _transport.ClientStatsReceived += (_, cStats) =>
@@ -607,6 +613,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             if (!Equals(_selectedDevice, value))
             {
                 _selectedDevice = value;
+                if (!_streamingCoordinator.IsStreaming && value is not null && _activeTabletKey is not null &&
+                    _activeTabletKey != DeviceProfileStore.BuildDeviceProfileId(value.Model, value.Serial))
+                    RestoreUserSettingsIntoUi();
                 OnPropertyChanged();
                 UpdateSelectedDeviceSummary();
                 RefreshCommandStates();
@@ -624,56 +633,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             if (!Equals(_selectedProfile, value))
             {
                 _selectedProfile = value;
-                if (!_suppressProfileManualFlag)
-                {
-                    _userManuallySelectedProfile = true;
-                }
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(ProfileSummaryText));
                 SaveActiveTabletPrefs(t => t.ProfileId = value.Id);
                 AppendLog($"Đã chọn cấu hình: {value.DisplayName}");
                 NotifyTrayStateChanged();
-            }
-        }
-    }
-
-    private void AutoSelectRecommendedProfileIfNotManual(string? modelOrName, int? width, int? height)
-    {
-        StreamProfile recommended = StreamProfile.RecommendForDevice(modelOrName, width, height);
-
-        if (!_userManuallySelectedProfile)
-        {
-            StreamProfile? match = Profiles.FirstOrDefault(p => string.Equals(p.Id, recommended.Id, StringComparison.OrdinalIgnoreCase));
-            if (match is not null && !Equals(_selectedProfile, match))
-            {
-                _suppressProfileManualFlag = true;
-                try
-                {
-                    SelectedProfile = match;
-                    AppendLog($"Tự động đề xuất profile phù hợp với thiết bị '{modelOrName}': {match.DisplayName} (không thay đổi độ phân giải màn hình Windows).");
-                }
-                finally
-                {
-                    _suppressProfileManualFlag = false;
-                }
-            }
-        }
-
-        if (!_userManuallySelectedBitrate && recommended.InitialBitrateBps > 0)
-        {
-            BitrateOption? brMatch = BitrateOptions.FirstOrDefault(b => b.BitrateBps == recommended.InitialBitrateBps);
-            if (brMatch is not null && !Equals(_selectedBitrate, brMatch))
-            {
-                _suppressBitrateManualFlag = true;
-                try
-                {
-                    SelectedBitrate = brMatch;
-                    AppendLog($"Tự động đề xuất Bitrate tối ưu cho '{modelOrName}': {brMatch.DisplayName}.");
-                }
-                finally
-                {
-                    _suppressBitrateManualFlag = false;
-                }
             }
         }
     }
@@ -753,10 +717,6 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             if (!Equals(_selectedBitrate, value) && value is not null)
             {
                 _selectedBitrate = value;
-                if (!_suppressBitrateManualFlag)
-                {
-                    _userManuallySelectedBitrate = true;
-                }
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(ProfileSummaryText));
                 SaveActiveTabletPrefs(t => { t.BitrateBps = value.BitrateBps; t.QualityPreset = ImageQualityPreset.Custom; });
@@ -913,6 +873,11 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
                 _isBusy = value;
                 OnPropertyChanged();
                 RefreshCommandStates();
+                if (!value)
+                {
+                    RestorePreferredTabletDisplayMethod();
+                    if (_transport.RemoteCapabilities is not null) RefreshTabletPresets(offerSetup: true);
+                }
             }
         }
     }
@@ -1209,6 +1174,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
             {
                 EncoderInfoText = "Chưa có bộ mã hóa khả dụng";
             }
+            if (_transport.RemoteCapabilities is not null) RefreshTabletPresets(offerSetup: true);
         });
     }
 
@@ -2110,7 +2076,6 @@ public sealed partial class MainViewModel : INotifyPropertyChanged, IAsyncDispos
 
         TabletNameText = SelectedDevice.DisplayName;
         TabletResolutionText = SelectedDevice.ResolutionText;
-        AutoSelectRecommendedProfileIfNotManual(SelectedDevice.Model, SelectedDevice.Width, SelectedDevice.Height);
     }
 
     private void AppendLog(string message)

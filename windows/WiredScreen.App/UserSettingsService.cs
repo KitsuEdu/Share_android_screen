@@ -15,6 +15,11 @@ public enum ImageQualityPreset
 
 public sealed class TabletUserPreferences
 {
+    public bool SetupCompleted { get; set; }
+    public int RecommendationVersion { get; set; }
+    public bool ManualOverride { get; set; }
+    public TabletPreset? RecommendedPreset { get; set; }
+    public ViewModels.DisplayMethod? PreferredDisplayMethod { get; set; }
     public string ProfileId { get; set; } = "AUTO_NATIVE";
     public ResolutionSelectionMode ResolutionMode { get; set; } = ResolutionSelectionMode.NativeTablet;
     public int CustomWidth { get; set; }

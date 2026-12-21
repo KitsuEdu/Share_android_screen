@@ -1,5 +1,10 @@
 # Nhật ký Quyết định Kiến trúc Kỹ thuật (DECISIONS / ADR)
 
+## Task 14E — Giới hạn đề xuất và phê duyệt gói driver
+
+- Chỉ dùng cặp kích thước/FPS cùng được một decoder phần cứng công bố. Android cũ thiếu dữ liệu mới vẫn giữ đường cấu hình hiện tại.
+- VDD Alpha 6 chẩn đoán chỉ đọc. Phê duyệt phân phối, cài đặt và phục hồi qua quản trị là điều kiện của giao dịch driver mới.
+
 ## Task 14D.2 — 1.1.0-alpha.5
 
 - Áp dụng candidate XML ngoài repo bằng giao dịch có backup và xác nhận hậu kiểm. Chỉ restart instance PnP đã xác minh. Giữ nguyên pipeline trong khi đo từng giai đoạn. Xem [kết quả Task 14D.2](VIRTUAL_DISPLAY_ALPHA5_TESTS.md).

@@ -8,6 +8,10 @@ using WiredScreen.Transport.Usb;
 
 namespace WiredScreen.Tests;
 
+[CollectionDefinition("Process-wide performance measurements", DisableParallelization = true)]
+public sealed class PerformanceMeasurementCollection;
+
+[Collection("Process-wide performance measurements")]
 public sealed class Task11PerformanceTests
 {
     [Fact]

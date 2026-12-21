@@ -1,5 +1,9 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
+## Task 14E — 1.1.0-alpha.6
+
+- Đã triển khai chẩn đoán driver chỉ đọc, đề xuất hình ảnh theo khả năng Android và profile tablet tại Settings. Chưa nghiệm thu luồng cài độc lập, cấp mode tự động hay Tab A9. Xem [ma trận kiểm thử](TASK_14E_VALIDATION.md).
+
 ## Task 14D.2 — 1.1.0-alpha.5
 
 - MttVDD công bố bốn mode mới @ 60 Hz. Native 2304 × 1440 đạt 1:1 trên S9 FE. Windows 137/137 và Android 6/6. Xem [kết quả Task 14D.2](VIRTUAL_DISPLAY_ALPHA5_TESTS.md).

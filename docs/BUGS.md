@@ -1,5 +1,9 @@
 # Theo dõi Lỗi và Cách Xử lý (BUGS)
 
+## Task 14E — Kiểm thử heap bị ảnh hưởng bởi các test chạy song song
+
+- Bài đo CSC dùng bộ đếm toàn tiến trình. Trong lượt chạy song song, bản Release báo heap tăng 8.853.168 byte. Đưa lớp đo hiệu năng vào collection chạy riêng để không lấy nhiễu từ kiểm thử khác. Giữ nguyên ngưỡng.
+
 ## Task 14D.2 — Alpha.5
 
 - **OPEN** — AMD H.264 MFT báo CBR Unsupported. Với mục tiêu cấu hình 25 Mbps, sáu lượt synthetic đạt 40,4–50,5 Mbps payload H.264 tại hàng đợi Host. Xem [số đo và giới hạn](VIRTUAL_DISPLAY_ALPHA5_TESTS.md).
