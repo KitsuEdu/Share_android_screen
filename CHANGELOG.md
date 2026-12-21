@@ -1,5 +1,9 @@
 # CHANGELOG — WiredScreen
 
+## [1.0.0-rc2] — Xác minh build cục bộ ngày 2026-12-21
+
+- Build lại Windows Release từ `723612c` và đối chiếu metadata EXE với commit nguồn. Windows đạt 129/129 kiểm thử. Android `assembleDebug` thành công và đạt 6/6 kiểm thử.
+
 ## [1.0.0-rc1] — 2026-12-20 (Task 12 & 12.1 — Release Packaging, ADB Onboarding & Signing Workflow)
 
 ### Task 12.1 — Đã bổ sung (Added / Changed)

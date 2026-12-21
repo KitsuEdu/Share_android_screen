@@ -1,5 +1,9 @@
 # Nhật ký Quyết định Kiến trúc Kỹ thuật (DECISIONS / ADR)
 
+## Build cục bộ `v1.0.0-rc2`
+
+Build lại Windows Release vào thư mục `bin/Release/net8.0-windows` của ứng dụng để cập nhật đúng tệp người dùng đang mở. Truyền `SourceRevisionId` để có thể đối chiếu phiên bản EXE với commit nguồn. Dùng cấu hình Debug cho bước kiểm tra Android cục bộ.
+
 ## ADR-001: Sử dụng ADB Reverse TCP Loopback (`127.0.0.1`) làm kênh USB giai đoạn đầu
 - **Quyết định**: Sử dụng `TcpListener(IPAddress.Loopback, 38451)` trên Windows kết hợp `adb -s <serial> reverse tcp:38451 tcp:38451`.
 - **Lý do**: Hoạt động 100% offline qua cáp USB, không chạm mạng LAN/Firewall công ty, không cần cài USB filter driver và đạt thông lượng thực tế `~150 Mbps` (dư gấp ~10 lần luồng H.264 `15 Mbps`).

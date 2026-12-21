@@ -1,5 +1,14 @@
 # Kịch bản và Kết quả Kiểm thử Thực tế (TEST_CASES)
 
+## Kiểm tra bản build cục bộ `v1.0.0-rc2` (`723612c`)
+
+| Kiểm tra | Kết quả |
+|---|---|
+| Windows Release rebuild và metadata của EXE | **PASS** — 0 cảnh báo, 0 lỗi, `ProductVersion` khớp phiên bản và commit. |
+| Windows xUnit Release | **PASS** — 129/129. |
+| Android `assembleDebug` và `testDebugUnitTest` | **PASS** — APK `1.0.0-rc2` (`versionCode=13`), 6/6 kiểm thử đạt. |
+| Khởi chạy Windows và trình chiếu USB với tablet | **NOT TESTED** — Phạm vi lần này là build cục bộ và kiểm thử tự động. |
+
 Tài liệu này ghi nhận trung thực toàn bộ các bài kiểm thử đã thực hiện trên **Environment A (Office PC — AMD Ryzen 7 5700G + Samsung Galaxy Tab S9 FE `SM-X510`)** qua cả hai đợt phát triển (`v0.1.0` và `v0.2.0`).
 
 ---

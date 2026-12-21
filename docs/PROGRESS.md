@@ -1,5 +1,11 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
+## Build cục bộ `v1.0.0-rc2` — 2026-12-21
+
+- Build lại Windows Release từ commit mã nguồn `723612c` trên máy AMD. `WiredScreen.App.exe` trong `windows/WiredScreen.App/bin/Release/net8.0-windows/` có `ProductVersion` khớp phiên bản `1.0.0-rc2` và commit. Build có 0 cảnh báo, 0 lỗi và 129/129 kiểm thử đạt.
+- Android `assembleDebug` và `testDebugUnitTest` thành công, 6/6 kiểm thử đạt. APK Debug có `versionCode=13`, `versionName=1.0.0-rc2`.
+- **NOT TESTED** — Lần này chỉ xác minh bản build và chạy kiểm thử tự động. Chưa mở bản Windows, cài APK lên tablet hoặc thử trình chiếu USB trên thiết bị thật.
+
 ## Task 12.1 — Complete Windows Installer & Android Release Signing (`v1.0.0-rc1`)
 
 - **Trạng thái**: **IMPLEMENTED / PARTIALLY BLOCKED** (vẫn ở `v1.0.0-rc1`, chưa `v1.0.0` chính thức, chưa chuyển Task 13).
