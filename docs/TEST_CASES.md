@@ -1,5 +1,20 @@
 # Kịch bản và Kết quả Kiểm thử Thực tế (TEST_CASES)
 
+## Task 17 — Virtual Display Lifecycle & Emergency Recovery
+
+| Hạng mục | Trạng thái | Chi tiết |
+|---|---|---|
+| Kiểm tra PnP, CCD (`QDC_ALL_PATHS` / `QDC_ONLY_ACTIVE_PATHS`), WMI EDID, `vdd_settings.xml`, startup/process/service | **LIVE PASS** | 2 physical active (`LG IPS FULLHD`, `Mi Monitor`), 2 inactive available (`UGREEN`, `VDD by MTT` `<count>1</count>`), 3 non-present cũ, 0 TwinDesk |
+| Sao lưu XML/SHA256/settings/bindings/snapshot | **LIVE PASS** | Lưu tại `.local/backups/task17-pre/` |
+| Build Debug & Release (`WiredScreen.sln`) | **AUTOMATED PASS** | `0 Warning, 0 Error` |
+| Full regression xUnit (`--blame-hang-timeout 30s -v normal`) | **AUTOMATED PASS** | `157/157 PASS` (`10.60s`), gồm `Task17VirtualDisplayLifecycleTests` (atomic journal, tamper checksum, PID reuse, pre-reboot power-loss simulation, 10-cycle journal transitions, UI state labels & priority) |
+| Smoke test `WiredScreen.App.exe --recover-only` (không có journal) | **LIVE PASS** | Exit code `0`, không để lại tiến trình chạy nền |
+| End Task sống + watchdog `--watch-virtual-session` trên bản Release mới | **NOT TESTED** | Chưa triển khai đè bản đang cài `%LOCALAPPDATA%\Programs\WiredScreen` (`1.0.0-rc2`) |
+| 10 chu kỳ Start/Stop & 5 lần mở lại UI trực tiếp với tablet thật | **NOT TESTED** | Chờ người dùng cài/mở bản Release mới và nghiệm thu thực tế |
+| Chuyển Virtual Display → Mirror / UGREEN trên bản mới | **NOT TESTED** | Giữ nguyên logic đã có; chưa chạy lại live với bản Release mới |
+| Kiểm chứng `--recover-displays` bằng thao tác UI trực tiếp | **NOT TESTED** | Build sạch; chưa mở cửa sổ kiểm tra thủ công trong phiên này |
+| Nghiệm thu Galaxy Tab A9 (USB 2.0) | **BLOCKED** | Không có thiết bị Tab A9 kết nối trên máy hiện tại |
+
 ## Task 14E.1 · 1.1.0-alpha.7
 
 - Xem [ma trận T01–T18](TASK_14E1_VALIDATION.md) và kết quả kiểm tra rollback cô lập.

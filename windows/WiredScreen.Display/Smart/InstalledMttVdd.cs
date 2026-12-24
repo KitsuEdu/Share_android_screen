@@ -15,6 +15,12 @@ public sealed record InstalledMttVdd(string InstanceId, string Version, string P
                current.PublishedInf == PublishedInf;
     }
 
+    public static (bool IsPresent, bool IsDisabled, string? InstanceId, string? DriverVersion) ProbeDevice()
+    {
+        var pnp = VirtualDisplayProvider.QueryInstalledMttVddPnpDevice();
+        return (pnp.IsPresent, pnp.ProblemCode == 22, pnp.DeviceInstanceId, pnp.DriverVersion);
+    }
+
     public static InstalledMttVdd Verify()
     {
         var pnp = VirtualDisplayProvider.QueryInstalledMttVddPnpDevice();

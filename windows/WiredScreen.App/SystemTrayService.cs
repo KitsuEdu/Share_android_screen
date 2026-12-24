@@ -39,6 +39,11 @@ public sealed class SystemTrayService : IDisposable
     public event Action? DisconnectRequested;
     public event Action? ToggleAutoPresentOnUsbRequested;
     public event Action? ToggleLaunchAtStartupRequested;
+    public event Action? EnableVirtualDisplayRequested;
+    public event Action? DisableVirtualDisplayRequested;
+    public event Action? CleanupStaleVirtualRequested;
+    public event Action? RecoverDisplaysRequested;
+    public event Action? ExitAndCleanupRequested;
     public event Action? ExitRequested;
 
     public SystemTrayService()
@@ -104,11 +109,20 @@ public sealed class SystemTrayService : IDisposable
         });
 
         _menu.Items.Add(new Forms.ToolStripSeparator());
+        var vdMenu = new Forms.ToolStripMenuItem("Màn hình ảo");
+        vdMenu.DropDownItems.Add("Bật màn hình ảo", null, (_, _) => EnableVirtualDisplayRequested?.Invoke());
+        vdMenu.DropDownItems.Add("Tắt màn hình ảo", null, (_, _) => DisableVirtualDisplayRequested?.Invoke());
+        vdMenu.DropDownItems.Add("Dọn màn hình tồn đọng", null, (_, _) => CleanupStaleVirtualRequested?.Invoke());
+        vdMenu.DropDownItems.Add("Khôi phục màn hình", null, (_, _) => RecoverDisplaysRequested?.Invoke());
+        _menu.Items.Add(vdMenu);
+        _menu.Items.Add("Khôi phục màn hình", null, (_, _) => RecoverDisplaysRequested?.Invoke());
+        _menu.Items.Add(new Forms.ToolStripSeparator());
         if (state.IsConnected || state.IsStreaming)
         {
             _menu.Items.Add("Ngắt kết nối", null, (_, _) => DisconnectRequested?.Invoke());
         }
         _menu.Items.Add("Cài đặt", null, (_, _) => SettingsRequested?.Invoke());
+        _menu.Items.Add("Thoát và dọn dẹp", null, (_, _) => ExitAndCleanupRequested?.Invoke());
         _menu.Items.Add("Thoát WiredScreen", null, (_, _) => ExitRequested?.Invoke());
     }
 

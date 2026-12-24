@@ -546,8 +546,25 @@
                                     <ComboBox AutomationProperties.Name="Màn hình ảo" ItemsSource="{Binding VirtualDisplayTargets}"
                                               SelectedItem="{Binding VirtualCandidate}" DisplayMemberPath="Label" Margin="0,6,0,8"
                                               Visibility="{Binding HasVirtualTargets, Converter={StaticResource BoolToVis}}"/>
-                                    <TextBlock Text="{Binding VirtualStatus}" Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap"/>
-                                    <TextBlock Text="{Binding VirtualDetails}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,4,0,8"/>
+                                    <TextBlock Text="{Binding VirtualUiStateText}" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap"/>
+                                    <TextBlock Text="{Binding VirtualStatus}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,2,0,2"/>
+                                    <TextBlock Text="{Binding VirtualDetails}" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,2,0,8"/>
+                                    <WrapPanel Margin="0,0,0,10">
+                                        <Button Content="Bật màn hình ảo" Command="{Binding EnableVirtualCommand}" IsEnabled="{Binding VirtualActionsEnabled}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                        <Button Content="Tắt màn hình ảo" Command="{Binding DisableVirtualCommand}" IsEnabled="{Binding VirtualActionsEnabled}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                        <Button Content="Dọn màn hình ảo tồn đọng" Command="{Binding CleanupStaleVirtualCommand}" IsEnabled="{Binding VirtualActionsEnabled}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                        <Button Content="Khôi phục màn hình" Command="{Binding RestoreVirtualCommand}" IsEnabled="{Binding VirtualActionsEnabled}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                        <Button Content="Làm mới trạng thái" Command="{Binding RefreshVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                    </WrapPanel>
+                                    <StackPanel Margin="0,0,0,10">
+                                        <TextBlock Text="Quản lý vòng đời tự động" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,4"/>
+                                        <CheckBox Content="Tự bật màn hình ảo khi bắt đầu trình chiếu" IsChecked="{Binding VirtualAutoEnableOnStream, Mode=TwoWay}" Margin="0,2,0,2"/>
+                                        <CheckBox Content="Tự tắt khi dừng trình chiếu" IsChecked="{Binding VirtualAutoDisableOnStop, Mode=TwoWay}" Margin="0,2,0,2"/>
+                                        <CheckBox Content="Tự tắt khi mất kết nối USB quá Grace Period" IsChecked="{Binding VirtualAutoDisableOnUsbLost, Mode=TwoWay}" Margin="0,2,0,2"/>
+                                        <CheckBox Content="Tự dọn dẹp khi thoát ứng dụng" IsChecked="{Binding VirtualAutoCleanupOnExit, Mode=TwoWay}" Margin="0,2,0,2"/>
+                                        <CheckBox Content="Kiểm tra phiên tồn đọng khi mở ứng dụng" IsChecked="{Binding VirtualCheckStaleOnStartup, Mode=TwoWay}" Margin="0,2,0,2"/>
+                                        <CheckBox Content="Tự phục hồi sau sự cố khi đăng nhập Windows" IsChecked="{Binding VirtualAutoRecoverOnWindowsLogin, Mode=TwoWay}" Margin="0,2,0,2"/>
+                                    </StackPanel>
                                     <StackPanel Visibility="{Binding ShowResolutionSetup, Converter={StaticResource BoolToVis}}" Margin="0,0,0,8">
                                         <TextBlock Text="Có thể tối ưu màn hình ảo" Style="{StaticResource FieldLabelStyle}"/>
                                         <TextBlock Text="Bổ sung độ phân giải phù hợp để hình ảnh hiển thị sắc nét và đúng tỷ lệ." TextWrapping="Wrap" Margin="0,4,0,6"/>
@@ -574,15 +591,20 @@
                                               SelectedItem="{Binding SelectedVirtualStop}" DisplayMemberPath="Label" IsEnabled="{Binding VirtualActionsEnabled}" Margin="0,0,0,12"/>
                                     <Expander Header="Tùy chọn nâng cao" Foreground="{DynamicResource PrimaryTextBrush}">
                                         <StackPanel Margin="0,8,0,0">
+                                            <TextBlock Text="Các thao tác driver bên dưới ảnh hưởng toàn bộ adapter ảo MttVDD (có thể ảnh hưởng TwinDesk và ứng dụng khác) và yêu cầu xác nhận UAC."
+                                                       FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                                            <WrapPanel Margin="0,0,0,6">
+                                                <Button Content="Khởi động lại driver" Command="{Binding RestartVirtualDriverCommand}" IsEnabled="{Binding VirtualActionsEnabled}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                                <Button Content="Vô hiệu hóa driver" Command="{Binding DisableVirtualDriverCommand}" IsEnabled="{Binding VirtualActionsEnabled}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                                <Button Content="Kích hoạt lại driver" Command="{Binding EnableVirtualDriverCommand}" IsEnabled="{Binding VirtualActionsEnabled}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
+                                            </WrapPanel>
                                             <WrapPanel>
                                                 <Button Content="Thiết lập độ phân giải" Command="{Binding ProvisionVirtualModesCommand}" IsEnabled="{Binding VirtualActionsEnabled}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
                                                 <Button Content="Khôi phục cấu hình driver" Command="{Binding RestoreVirtualModesCommand}" IsEnabled="{Binding VirtualActionsEnabled}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
-                                                <Button Content="Làm mới" Command="{Binding RefreshVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
                                                 <Button Content="Hủy liên kết" Command="{Binding UnbindVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
                                                 <Button Content="Xem trước thay đổi" Command="{Binding PreviewVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
                                                 <Button Content="Kiểm tra bật/tắt màn hình ảo" Command="{Binding TestVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
                                                 <Button Content="Thử 60 Hz" Command="{Binding Virtual60HzCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
-                                                <Button Content="Khôi phục màn hình" Command="{Binding RestoreVirtualCommand}" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,6,6"/>
                                             </WrapPanel>
                                         </StackPanel>
                                     </Expander>

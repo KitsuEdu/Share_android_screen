@@ -148,6 +148,10 @@ public sealed partial class WindowsDisplayConfigurationBackend
     private void ApplySessionTopology(VirtualDisplayBinding binding, CcdState before, CcdState proposed,
         bool activated, VirtualDisplayStopPolicy policy, bool tune60)
     {
+        var changes = new List<string>();
+        if (activated) changes.Add("ActivatedVirtualTarget");
+        if (tune60) changes.Add("TunedRefresh60Hz");
+        WriteJournalSnapshot(binding, before, proposed, changes, VirtualSessionJournalStatus.Active, timingMayBeSelected: tune60);
         SaveRecovery(binding, before, proposed, timingMayBeSelected: tune60, replace: HasVirtualRecovery);
         _virtualSession = new(binding, before, proposed, activated, policy);
         try
@@ -156,7 +160,11 @@ public sealed partial class WindowsDisplayConfigurationBackend
             var actual = ReadVirtualCcd(QDC_ONLY_ACTIVE_PATHS);
             if (!MatchesExpected(actual, proposed, binding, tune60) || !WaitForDxgi(binding))
                 throw new InvalidOperationException("Màn hình ảo chưa sẵn sàng cho DXGI sau khi áp dụng CCD.");
-            if (tune60) SaveRecovery(binding, before, actual, replace: true);
+            if (tune60)
+            {
+                SaveRecovery(binding, before, actual, replace: true);
+                WriteJournalSnapshot(binding, before, actual, changes, VirtualSessionJournalStatus.Active);
+            }
             _virtualSession = new(binding, before, actual, activated, policy);
         }
         catch
@@ -189,11 +197,13 @@ public sealed partial class WindowsDisplayConfigurationBackend
                         throw new InvalidOperationException("Topology khác phiên đã xác nhận. Marker được giữ lại.");
                     File.Delete(VirtualRecoveryFile);
                 }
+                VirtualDisplaySessionJournal.Delete();
             }
             else if (session.Activated || (changed && policy == VirtualDisplayStopPolicy.RestorePreSession))
             {
                 EnsureNoTwinDesk();
                 RestoreMttDisplayCore();
+                VirtualDisplaySessionJournal.Delete();
             }
             else
             {
@@ -204,6 +214,7 @@ public sealed partial class WindowsDisplayConfigurationBackend
                     throw new InvalidOperationException("Topology đã thay đổi bên ngoài phiên. Không tắt target.");
                 var inactive = WithoutTarget(active, index);
                 SaveRecovery(session.Binding, active, inactive, replace: changed, parked: true);
+                WriteJournalSnapshot(session.Binding, active, inactive, ["ParkedVirtualTarget"], VirtualSessionJournalStatus.Active, parked: true);
                 try
                 {
                     ApplyOwnedChange(active, inactive);

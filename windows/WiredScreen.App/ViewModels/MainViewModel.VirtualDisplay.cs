@@ -288,6 +288,8 @@ public sealed partial class MainViewModel
                 candidates.Length > 0, conflict, (owned ?? VirtualCandidate)?.Display.SupportedModes ?? [],
                 tablet?.NativeWidth ?? tablet?.ScreenWidth ?? 0, tablet?.NativeHeight ?? tablet?.ScreenHeight ?? 0);
             VirtualStatus = VirtualDisplayDriverService.Describe(state);
+            UpdateVirtualUiState(discovery.DriverPresent, discovery.ProblemCode, conflict, owned is not null,
+                owned?.Display.ConnectionState == DisplayConnectionState.Active);
             if (state == VirtualDisplayDriverState.InstalledReady && owned is not null)
                 VirtualStatus += owned.Display.ConnectionState == DisplayConnectionState.Active
                     ? " · Đã liên kết và đang hoạt động" : " · Đã liên kết, đầu ra đang tắt";
@@ -520,9 +522,10 @@ public sealed partial class MainViewModel
         {
             try
             {
-                if (binding is not null && manage)
+                if (binding is not null && manage && VirtualAutoEnableOnStream)
                 {
-                    _virtualBackend.BeginMttSession(binding, stop);
+                    _virtualBackend.BeginMttSession(binding, VirtualAutoDisableOnStop ? stop : VirtualDisplayStopPolicy.KeepAlwaysActive);
+                    VirtualDisplayRecoveryHelper.StartWatcherForCurrentSession();
                     int width = requested.Width > 0 ? requested.Width : Math.Max(tablet?.ScreenWidth ?? 0, tablet?.ScreenHeight ?? 0);
                     int height = requested.Height > 0 ? requested.Height : Math.Min(tablet?.ScreenWidth ?? 0, tablet?.ScreenHeight ?? 0);
                     if (width > 0 && height > 0)
@@ -572,6 +575,7 @@ public sealed partial class MainViewModel
         try
         {
             await Task.Run(() => _virtualBackend.EndMttSession(rollbackOnly)).ConfigureAwait(false);
+            VirtualDisplayRecoveryHelper.StopWatcher();
             return true;
         }
         catch (Exception ex)

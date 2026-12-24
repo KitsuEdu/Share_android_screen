@@ -1,5 +1,30 @@
 # Tiến độ Thực tế Dự án (PROGRESS)
 
+## Task 17 — Virtual Display Lifecycle, Emergency Recovery & Product Stabilization (P0)
+
+- **Chẩn đoán thực tế trên máy hiện tại (Windows 11 Pro Build 26300, RTX 4060, Galaxy Tab S9 FE)**:
+  - Đã sao lưu `vdd_settings.xml` (kèm SHA-256 `FB486376...`), `settings.json`, `bound-display.json`, `tablet-profiles.json`, `pre-session.v2.display-snapshot.json` vào `.local/backups/task17-pre/`.
+  - `QDC_ONLY_ACTIVE_PATHS` = **2 màn hình vật lý** (`LG IPS FULLHD` `@(-1920,0)` và `Mi Monitor` `@(0,0)` Primary).
+  - `QDC_ALL_PATHS` (`targetAvailable=True`, `Active=False`) = **2 target đang tắt**: `UGREEN` Dummy Plug (`UGRC775`) và `VDD by MTT` (`MTT1337`, `ROOT\DISPLAY\0001`, driver `11.30.4.434`, `vdd_settings.xml` `<count>1</count>`).
+  - Device Manager còn **3 mục cũ không còn hiện diện (`Present=False`)**: `Mi Monitor` (UID0 cũ), `ACER S271HL`, `NV Surround`.
+  - **Không có tiến trình TwinDesk** đang chạy. Phát hiện `WiredScreen.App.exe` PID `16800` đang chạy nền là bản cũ **`1.0.0-rc2` (`723612c`)** tự khởi động qua `HKCU\...\Run\WiredScreen`.
+  - **Kết luận**: Hiện tại **không có màn hình ảo tồn đọng đang active**; `VDD by MTT` chỉ luôn xuất hiện ở mức PnP sau mỗi lần reboot do adapter `ROOT\DISPLAY\0001` đang bật với `<count>1</count>`. Không gỡ driver, không xóa registry, không động chạm màn hình vật lý hay UGREEN.
+- **Triển khai chính**:
+  - `VirtualDisplaySessionJournal.cs`: persistent atomic JSON journal có SHA-256, `HostPid` + `HostProcessStartUtcTicks` (chống PID reuse), phát hiện `PostRebootCheckRequired` (không áp dụng mù LUID sau reboot/mất điện).
+  - `VirtualDisplayLifecycleModels.cs`: 9 trạng thái tiếng Việt chuẩn xác và preview mục bị ảnh hưởng / được bảo vệ.
+  - `WindowsDisplayConfigurationBackend.VirtualLifecycle.cs`: `EnableVirtualDisplay`, `DisableVirtualDisplay`, `CleanupStaleVirtualDisplays`, `RecoverFromSessionJournal`, `PreviewRecoveryAffectedDisplays`; tích hợp tự động ghi/xóa journal vào `VirtualSession.cs`.
+  - `VirtualDisplayRecoveryHelper.cs`: watchdog subprocess nhẹ `--watch-virtual-session` chờ theo OS process handle (không polling, không cần Admin, không chạy thường trực, không vòng lặp restart) và `--recover-only`.
+  - `MttVddAdminAction.cs`: helper UAC riêng cho 3 nút nâng cao (`Khởi động lại driver`, `Vô hiệu hóa driver`, `Kích hoạt lại driver`) chỉ tác động `ROOT\DISPLAY\*` đã xác minh và luôn chặn khi TwinDesk đang chạy.
+  - `EmergencyRecoveryWindow.xaml(.cs)` & entry point `WiredScreen.App.exe --recover-displays`: giao diện khôi phục khẩn cấp độc lập kèm preview màn hình bị ảnh hưởng và được bảo vệ (không dùng `DisplaySwitch.exe /internal`).
+  - `Settings > Màn hình > Màn hình ảo`: bổ sung 5 nút CCD an toàn, 6 tùy chọn vòng đời tự động (mặc định `true, true, true, true, true, false`) và 3 nút driver trong mục `Tùy chọn nâng cao`.
+  - `SystemTrayService.cs`: bổ sung `Bật màn hình ảo`, `Tắt màn hình ảo`, `Dọn màn hình tồn đọng`, `Khôi phục màn hình`, `Thoát và dọn dẹp`.
+  - Sửa lỗi `MainWindow_OnClosing` gọi `Close()` đệ quy ngay trong sự kiện `Closing` (ghi nhận trong `display-lifecycle.log`).
+- **Kiểm thử & Trạng thái**:
+  - Windows `Debug` & `Release`: **`0 Warning, 0 Error`**.
+  - xUnit `Release` (chạy `--blame-hang-timeout 30s -v normal`): **`157/157 PASS` (`10.60s`)** (gồm bộ test mới `Task17VirtualDisplayLifecycleTests`).
+  - Smoke test `WiredScreen.App.exe --recover-only`: exit code **`0`**, `0` tiến trình chạy nền sau khi xong.
+  - **NOT TESTED / PENDING**: thử nghiệm UI trực tiếp trên tablet + End Task sống + vòng lặp Start/Stop 10 chu kỳ live trên bản Release mới + nghiệm thu phần cứng Tab A9.
+
 ## Task 14E.1 · 1.1.0-alpha.7
 
 - Live: Alpha 7 đã bổ sung bốn mode bằng UI và phát USB thật ở 1920 × 1200 và 2304 × 1440. Xem [nghiệm thu Task 14E.1](TASK_14E1_VALIDATION.md).

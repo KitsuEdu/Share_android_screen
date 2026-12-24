@@ -1,5 +1,14 @@
 # CHANGELOG — WiredScreen
 
+## Task 17 — Virtual Display Lifecycle, Emergency Recovery & Product Stabilization (P0)
+
+- Thêm persistent atomic session journal (`VirtualDisplaySessionJournal.cs`) với SHA-256, `HostPid` + `HostProcessStartUtcTicks` (chống PID reuse) và xử lý an toàn sau reboot/mất điện.
+- Thêm watchdog nhẹ `--watch-virtual-session` (`VirtualDisplayRecoveryHelper.cs`) chỉ chạy trong phiên màn hình ảo, chờ theo OS process handle, không polling, không yêu cầu Admin.
+- Thêm entry point độc lập `--recover-displays` và cửa sổ khôi phục khẩn cấp (`EmergencyRecoveryWindow`) kèm preview màn hình bị ảnh hưởng / được bảo vệ, cùng chế độ `--recover-only`.
+- Bổ sung vào `Cài đặt > Màn hình > Màn hình ảo`: 9 trạng thái tiếng Việt, 5 nút quản lý CCD, 6 tùy chọn vòng đời tự động và 3 nút thao tác driver nâng cao có cảnh báo + xác nhận UAC (`MttVddAdminAction.cs`).
+- Bổ sung menu System Tray cho màn hình ảo (`Bật màn hình ảo`, `Tắt màn hình ảo`, `Dọn màn hình tồn đọng`, `Khôi phục màn hình`, `Thoát và dọn dẹp`).
+- Sửa lỗi gọi `Close()` đệ quy trong `MainWindow_OnClosing`.
+
 ## Task 14E.1 · 1.1.0-alpha.7
 
 - Thêm giao dịch bổ sung độ phân giải MttVDD đã cài và xác minh output Windows. Hỗ trợ sao lưu, reload và khôi phục.

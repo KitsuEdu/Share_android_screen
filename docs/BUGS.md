@@ -1,5 +1,11 @@
 # Theo dõi Lỗi và Cách Xử lý (BUGS)
 
+## Task 17 — Virtual Display Lifecycle & Emergency Recovery
+
+- **Resolved** — `display-lifecycle.log` ghi nhận lỗi lặp lại khi thoát: `MainWindow_OnClosingException=Cannot set Visibility to Visible or call Show, ShowDialog, Close, or WindowInteropHelper.EnsureHandle while a Window is closing.` Nguyên nhân: gọi `Close()` trực tiếp bên trong event handler `Closing`. Đã sửa bằng `Dispatcher.BeginInvoke(Close)` trong `MainWindow.xaml.cs`.
+- **Resolved** — `pre-session.v2.display-snapshot.json` trên máy chạy `1.0.0-rc2` từng ghi `isVirtualDisplay: false` cho `VDD by MTT`. Trong nhánh `main` hiện tại (`DiscoverMttDisplays()`), target `MttVDD` đã được nhận diện qua PnP `Root\MttVDD` / `MikeTheTech` và gắn `IsVirtualDisplay = true`.
+- **Resolved (vận hành)** — Máy hiện tại không có màn hình ảo tồn đọng đang active; `VDD by MTT` vẫn hiện trong Device Manager / CCD `targetAvailable=True` vì adapter `ROOT\DISPLAY\0001` (`MttVDD 11.30.4.434`) đang bật với `<count>1</count>`. Bản tự khởi động qua `HKCU\...\Run\WiredScreen` vẫn là `1.0.0-rc2` cũ (`723612c`), chưa phải bản mới.
+
 ## Task 14E.1 · 1.1.0-alpha.7
 
 - Lần đầu helper WPF không vào được chế độ quản trị do StartupUri nhận null. Đã tách entry point helper khỏi WPF. Lần thử mới đã ghi và reload thành công.

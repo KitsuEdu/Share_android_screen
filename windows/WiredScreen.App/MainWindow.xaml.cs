@@ -49,6 +49,20 @@ public partial class MainWindow : Window
         });
         _tray.ToggleAutoPresentOnUsbRequested += () => Dispatcher.BeginInvoke(() => _viewModel.AutoPresentOnUsb = !_viewModel.AutoPresentOnUsb);
         _tray.ToggleLaunchAtStartupRequested += () => Dispatcher.BeginInvoke(() => _viewModel.LaunchAtStartup = !_viewModel.LaunchAtStartup);
+        _tray.EnableVirtualDisplayRequested += () => Dispatcher.BeginInvoke(() => _viewModel.EnableVirtualCommand.Execute(null));
+        _tray.DisableVirtualDisplayRequested += () => Dispatcher.BeginInvoke(() => _viewModel.DisableVirtualCommand.Execute(null));
+        _tray.CleanupStaleVirtualRequested += () => Dispatcher.BeginInvoke(() => _viewModel.CleanupStaleVirtualCommand.Execute(null));
+        _tray.RecoverDisplaysRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            var win = new EmergencyRecoveryWindow { Owner = IsVisible ? this : null };
+            win.ShowDialog();
+            _viewModel.RefreshVirtualCommand.Execute(null);
+        });
+        _tray.ExitAndCleanupRequested += () => Dispatcher.BeginInvoke(() =>
+        {
+            _ = _viewModel.CleanupStaleVirtualForExitAsync();
+            ForceExitFromTray();
+        });
         _tray.ExitRequested += () => Dispatcher.BeginInvoke(ForceExitFromTray);
 
         _viewModel.TrayStateChanged += (_, state) => Dispatcher.BeginInvoke(() => _tray.UpdateMenu(state));
@@ -230,10 +244,11 @@ public partial class MainWindow : Window
             Title = "WiredScreen — Đang ngắt màn hình mở rộng...";
 
             var (ok, message) = await _viewModel.ShutdownAsync("WindowClose");
+            VirtualDisplayRecoveryHelper.StopWatcher();
             if (ok)
             {
                 _allowCloseNow = true;
-                Close();
+                _ = Dispatcher.BeginInvoke(Close);
                 return;
             }
 
@@ -252,13 +267,13 @@ public partial class MainWindow : Window
             if (choice == MessageBoxResult.Yes)
             {
                 _shutdownInProgress = false;
-                Close();
+                _ = Dispatcher.BeginInvoke(Close);
             }
             else
             {
                 DisplayLifecycleFileLogger.Write("SHUTDOWN", $"UserForcedExitAfterFailure=True Reason={message}");
                 _allowCloseNow = true;
-                Close();
+                _ = Dispatcher.BeginInvoke(Close);
             }
         }
         catch (Exception ex)
@@ -266,7 +281,7 @@ public partial class MainWindow : Window
             DisplayLifecycleFileLogger.Write("SHUTDOWN", $"MainWindow_OnClosingException={ex.Message}");
             IsEnabled = true;
             _allowCloseNow = true;
-            Close();
+            _ = Dispatcher.BeginInvoke(Close);
         }
     }
 

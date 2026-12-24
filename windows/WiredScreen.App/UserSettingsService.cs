@@ -72,6 +72,12 @@ public sealed class AppUserSettings
     public bool AutoManageDisplay { get; set; }
     public ViewModels.DisplayMethod DisplayMethod { get; set; } = ViewModels.DisplayMethod.DummyPlugExtend;
     public bool AutoManageVirtualDisplay { get; set; }
+    public bool VirtualAutoEnableOnStream { get; set; } = true;
+    public bool VirtualAutoDisableOnStop { get; set; } = true;
+    public bool VirtualAutoDisableOnUsbLost { get; set; } = true;
+    public bool VirtualAutoCleanupOnExit { get; set; } = true;
+    public bool VirtualCheckStaleOnStartup { get; set; } = true;
+    public bool VirtualAutoRecoverOnWindowsLogin { get; set; }
     public VirtualDisplayStopPolicy? VirtualDisplayStopPolicy { get; set; }
     public int PreferredVirtualRefreshHz { get; set; }
     public ViewModels.VirtualDisplayObservation? LastKnownVirtualDisplay { get; set; }

@@ -12,7 +12,8 @@ flowchart TD
     T9 --> T10["TASK 10–10.3: System Tray, Automation & One-Click Presentation (HOÀN TẤT)"]
     T10 --> T11["TASK 11–11.2: Performance Optimization & Stability (HOÀN TẤT v0.11.0)"]
     T11 --> T12["TASK 12: Product Finalization & Release Packaging (v1.0.0-rc1 — RELEASE CANDIDATE)"]
-    T12 --> T13["TASK 13: Multi-Hardware Acceptance & Long-Term Stability (v1.0.0)"]
+    T12 --> T17["TASK 17: Virtual Display Lifecycle & Emergency Recovery (P0 — CODE DONE / PENDING LIVE ACCEPTANCE)"]
+    T17 --> T13["TASK 13: Multi-Hardware Acceptance & Long-Term Stability (v1.0.0)"]
 ```
 
 ---
