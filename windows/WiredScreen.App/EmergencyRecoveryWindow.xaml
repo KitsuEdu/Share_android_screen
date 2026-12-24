@@ -5,7 +5,7 @@
         Width="600" Height="460"
         MinWidth="520" MinHeight="380"
         WindowStartupLocation="CenterScreen"
-        Background="{DynamicResource WindowBackgroundBrush}"
+        Background="{DynamicResource AppBackgroundBrush}"
         Foreground="{DynamicResource PrimaryTextBrush}">
     <Grid Margin="20">
         <Grid.RowDefinitions>
@@ -41,7 +41,7 @@
         <WrapPanel Grid.Row="4" HorizontalAlignment="Right">
             <Button Content="Làm mới" Click="RefreshButton_Click" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,8,0"/>
             <Button Content="Dọn màn hình tồn đọng" Click="CleanupButton_Click" Style="{StaticResource FluentSecondaryButtonStyle}" Margin="0,0,8,0"/>
-            <Button Content="Khôi phục màn hình" Click="RecoverButton_Click" Style="{StaticResource FluentPrimaryButtonStyle}" Margin="0,0,8,0"/>
+            <Button Content="Khôi phục màn hình" Click="RecoverButton_Click" Style="{StaticResource PrimaryCtaButtonStyle}" Margin="0,0,8,0"/>
             <Button Content="Đóng" Click="CloseButton_Click" Style="{StaticResource FluentSecondaryButtonStyle}"/>
         </WrapPanel>
     </Grid>
