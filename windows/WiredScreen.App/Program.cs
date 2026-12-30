@@ -26,7 +26,7 @@ internal static class Program
             });
             recoveryApp.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
             {
-                Source = new Uri("pack://application:,,,/WiredScreen.App;component/Themes/Styles.xaml", UriKind.Absolute)
+                Source = new Uri("pack://application:,,,/WiredScreen.App;component/Themes/Controls.xaml", UriKind.Absolute)
             });
             ThemeManager.ApplyTheme(ThemeManager.LoadSavedPreference());
             return recoveryApp.Run(new EmergencyRecoveryWindow());
